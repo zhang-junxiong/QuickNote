@@ -90,7 +90,7 @@ async function runDiagnostics() {
     <header class="settings-header">
       <div>
         <h1>设置</h1>
-        <p class="muted">M4 已提供快速记录窗口、全局快捷键、系统托盘与多窗口保存协调。</p>
+        <p class="muted">M5 已提供 Gitee 私有仓库手动双向同步、冲突处理与同步历史。</p>
       </div>
       <RouterLink class="btn" to="/">返回主窗口</RouterLink>
     </header>
@@ -206,8 +206,13 @@ async function runDiagnostics() {
         <dd>Markdown 源码是唯一权威来源</dd>
       </dl>
       <p class="muted small">
-        M4 范围：快速记录窗口、全局快捷键、系统托盘、多窗口 revision 一致性。 Gitee 同步在 M5。
+        M5 范围：Gitee 配置与 Token 安全存储、手动同步预览/执行、冲突处理、同步历史。 本地 Markdown
+        始终是正文唯一权威来源。
       </p>
+      <RouterLink class="inline-link" to="/sync">
+        <AppIcon name="sync" />
+        打开同步中心
+      </RouterLink>
       <RouterLink class="inline-link" to="/quick-capture">
         <AppIcon name="capture" />
         快速记录窗口

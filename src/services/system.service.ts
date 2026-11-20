@@ -21,4 +21,11 @@ export const systemService = {
       success,
       message: message ?? null,
     }),
+  flushQuickWindow: () => invokeCommand<boolean>("system_flush_quick_window"),
+  syncFlushReady: (generation: number, success: boolean, message?: string) =>
+    invokeCommand<void>("system_sync_flush_ready", {
+      generation,
+      success,
+      message: message ?? null,
+    }),
 };

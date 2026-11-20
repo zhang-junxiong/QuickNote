@@ -85,6 +85,10 @@ const workspace = useWorkspaceStore();
     </div>
 
     <div class="sidebar-footer">
+      <RouterLink class="nav-item" to="/sync" title="同步中心">
+        <AppIcon name="sync" />
+        <span class="nav-label">同步中心</span>
+      </RouterLink>
       <RouterLink class="nav-item" to="/editor-lab" title="编辑器试验">
         <AppIcon name="edit" />
         <span class="nav-label">编辑器试验</span>

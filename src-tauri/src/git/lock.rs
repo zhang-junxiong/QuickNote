@@ -1,5 +1,3 @@
-#![allow(dead_code)] // M1 建立仓库级互斥基础设施，M5 同步流程接入。
-
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;

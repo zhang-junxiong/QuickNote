@@ -15,11 +15,11 @@
 
 ## 当前阶段
 
-**M4 快速记录与系统托盘已完成，等待用户验收。尚未进入 M5。**
+**M5 Gitee 手动双向同步已完成，等待用户验收。尚未进入 M6。**
 
-- 快速窗口、全局快捷键、系统托盘、主窗口隐藏、退出协调与多窗口 revision 一致性已实现。
-- M4 的真实 Tauri E2E 24/24 通过；M1–M3 回归 10/10、19/19、48/48，合计 101/101 全通过。
-- 仍需用户完成物理中文输入法人工验收与真实托盘点击确认。
+- Gitee 配置、Token 安全存储、连接测试、克隆/初始化、同步预览、执行、取消、冲突中心、同步历史已实现。
+- M5 真实 Tauri E2E 22/22 通过；全量 E2E（M1/M2/M3/M5/M4）合计 123/123 通过。
+- 仍需用户使用真实 Gitee 私有仓库完成 Token、网络、权限与多设备人工验收；自动化测试仅使用临时本地 bare remote。
 
 - 正式工程代码位于仓库根目录。
 - 远程仓库：`https://github.com/zhang-junxiong/QuickNote`（私有），M1/M2 已推送。
@@ -64,6 +64,13 @@
 33. 退出协调由 Rust `QuitCoordinator` 管理；全部窗口 flush 成功才 `app.exit(0)`，失败或 8 秒超时取消退出。
 34. 全局快捷键使用 `tauri-plugin-global-shortcut`；配置项 `quickCaptureShortcut` 默认 `Ctrl+Shift+N`；冲突返回 `SHORTCUT_CONFLICT` 并恢复旧键。
 35. 快速窗口与主窗口共用 `useEditorAssets` 与 note-session；不另建保存服务。
+36. Gitee 同步仅支持 HTTPS；Token 存 Windows Credential Manager，经子进程环境变量注入 Git，不进入 argv/日志/配置。
+37. 同步使用 fetch + merge-base 比较；同一路径双方修改、删除对修改、二进制冲突均停止自动同步。
+38. 仅远端领先使用 `merge --ff-only`；双方分叉普通 merge；已确认冲突方案后才允许 `-X ours`。
+39. 同步提交信息为 `QuickNote sync: <device> <timestamp>`，不含正文。
+40. 同步历史、冲突解决方案和冲突备份位于 AppData `sync/`，不写入笔记仓库。
+41. 发布版默认拒绝本地路径远端；调试构建或显式 `QUICKNOTE_ALLOW_LOCAL_REMOTE=1` 允许本地 bare remote，仅用于自动化测试。
+42. `.quicknote/`、日志、临时文件、`.env`、密钥文件不参与同步，但不会删除用户文件。
 
 ## 技术验证摘要
 
@@ -95,6 +102,7 @@
 - M2 详细报告：`docs/M2_REPORT.md`
 - M3 详细报告：`docs/M3_REPORT.md`
 - M4 详细报告：`docs/M4_REPORT.md`
+- M5 详细报告：`docs/M5_REPORT.md`
 
 ## M2 交付
 
@@ -180,6 +188,36 @@
 | 发布版 M4 E2E | 通过：24/24 |
 | 截图 | `.screenshots/m4-quick-capture.png`、`m4-quick-capture-ime.png`、`m4-quick-capture-200.png`、`m4-tray.png`、`m4-tray-closeup.png` |
 
+## M5 交付
+
+- Gitee 配置：仓库 URL、用户名、Token、默认分支、设备名称；测试连接读取默认分支与分支列表。
+- Token：Windows Credential Manager（`QuickNote.Gitee` / `gitee:default`）；支持更新、删除、断开连接；不返回明文。
+- 首次连接：支持克隆到空目录、将已有笔记目录初始化为 Git 仓库；空远端可推送初始提交；非空且无共同历史时阻止自动覆盖。
+- 同步中心：仓库信息、连接状态、设备、最近同步、本地/远端/冲突数量、预览、执行、取消、历史。
+- 双向同步：fetch + merge-base 差异；本地新增/修改/删除/重命名；远端新增/修改/删除；不同文件双向合并；普通 Push。
+- 冲突中心：本地/远端/基础版本、手动合并、保留本地、保留远端、另存为两个文件；所有操作二次确认并先备份。
+- 删除同步：本地删除与远端删除进入预览；远端删除不覆盖本地未提交修改。
+- 设备与历史：提交 `QuickNote sync: <device> <timestamp>`；历史最多 50 条，不含正文。
+- 安全：Token 不进入配置/日志/argv/仓库；Git 参数数组、固定 cwd、禁用 hooks、超时、输出限长；仓库级互斥；重复点击拒绝。
+- 同步前保存：主窗口与快速窗口 flush 成功后才预览/执行；快速窗口失败取消同步。
+
+## M5 验证结果
+
+| 检查 | 结果 |
+|---|---|
+| `npm run format:check` | 通过 |
+| `npm run typecheck` | 通过 |
+| `npm run lint` | 通过（0 warnings） |
+| `npm run test` | 通过：8 个文件、63 个前端测试 |
+| `cargo fmt --all -- --check` | 通过 |
+| `cargo clippy --all-targets -- -D warnings` | 通过 |
+| `cargo test` | 通过：105 个 Rust 测试（含临时 bare remote 同步集成测试） |
+| `npm run test:e2e:m5` | 通过：22/22 |
+| `npm run test:e2e` | 通过：M1 10/10、M2 19/19、M3 48/48、M5 22/22、M4 24/24（123/123） |
+| `npm run tauri build` | 通过；NSIS 安装包 3.77 MiB |
+| 发布版 M5 E2E | 通过：22/22（CDP 9227、`tauri.localhost`） |
+| 截图 | `.screenshots/m5-sync-preview.png`、`m5-conflict-dialog.png`、`m5-sync-conflict.png`、`m5-sync-history.png` |
+
 ## 已知风险与限制
 
 1. 搜索索引在 AppData 保存正文派生副本；不是正文来源，可删除后重建。
@@ -203,15 +241,26 @@
 19. 托盘菜单点击未做自动化 UI 驱动；已通过托盘命令链路、截图与人工操作验证。
 20. 全局快捷键冲突在启动时只提示一次（主窗口 toast + 设置页状态），不做模态阻塞。
 21. 物理中文输入法人工验收仍需用户完成；CDP composition 不能完全替代真实输入法。
+22. Gitee 同步只支持 HTTPS，不支持 SSH；发布版拒绝本地路径远端（调试构建为测试开放）。
+23. 自动化测试使用本地 bare remote，尚未对真实 Gitee 仓库、真实 Token、网络中断与权限不足做人工验收。
+24. 冲突检测采取保守策略：同一路径双方修改即阻止自动合并，即使 Git 可能自动合并不同 hunk。
+25. 冲突解决使用已确认的 `-X ours` 合并；非冲突 hunk 的远端变化可能被本地版本覆盖，需用户在合并编辑区确认。
+26. 同步取消只在安全阶段生效；已开始的 fetch/push 由超时控制，不能强制中断。
+27. 不支持 Git LFS；大二进制文件会进入普通 Git 历史。
+28. 克隆 UI 的原生目录选择器未纳入 E2E，克隆命令链路已通过自动化测试。
+29. 同步历史最多 50 条；更久历史需查看 Git log。
+30. 本地回收站副本不参与同步；删除传播只针对工作区文件删除。
+31. Git 子进程使用 `CREATE_NO_WINDOW` 规避发布版无控制台时 MSYS2 的 `0xC000013A` 退出；诊断日志记录 `code/timed_out/stderr`。
 
-## 下一步（M5）
+## 下一步（M6）
 
-1. Gitee 手动双向同步：远端配置、预览、执行、冲突解决与历史。
-2. 同步前 flush 所有窗口，复用现有退出协调与仓库级互斥锁。
-3. 继续评估文件系统 watcher 与 3 秒轮询并用，补充事件风暴测试。
-4. 表格单块源码切换、行列拖动、单元格多选。
+1. 使用真实 Gitee 私有仓库完成 Token、网络、权限与多设备人工验收。
+2. 文件系统 watcher 与 3 秒轮询并用评估。
+3. Git LFS / 大仓库性能评估。
+4. 同步冲突差异视图增强（逐行 diff、三方合并）。
 5. 物理中文输入法与真实 OS 拖拽人工回归。
-6. 评估搜索索引迁移到 SQLite FTS5 的收益。
+6. 安装/升级/卸载数据保护测试与用户手册（M6）。
+7. 评估搜索索引迁移到 SQLite FTS5 的收益。
 
 ## 更新记录
 
@@ -224,4 +273,5 @@
 | 2026-11-20 | M1 | 正式工程初始化完成；CodeMirror 6 冻结；前后端契约、错误 DTO、日志脱敏、测试与构建通过 |
 | 2026-11-20 | M2 | 本地笔记核心完成；工作区预览、CRUD、自动保存、revision 冲突保护、回收站、恢复草稿、中文搜索、19 项 E2E 与 NSIS 构建通过 |
 | 2026-11-20 | M3 | Typora 式编辑器完成；行内渲染、表格 Widget、图片协议/粘贴/拖放、代码块、链接、恢复中心、48 项 E2E、发布版验证与 NSIS 构建通过 |
-| 2026-11-20 | M4 | 快速记录与系统托盘完成；快速窗口、全局快捷键、托盘、隐藏与退出协调、多窗口 revision 一致性、23 项 M4 E2E 与全量回归通过 |
+| 2026-11-20 | M4 | 快速记录与系统托盘完成；快速窗口、全局快捷键、托盘、隐藏与退出协调、多窗口 revision 一致性、24 项 M4 E2E 与全量回归通过 |
+| 2026-11-20 | M5 | Gitee 手动双向同步完成；配置/Token 安全存储、同步预览/执行/取消、冲突中心、删除传播、历史、22 项 M5 E2E、105 项 Rust 测试与 123/123 全量回归通过 |

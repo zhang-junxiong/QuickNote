@@ -6,5 +6,6 @@ pub mod notes;
 pub mod recovery;
 pub mod search;
 pub mod storage;
+pub mod sync;
 pub mod trash;
 pub mod workspace;

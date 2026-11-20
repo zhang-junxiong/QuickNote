@@ -25,6 +25,7 @@ const workspaceMissing = ref(false);
 
 let unlistenFocus: (() => void) | null = null;
 let unlistenQuit: (() => void) | null = null;
+let unlistenSync: (() => void) | null = null;
 let unlistenClose: (() => void) | null = null;
 
 const noteTitle = computed(() => session.title || "快速记录");
@@ -204,6 +205,15 @@ onMounted(async () => {
         saved ? undefined : (session.saveError?.message ?? "快速记录保存失败"),
       );
     });
+    unlistenSync = await listen<number>("quicknote-request-sync-flush", async (event) => {
+      flushActiveTableEdit();
+      const saved = await session.flush();
+      await systemService.syncFlushReady(
+        event.payload,
+        saved,
+        saved ? undefined : (session.saveError?.message ?? "快速记录保存失败，已取消同步"),
+      );
+    });
   } catch {
     // 浏览器预览环境没有 Tauri 事件。
   }
@@ -226,6 +236,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("focus", focusEditor);
   unlistenFocus?.();
   unlistenQuit?.();
+  unlistenSync?.();
   unlistenClose?.();
 });
 </script>

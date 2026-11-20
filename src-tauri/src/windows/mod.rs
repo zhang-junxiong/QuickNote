@@ -155,7 +155,7 @@ fn spawn_show_quick(app: &AppHandle) {
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开 QuickNote", true, None::<&str>)?;
     let quick = MenuItem::with_id(app, "quick", "快速记录", true, None::<&str>)?;
-    let sync = MenuItem::with_id(app, "sync", "同步（M5 开放）", false, None::<&str>)?;
+    let sync = MenuItem::with_id(app, "sync", "同步中心", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 QuickNote", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quick, &sync, &quit])?;
 
@@ -166,6 +166,10 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main_window(app),
             "quick" => spawn_show_quick(app),
+            "sync" => {
+                show_main_window(app);
+                let _ = app.emit("quicknote-open-sync", ());
+            }
             "quit" => request_quit(app),
             other => log::debug!("未处理的托盘菜单：{other}"),
         })

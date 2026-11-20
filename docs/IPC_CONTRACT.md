@@ -1,6 +1,6 @@
-# QuickNote 前后端接口契约（M2 / M3 / M4）
+# QuickNote 前后端接口契约（M2 / M3 / M4 / M5）
 
-- 版本：0.1.0（M4 快速记录与系统托盘）
+- 版本：0.1.0（M5 Gitee 手动双向同步）
 - 更新：2026-11-20
 - 传输：Tauri 2 `invoke`
 - 前端封装：`src/services/ipc.ts` → `invokeCommand<T>(command, args)`
@@ -47,6 +47,7 @@ interface ApiErrorPayload {
 | `UNSUPPORTED_FILE_TYPE` | 不是受支持的图片类型 | 否 |
 | `ASSET_NOT_FOUND` | 图片/附件不存在 | 否 |
 | `SHORTCUT_CONFLICT` | 全局快捷键被占用或注册失败 | 否 |
+| `SYNC_NOT_CONFIGURED` | 尚未配置 Gitee 仓库 | 否 |
 | `OPERATION_CANCELLED` | 用户取消 | 否 |
 | `IO_ERROR` | 文件 I/O 失败 | 否 |
 | `INTERNAL_ERROR` | 内部错误 | 否 |
@@ -147,6 +148,11 @@ interface AppConfig {
   sidebarCollapsed: boolean;
   editorFontSize: number;
   quickCaptureShortcut: string; // 默认 Ctrl+Shift+N
+  giteeRemoteUrl: string | null;
+  giteeUsername: string | null;
+  giteeBranch: string; // 默认 main
+  deviceName: string;
+  lastSyncAt: string | null;
   schemaVersion: number;
 }
 
@@ -154,6 +160,92 @@ interface ShortcutStatus {
   accelerator: string;
   registered: boolean;
   error: string | null; // 启动注册或恢复失败原因
+}
+
+interface RemoteInfo {
+  url: string;
+  defaultBranch: string | null;
+  branches: string[];
+  isEmpty: boolean;
+}
+
+interface SyncStatus {
+  configured: boolean;
+  remoteUrl: string | null;
+  branch: string;
+  deviceName: string;
+  tokenConfigured: boolean;
+  isRepo: boolean;
+  currentBranch: string | null;
+  lastSyncAt: string | null;
+}
+
+type SyncChangeKind = "added" | "modified" | "deleted" | "renamed" | "conflict";
+type SyncDirection = "local-to-remote" | "remote-to-local" | "both";
+
+interface SyncChange {
+  path: string;
+  kind: SyncChangeKind;
+  direction: SyncDirection;
+  isBinary: boolean;
+  oldPath: string | null;
+}
+
+interface SyncPreview {
+  configured: boolean;
+  remoteUrl: string | null;
+  branch: string;
+  deviceName: string;
+  repoInitialized: boolean;
+  requiresInit: boolean;
+  remoteEmpty: boolean;
+  localChanges: SyncChange[];
+  remoteChanges: SyncChange[];
+  conflicts: SyncChange[];
+  blockedFiles: string[];
+  ahead: number;
+  behind: number;
+  canAutoSync: boolean;
+  warnings: string[];
+  lastSyncAt: string | null;
+}
+
+interface SyncResult {
+  success: boolean;
+  initialized: boolean;
+  committed: boolean;
+  merged: boolean;
+  pushed: boolean;
+  pulled: number;
+  added: number;
+  modified: number;
+  deleted: number;
+  pushedFiles: number;
+  message: string;
+  warnings: string[];
+}
+
+interface SyncRecord {
+  id: string;
+  finishedAt: string;
+  device: string;
+  result: string;
+  added: number;
+  modified: number;
+  deleted: number;
+  pulled: number;
+  pushed: number;
+  message: string;
+}
+
+interface ConflictDetail {
+  path: string;
+  localContent: string | null;
+  remoteContent: string | null;
+  baseContent: string | null;
+  isBinary: boolean;
+  localLabel: string;
+  remoteLabel: string;
 }
 
 interface HealthInfo {
@@ -189,7 +281,7 @@ interface CredentialStatus {
 | `config_get` | — | `AppConfig` | 已实现 |
 | `config_update` | `{ patch: ConfigPatch }` | `AppConfig` | 已实现；校验主题与字号，原子写入 |
 
-`ConfigPatch` 支持 `theme`、`sidebarCollapsed`、`editorFontSize`、`quickCaptureShortcut`。快捷键修改应优先使用 `system_register_shortcut`，以便同时完成系统注册。
+`ConfigPatch` 支持 `theme`、`sidebarCollapsed`、`editorFontSize`、`quickCaptureShortcut`、`giteeRemoteUrl`、`giteeUsername`、`giteeBranch`、`deviceName`。快捷键修改应优先使用 `system_register_shortcut`，以便同时完成系统注册；Gitee 配置优先使用 `git_configure_remote`。
 
 ### Workspace
 
@@ -260,11 +352,18 @@ Token 的写入/更新/删除将在 M5 通过 Windows Credential Manager 封装�
 | 命令 | 参数 | 返回 | 状态 |
 |---|---|---|---|
 | `git_get_status` | — | `GitStatus` | 已实现；只读，使用参数数组与超时 |
-| `git_configure_remote` | `{ remoteUrl }` | `void` | `NOT_IMPLEMENTED`（M5） |
-| `git_test_remote` | — | `void` | `NOT_IMPLEMENTED`（M5） |
-| `sync_preview` | — | `SyncPreview` | `NOT_IMPLEMENTED`（M5） |
-| `sync_execute` | — | `void` | `NOT_IMPLEMENTED`（M5） |
-| `sync_cancel` | — | `void` | `NOT_IMPLEMENTED`（M5） |
+| `git_configure_remote` | `{ remoteUrl, username?, branch?, deviceName? }` | `AppConfig` | 已实现；仅校验并持久化，不保存 Token |
+| `git_test_remote` | — | `RemoteInfo` | 已实现；`ls-remote` 读取分支与默认分支 |
+| `git_disconnect_remote` | — | `AppConfig` | 已实现；清除配置与 Token，保留本地 Git 仓库 |
+| `sync_clone_repository` | `{ targetPath, branch? }` | `WorkspaceInspection` | 已实现；目标必须为空目录 |
+| `sync_get_status` | — | `SyncStatus` | 已实现 |
+| `sync_preview` | — | `SyncPreview` | 已实现；持仓库锁执行 fetch 与差异比较 |
+| `sync_execute` | — | `SyncResult` | 已实现；commit → ff/merge → push |
+| `sync_cancel` | — | `void` | 已实现；安全阶段取消 |
+| `sync_get_history` | — | `SyncRecord[]` | 已实现；AppData JSON，最多 50 条 |
+| `sync_conflict_detail` | `{ path }` | `ConflictDetail` | 已实现；本地/远端/基础版本 |
+| `sync_resolve_conflict` | `{ path, action, mergedContent? }` | `number` | 已实现；先备份，再记录解决方式 |
+| `sync_clear_resolutions` | — | `void` | 已实现 |
 
 ### System
 
@@ -282,6 +381,8 @@ Token 的写入/更新/删除将在 M5 通过 Windows Credential Manager 封装�
 | `system_set_zoom` | `{ factor }` | `void` | 已实现；0.5–3.0，用于 DPI/缩放验证 |
 | `system_request_quit` | — | `void` | 已实现；向所有编辑窗口发起 flush 协调 |
 | `system_quit_ready` | `{ label, success, message? }` | `void` | 已实现；窗口回报保存结果，全部成功才退出 |
+| `system_flush_quick_window` | — | `boolean` | 已实现；同步前要求快速窗口 flush，8 秒超时 |
+| `system_sync_flush_ready` | `{ generation, success, message? }` | `void` | 已实现；快速窗口回报同步前 flush 结果 |
 | `system_quit` | — | `void` | 已实现；等同 `system_request_quit`，不再直接 `exit` |
 
 ## 4. M2 保存链路
@@ -345,11 +446,51 @@ invokeCommand<NoteDocument>("note_read", { relativePath: "Inbox/hello.md" });
 | `quicknote-request-quit` | Rust → main / quick-capture | `number`（generation） | 请求窗口 flush |
 | `quicknote-quit-blocked` | Rust → main | `string` | 保存失败或超时，退出已取消 |
 | `quicknote-window-error` | Rust → main | `string` | 创建快速窗口失败 |
+| `quicknote-open-sync` | Rust → main | 无 | 托盘“同步中心”打开设置页 |
+| `quicknote-request-sync-flush` | Rust → quick-capture | `number`（generation） | 同步前请求快速窗口保存 |
+| `quicknote-sync-flush-failed` | Rust → main | `string` | 快速窗口保存失败，同步取消 |
 
-### 8.3 退出协调
+### 8.3 M5 同步前保存
+
+1. 同步中心先对主窗口执行 `flushActiveTableEdit()` + `session.flush()`。
+2. 调用 `system_flush_quick_window`；Rust 向 `quick-capture` 发送 `quicknote-request-sync-flush`。
+3. 快速窗口提交表格输入与会话保存后调用 `system_sync_flush_ready`。
+4. 任一窗口保存失败，同步中心取消本次预览/执行。
+
+### 8.4 退出协调
 
 1. 托盘退出、设置页退出或 `system_quit` 调用 `system_request_quit`。
 2. Rust 记录本次退出 generation，向当前存在的 `main` / `quick-capture` 发送 `quicknote-request-quit`。
 3. 每个窗口执行 `flushActiveTableEdit()` → `session.flush()`，然后调用 `system_quit_ready(label, success, message?)`。
 4. 全部成功：`app.exit(0)`。
 5. 任一失败或 8 秒超时：清空协调状态，显示主窗口并发送 `quicknote-quit-blocked`，应用继续运行。
+
+## 9. M5 Gitee 同步
+
+### 9.1 配置与凭据
+
+- `git_configure_remote` 只持久化 URL、用户名、分支、设备名，不保存 Token。
+- Token 通过 `security_credential_set` 写入 Windows Credential Manager（service `QuickNote.Gitee`，account `gitee:default`）。
+- `security_credential_status` 只返回 `configured`，不返回明文；`security_credential_delete` 删除 Token。
+- 发布版默认只接受 `https://gitee.com/owner/repo`；调试构建或显式 `QUICKNOTE_ALLOW_LOCAL_REMOTE=1` 允许本地绝对路径/file:// 远端用于 bare remote 自动化测试。
+- Token 通过子进程环境变量 `GIT_CONFIG_COUNT` / `http.extraHeader` 注入 Git，不进入 argv、配置文件或日志。
+
+### 9.2 同步流程
+
+1. `sync_preview` 获取仓库级互斥锁，执行 `git fetch --prune origin`。
+2. 比较 `HEAD`、`origin/<branch>`、`merge-base`，解析本地工作区/本地提交/远端差异。
+3. 同一路径双方修改、删除对修改、二进制冲突都进入 `conflicts`，`canAutoSync=false`。
+4. `sync_execute` 再次检查冲突与未完成 merge/rebase，然后暂存允许同步的文件并提交 `QuickNote sync: <device> <timestamp>`。
+5. 仅远端领先时 `merge --ff-only`；双方分叉时 `merge --no-ff`（已确认冲突方案时 `-X ours`）。
+6. 普通 `git push origin HEAD:<branch>`，禁止 force；推送被拒绝时返回 `GIT_MERGE_CONFLICT` 并要求重新预览。
+7. 推送后再次 fetch 并比较 HEAD 与 tracking ref，不一致时在结果中警告。
+8. 同步记录写入 AppData `sync/<hash>-history.json`，最多 50 条。
+
+### 9.3 冲突解决
+
+- `sync_conflict_detail` 返回本地、远端与 merge-base 版本；二进制文件不返回文本。
+- `sync_resolve_conflict` 支持 `keep-local`、`keep-remote`、`save-both`、`save-merged`。
+- 任何写操作前先备份本地文件到 `%APPDATA%\QuickNote\sync\backups\<hash>\<timestamp>\`。
+- `save-both` 将远端版本另存为 `<原名> (远端副本).md`，本地原文件保留。
+- 解决方案持久化到 `sync/<hash>-resolutions.json`；全部冲突解决后下一次同步才允许推送；成功同步后清除。
+- 二进制冲突禁止文本合并，只能保留一方或另存副本。

@@ -4,6 +4,7 @@ use crate::domain::dto::{AppConfig, ConfigPatch};
 use crate::domain::error::{AppError, ErrorCode};
 use crate::domain::shortcut::parse_accelerator;
 use crate::filesystem::atomic;
+use crate::git::sync::{validate_branch, validate_remote_url};
 
 pub fn load(path: &Path) -> AppConfig {
     match std::fs::read_to_string(path) {
@@ -44,6 +45,25 @@ pub fn validate_patch(patch: &ConfigPatch) -> Result<(), AppError> {
     if let Some(accelerator) = &patch.quick_capture_shortcut {
         parse_accelerator(accelerator)?;
     }
+    if let Some(url) = &patch.gitee_remote_url {
+        if !url.trim().is_empty() {
+            validate_remote_url(url)?;
+        }
+    }
+    if let Some(username) = &patch.gitee_username {
+        if username.len() > 256 || username.chars().any(char::is_control) {
+            return Err(AppError::invalid_argument("Gitee 用户名无效"));
+        }
+    }
+    if let Some(branch) = &patch.gitee_branch {
+        validate_branch(branch)?;
+    }
+    if let Some(device) = &patch.device_name {
+        let trimmed = device.trim();
+        if trimmed.is_empty() || trimmed.len() > 64 || trimmed.chars().any(char::is_control) {
+            return Err(AppError::invalid_argument("设备名称无效（1–64 个字符）"));
+        }
+    }
     Ok(())
 }
 
@@ -60,6 +80,28 @@ pub fn apply_patch(config: &mut AppConfig, patch: &ConfigPatch) {
     if let Some(accelerator) = &patch.quick_capture_shortcut {
         config.quick_capture_shortcut = accelerator.trim().to_string();
     }
+    if let Some(url) = &patch.gitee_remote_url {
+        let trimmed = url.trim();
+        config.gitee_remote_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if let Some(username) = &patch.gitee_username {
+        let trimmed = username.trim();
+        config.gitee_username = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if let Some(branch) = &patch.gitee_branch {
+        config.gitee_branch = branch.trim().to_string();
+    }
+    if let Some(device) = &patch.device_name {
+        config.device_name = device.trim().to_string();
+    }
 }
 
 #[cfg(test)]
@@ -74,11 +116,33 @@ mod tests {
             sidebar_collapsed: Some(true),
             editor_font_size: None,
             quick_capture_shortcut: None,
+            ..ConfigPatch::default()
         };
         apply_patch(&mut config, &patch);
         assert_eq!(config.theme, "dark");
         assert!(config.sidebar_collapsed);
         assert_eq!(config.editor_font_size, 15);
+    }
+
+    #[test]
+    fn validates_sync_configuration() {
+        let patch = ConfigPatch {
+            gitee_remote_url: Some("https://gitee.com/owner/notes".to_string()),
+            gitee_branch: Some("master".to_string()),
+            device_name: Some("OFFICE-PC".to_string()),
+            ..ConfigPatch::default()
+        };
+        validate_patch(&patch).expect("合法同步配置");
+        let mut config = AppConfig::default();
+        apply_patch(&mut config, &patch);
+        assert_eq!(config.gitee_branch, "master");
+        assert_eq!(config.device_name, "OFFICE-PC");
+
+        let invalid = ConfigPatch {
+            gitee_remote_url: Some("http://gitee.com/owner/notes".to_string()),
+            ..ConfigPatch::default()
+        };
+        assert!(validate_patch(&invalid).is_err());
     }
 
     #[test]

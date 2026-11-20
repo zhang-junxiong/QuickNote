@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
@@ -88,6 +90,78 @@ impl QuitCoordinator {
     }
 }
 
+#[derive(Debug, Default)]
+struct SyncFlushInner {
+    generation: u64,
+    pending: bool,
+    success: bool,
+}
+
+/// 同步前要求快速窗口 flush 的协调器。主窗口在调用命令前自行 flush。
+#[derive(Debug, Default)]
+pub struct SyncFlushCoordinator {
+    inner: Mutex<SyncFlushInner>,
+    cv: Condvar,
+}
+
+impl SyncFlushCoordinator {
+    pub fn begin(&self) -> u64 {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.generation += 1;
+        inner.pending = true;
+        inner.success = false;
+        inner.generation
+    }
+
+    pub fn ack(&self, generation: u64, success: bool) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.generation == generation && inner.pending {
+            inner.pending = false;
+            inner.success = success;
+            self.cv.notify_all();
+        }
+    }
+
+    pub fn wait(&self, generation: u64, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while inner.generation == generation && inner.pending {
+            let now = Instant::now();
+            if now >= deadline {
+                inner.pending = false;
+                inner.success = false;
+                return false;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (next, _) = self
+                .cv
+                .wait_timeout(inner, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner = next;
+        }
+        inner.generation == generation && inner.success
+    }
+
+    pub fn cancel(&self) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.pending = false;
+        inner.success = false;
+        self.cv.notify_all();
+    }
+}
+
 pub struct AppState {
     pub config_path: PathBuf,
     pub log_dir: PathBuf,
@@ -95,8 +169,9 @@ pub struct AppState {
     config: RwLock<AppConfig>,
     pub shortcut: RwLock<ShortcutRuntime>,
     pub quit: QuitCoordinator,
-    #[allow(dead_code)] // M5 同步将使用仓库级互斥锁。
-    pub repo_locks: RepoLockRegistry,
+    pub sync_flush: SyncFlushCoordinator,
+    pub sync_cancel: Arc<AtomicBool>,
+    pub repo_locks: Arc<RepoLockRegistry>,
     pub note_locks: NoteWriteRegistry,
 }
 
@@ -113,7 +188,9 @@ impl AppState {
             config: RwLock::new(config),
             shortcut: RwLock::new(ShortcutRuntime::default()),
             quit: QuitCoordinator::default(),
-            repo_locks: RepoLockRegistry::default(),
+            sync_flush: SyncFlushCoordinator::default(),
+            sync_cancel: Arc::new(AtomicBool::new(false)),
+            repo_locks: Arc::new(RepoLockRegistry::default()),
             note_locks: NoteWriteRegistry::default(),
         })
     }
@@ -184,6 +261,24 @@ mod tests {
         assert_eq!(coordinator.ack("main", true), QuitAck::Pending);
         assert_eq!(coordinator.ack("quick-capture", false), QuitAck::Blocked);
         assert_eq!(coordinator.ack("main", true), QuitAck::Pending);
+    }
+
+    #[test]
+    fn sync_flush_waits_for_ack() {
+        let coordinator = SyncFlushCoordinator::default();
+        let generation = coordinator.begin();
+        coordinator.ack(generation, true);
+        assert!(coordinator.wait(generation, Duration::from_millis(100)));
+        let failed = coordinator.begin();
+        coordinator.ack(failed, false);
+        assert!(!coordinator.wait(failed, Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn sync_flush_times_out_when_window_does_not_respond() {
+        let coordinator = SyncFlushCoordinator::default();
+        let generation = coordinator.begin();
+        assert!(!coordinator.wait(generation, Duration::from_millis(50)));
     }
 
     #[test]

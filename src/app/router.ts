@@ -14,6 +14,11 @@ export const router = createRouter({
       component: () => import("@/features/settings/SettingsView.vue"),
     },
     {
+      path: "/sync",
+      name: "sync",
+      component: () => import("@/features/sync/SyncCenter.vue"),
+    },
+    {
       path: "/editor-lab",
       name: "editor-lab",
       component: () => import("@/features/editor/EditorLab.vue"),

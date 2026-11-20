@@ -1,6 +1,7 @@
 use std::process::Command;
+use std::time::Duration;
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::domain::dto::{HealthInfo, ShortcutStatus};
 use crate::domain::error::{AppError, ErrorCode};
@@ -91,6 +92,50 @@ pub async fn system_register_shortcut(
 #[tauri::command]
 pub async fn system_unregister_shortcut(app: AppHandle) -> Result<(), AppError> {
     windows::shortcut::unregister(&app)
+}
+
+/// 同步前 flush 快速窗口。主窗口由前端先行 flush。
+#[tauri::command]
+pub async fn system_flush_quick_window(app: AppHandle) -> Result<bool, AppError> {
+    if app.get_webview_window("quick-capture").is_none() {
+        return Ok(true);
+    }
+    let generation = app.state::<AppState>().sync_flush.begin();
+    if let Some(window) = app.get_webview_window("quick-capture") {
+        let _ = window.emit("quicknote-request-sync-flush", generation);
+    }
+    let handle = app.clone();
+    let success = tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .state::<AppState>()
+            .sync_flush
+            .wait(generation, Duration::from_secs(8))
+    })
+    .await
+    .map_err(|error| AppError::internal("等待快速窗口保存失败").with_details(error.to_string()))?;
+    if !success {
+        log::warn!("快速窗口未能在同步前完成保存");
+    }
+    Ok(success)
+}
+
+#[tauri::command]
+pub fn system_sync_flush_ready(
+    app: AppHandle,
+    generation: u64,
+    success: bool,
+    message: Option<String>,
+) -> Result<(), AppError> {
+    app.state::<AppState>().sync_flush.ack(generation, success);
+    if !success {
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.emit(
+                "quicknote-sync-flush-failed",
+                message.unwrap_or_else(|| "快速窗口保存失败，已取消同步".to_string()),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// 明确退出命令：先请求所有窗口 flush，全部成功后才真正退出。

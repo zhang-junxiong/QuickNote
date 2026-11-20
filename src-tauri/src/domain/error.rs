@@ -34,6 +34,7 @@ pub enum ErrorCode {
     UnsupportedFileType,
     AssetNotFound,
     ShortcutConflict,
+    SyncNotConfigured,
     OperationCancelled,
     IoError,
     InternalError,
@@ -67,6 +68,7 @@ impl ErrorCode {
             ErrorCode::UnsupportedFileType => "UNSUPPORTED_FILE_TYPE",
             ErrorCode::AssetNotFound => "ASSET_NOT_FOUND",
             ErrorCode::ShortcutConflict => "SHORTCUT_CONFLICT",
+            ErrorCode::SyncNotConfigured => "SYNC_NOT_CONFIGURED",
             ErrorCode::OperationCancelled => "OPERATION_CANCELLED",
             ErrorCode::IoError => "IO_ERROR",
             ErrorCode::InternalError => "INTERNAL_ERROR",
@@ -122,6 +124,7 @@ impl AppError {
         Self::new(ErrorCode::InternalError, message)
     }
 
+    #[allow(dead_code)] // M6 及后续命令仍可能使用统一占位错误。
     pub fn not_implemented(feature: &str, milestone: &str) -> Self {
         Self::new(
             ErrorCode::NotImplemented,

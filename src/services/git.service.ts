@@ -1,14 +1,25 @@
 import { invokeCommand } from "./ipc";
-import type { GitStatus, SyncPreview } from "@/types/api";
+import type { AppConfig, GitStatus, RemoteInfo, WorkspaceInspection } from "@/types/api";
 
 export const gitService = {
-  getStatus: () => invokeCommand<GitStatus>("git_get_status"),
-
-  // M5 接口契约；当前后端返回 NOT_IMPLEMENTED。
-  configureRemote: (remoteUrl: string) =>
-    invokeCommand<void>("git_configure_remote", { remoteUrl }),
-  testRemote: () => invokeCommand<void>("git_test_remote"),
-  preview: () => invokeCommand<SyncPreview>("sync_preview"),
-  execute: () => invokeCommand<void>("sync_execute"),
-  cancel: () => invokeCommand<void>("sync_cancel"),
+  status: () => invokeCommand<GitStatus>("git_get_status"),
+  configureRemote: (input: {
+    remoteUrl: string;
+    username?: string;
+    branch?: string;
+    deviceName?: string;
+  }) =>
+    invokeCommand<AppConfig>("git_configure_remote", {
+      remoteUrl: input.remoteUrl,
+      username: input.username ?? null,
+      branch: input.branch ?? null,
+      deviceName: input.deviceName ?? null,
+    }),
+  testRemote: () => invokeCommand<RemoteInfo>("git_test_remote"),
+  disconnectRemote: () => invokeCommand<AppConfig>("git_disconnect_remote"),
+  cloneRepository: (targetPath: string, branch?: string) =>
+    invokeCommand<WorkspaceInspection>("sync_clone_repository", {
+      targetPath,
+      branch: branch ?? null,
+    }),
 };

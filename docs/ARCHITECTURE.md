@@ -21,7 +21,8 @@
 | 图片资源 | `qnasset` 自定义协议 | 以笔记目录为基准，canonicalize 后必须位于工作区 |
 | 备选编辑器 | 不再引入 Vditor/Milkdown | 技术验证已否决或未采用 |
 | 全局快捷键 | `tauri-plugin-global-shortcut` | Rust 注册、注销、冲突处理 |
-| 系统托盘 | Tauri `tray-icon` | 打开、快速记录、退出 |
+| 系统托盘 | Tauri `tray-icon` | 打开、快速记录、同步中心、退出 |
+| Gitee 同步 | Git CLI + Windows Credential Manager | 手动 fetch/commit/merge/push |
 | 后端 | Rust | 文件、Git、快捷键、凭据 |
 | Git | Git CLI | 通过安全进程 API 调用 |
 | 搜索索引 | JSON 派生索引（M2）；SQLite/FTS5 候选 | 可重建索引，非正文存储 |
@@ -146,16 +147,20 @@ QuickNote/
 - `search_query`
 - `search_rebuild_index`
 
-### Git
+### Git / Sync
 - `git_get_status`
 - `git_configure_remote`
 - `git_test_remote`
-- `git_clone`
+- `git_disconnect_remote`
+- `sync_clone_repository`
+- `sync_get_status`
 - `sync_preview`
 - `sync_execute`
 - `sync_cancel`
 - `sync_get_history`
+- `sync_conflict_detail`
 - `sync_resolve_conflict`
+- `sync_clear_resolutions`
 
 ### System
 - `system_health_check`
@@ -198,6 +203,17 @@ QuickNote/
 - 退出请求向 `main` 与 `quick-capture` 发送 `quicknote-request-quit`；各窗口先提交表格输入，再 `session.flush()`，随后调用 `system_quit_ready`。
 - 全部窗口成功：`app.exit(0)`。
 - 任一窗口失败或 8 秒超时：取消退出，显示主窗口并发送 `quicknote-quit-blocked`，绝不丢弃内容。
+
+### 6.4 Gitee 手动同步
+
+- 同步中心位于主窗口路由 `/sync`，托盘“同步中心”入口显示主窗口并导航到该路由。
+- 配置：`git_configure_remote` 保存 URL、用户名、分支、设备名；Token 通过 `security_credential_set` 写入 Windows Credential Manager，配置中只保留用户名。
+- 认证：Rust 读取 Token 后通过 `GIT_CONFIG_COUNT` / `http.extraHeader` 子进程环境变量注入 Git，不进入 argv、日志或文件。
+- 预览：`sync_preview` 持仓库级互斥锁执行 fetch，比较 `HEAD`、`origin/<branch>`、merge-base，列出本地/远端/冲突/删除/二进制。
+- 执行：`sync_execute` 先 flush 主窗口与快速窗口；暂存允许同步的文件；提交信息 `QuickNote sync: <device> <timestamp>`；仅远端领先 ff，双方分叉普通 merge，无冲突后普通 push。
+- 冲突：冲突中心展示本地、远端、基础版本；支持保留本地、保留远端、另存为两个文件、手动合并；写入前备份到 AppData；解决方案持久化，成功同步后清除。
+- 历史：`%APPDATA%\QuickNote\sync\<hash>-history.json`，不写入笔记仓库。
+- 失败：任何错误保留本地数据；推送被拒绝返回 `GIT_MERGE_CONFLICT`，不 force、不自动选择一方。
 
 ## 7. 文件系统安全
 

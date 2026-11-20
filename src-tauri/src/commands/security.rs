@@ -13,3 +13,29 @@ pub fn security_credential_status(account: String) -> Result<CredentialStatus, A
         configured,
     })
 }
+
+/// 写入 Windows 凭据管理器。Token 不进入配置文件、日志或命令行。
+#[tauri::command]
+pub fn security_credential_set(
+    account: String,
+    secret: String,
+) -> Result<CredentialStatus, AppError> {
+    let store = WindowsCredentialStore::default();
+    store.set(&account, &secret)?;
+    log::info!("凭据已写入 Windows 凭据管理器（account={account}）");
+    Ok(CredentialStatus {
+        account,
+        configured: true,
+    })
+}
+
+#[tauri::command]
+pub fn security_credential_delete(account: String) -> Result<CredentialStatus, AppError> {
+    let store = WindowsCredentialStore::default();
+    store.delete(&account)?;
+    log::info!("凭据已删除（account={account}）");
+    Ok(CredentialStatus {
+        account,
+        configured: false,
+    })
+}

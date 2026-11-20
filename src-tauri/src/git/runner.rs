@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 
 use crate::domain::dto::GitStatus;
 use crate::domain::error::{AppError, ErrorCode};
+use crate::git::auth::GitAuth;
 
 pub const OUTPUT_LIMIT: usize = 64 * 1024;
+pub const BINARY_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
@@ -52,7 +54,7 @@ pub fn classify(stderr: &str, timed_out: bool) -> ErrorCode {
     }
 }
 
-fn read_limited<R: Read>(mut reader: R) -> (String, bool) {
+fn read_bytes_limited<R: Read>(mut reader: R, limit: usize) -> (Vec<u8>, bool) {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
     let mut truncated = false;
@@ -60,8 +62,8 @@ fn read_limited<R: Read>(mut reader: R) -> (String, bool) {
         match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(count) => {
-                if buffer.len() < OUTPUT_LIMIT {
-                    let remaining = OUTPUT_LIMIT - buffer.len();
+                if buffer.len() < limit {
+                    let remaining = limit - buffer.len();
                     let take = count.min(remaining);
                     buffer.extend_from_slice(&chunk[..take]);
                     if take < count {
@@ -74,19 +76,28 @@ fn read_limited<R: Read>(mut reader: R) -> (String, bool) {
             Err(_) => break,
         }
     }
+    (buffer, truncated)
+}
+
+fn read_limited<R: Read>(reader: R, limit: usize) -> (String, bool) {
+    let (buffer, truncated) = read_bytes_limited(reader, limit);
     (String::from_utf8_lossy(&buffer).to_string(), truncated)
 }
 
-fn spawn_and_wait(mut command: Command, timeout: Duration) -> std::io::Result<GitOutput> {
+fn spawn_and_wait(
+    mut command: Command,
+    timeout: Duration,
+    limit: usize,
+) -> std::io::Result<GitOutput> {
     let mut child = command.spawn()?;
     let stdout_handle = child
         .stdout
         .take()
-        .map(|stdout| thread::spawn(move || read_limited(stdout)));
+        .map(|stdout| thread::spawn(move || read_limited(stdout, limit)));
     let stderr_handle = child
         .stderr
         .take()
-        .map(|stderr| thread::spawn(move || read_limited(stderr)));
+        .map(|stderr| thread::spawn(move || read_limited(stderr, limit)));
 
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
@@ -126,8 +137,7 @@ fn spawn_and_wait(mut command: Command, timeout: Duration) -> std::io::Result<Gi
     })
 }
 
-/// 使用参数数组执行 Git，固定工作目录、禁用交互提示与 hooks、限制输出与超时。
-pub fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<GitOutput, AppError> {
+fn build_command(cwd: &Path, args: &[&str], auth: Option<&GitAuth>) -> Result<Command, AppError> {
     if !cwd.is_dir() {
         return Err(AppError::new(ErrorCode::InvalidPath, "Git 工作目录不存在"));
     }
@@ -162,13 +172,102 @@ pub fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<GitOutput
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // 发布版是 Windows GUI 子系统、没有控制台；Git for Windows（MSYS2）在无控制台时
+    // 偶发以 0xC000013A（STATUS_CONTROL_C_EXIT）退出。CREATE_NO_WINDOW 让子进程不再
+    // 尝试分配控制台，避免该竞态；调试版同样生效，行为一致。
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    if let Some(auth) = auth {
+        auth.apply(&mut command);
+    }
+    Ok(command)
+}
 
-    spawn_and_wait(command, timeout).map_err(|error| match error.kind() {
+fn map_spawn_error(error: std::io::Error) -> AppError {
+    match error.kind() {
         std::io::ErrorKind::NotFound => AppError::new(
             ErrorCode::GitNotInstalled,
             "未找到 Git，请先安装 Git for Windows",
         ),
         _ => AppError::new(ErrorCode::IoError, "启动 Git 进程失败").with_details(error.to_string()),
+    }
+}
+
+/// 使用参数数组执行 Git，固定工作目录、禁用交互提示与 hooks、限制输出与超时。
+pub fn run_git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<GitOutput, AppError> {
+    run_git_with_auth(cwd, args, timeout, None)
+}
+
+pub fn run_git_with_auth(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    auth: Option<&GitAuth>,
+) -> Result<GitOutput, AppError> {
+    let command = build_command(cwd, args, auth)?;
+    spawn_and_wait(command, timeout, OUTPUT_LIMIT).map_err(map_spawn_error)
+}
+
+#[derive(Debug, Clone)]
+pub struct GitBytesOutput {
+    pub success: bool,
+    pub stdout: Vec<u8>,
+}
+
+/// 读取可能为二进制的内容（`git show` 等），上限 16MB。
+pub fn run_git_bytes(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    auth: Option<&GitAuth>,
+) -> Result<GitBytesOutput, AppError> {
+    let mut command = build_command(cwd, args, auth)?;
+    let mut child = command.spawn().map_err(map_spawn_error)?;
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|stdout| thread::spawn(move || read_bytes_limited(stdout, BINARY_OUTPUT_LIMIT)));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|stderr| thread::spawn(move || read_limited(stderr, OUTPUT_LIMIT)));
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let mut code = None;
+    loop {
+        match child.try_wait().map_err(map_spawn_error)? {
+            Some(status) => {
+                code = status.code();
+                break;
+            }
+            None => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    timed_out = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    let (stdout, stdout_truncated) = stdout_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_else(|| (Vec::new(), false));
+    let (stderr, stderr_truncated) = stderr_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_else(|| (String::new(), false));
+
+    let _ = (stdout_truncated, stderr_truncated, stderr);
+    Ok(GitBytesOutput {
+        success: code == Some(0) && !timed_out,
+        stdout,
     })
 }
 
@@ -251,6 +350,42 @@ mod tests {
         )
         .expect("执行 git --version");
         assert!(output.stdout.to_lowercase().contains("git version"));
+    }
+
+    #[test]
+    fn classifies_auth_network_permission_and_busy_errors() {
+        assert_eq!(
+            classify(
+                "fatal: Authentication failed for 'https://gitee.com'",
+                false
+            ),
+            ErrorCode::GitAuthenticationFailed
+        );
+        assert_eq!(
+            classify(
+                "fatal: unable to access 'https://gitee.com': Could not resolve host",
+                false
+            ),
+            ErrorCode::GitNetworkError
+        );
+        assert_eq!(
+            classify("remote: Permission denied to user", false),
+            ErrorCode::GitPermissionDenied
+        );
+        assert_eq!(
+            classify(
+                "fatal: Unable to create '.git/index.lock': File exists",
+                false
+            ),
+            ErrorCode::GitRepositoryBusy
+        );
+        assert_eq!(
+            classify(
+                "fatal: Unable to create '.git/index.lock': File exists",
+                true
+            ),
+            ErrorCode::GitTimeout
+        );
     }
 
     #[test]

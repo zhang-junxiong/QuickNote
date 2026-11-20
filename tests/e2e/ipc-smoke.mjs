@@ -101,11 +101,11 @@ record(
   traversal.error,
 );
 
-const unimplemented = await invoke("sync_execute", {});
+const notConfigured = await invoke("sync_execute", {});
 record(
-  "未实现命令明确报错",
-  unimplemented.ok === false && unimplemented.error?.code === "NOT_IMPLEMENTED",
-  unimplemented.error,
+  "未配置同步返回明确错误",
+  notConfigured.ok === false && notConfigured.error?.code === "SYNC_NOT_CONFIGURED",
+  notConfigured.error,
 );
 
 // 3) UI：笔记列表 + 编辑器挂载

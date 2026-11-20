@@ -116,6 +116,16 @@ onMounted(async () => {
         toast.error(event.payload);
       }),
     );
+    unlisteners.push(
+      await listen("quicknote-open-sync", () => {
+        void router.push("/sync");
+      }),
+    );
+    unlisteners.push(
+      await listen<string>("quicknote-sync-flush-failed", (event) => {
+        toast.error(event.payload);
+      }),
+    );
   } catch {
     // 浏览器预览环境没有 Tauri 窗口 API。
   }
@@ -139,10 +149,6 @@ function onKeydown(event: KeyboardEvent) {
 
 function createNote() {
   noteList.value?.promptCreate();
-}
-
-function notYet(milestone: string) {
-  toast.info(`${milestone} 功能将在后续阶段实现`);
 }
 </script>
 
@@ -174,7 +180,7 @@ function notYet(milestone: string) {
         <AppIcon name="plus" />
         新建
       </button>
-      <button class="btn" disabled title="Gitee 同步（M5 实现）" @click="notYet('Gitee 同步')">
+      <button class="btn" title="打开同步中心" @click="router.push('/sync')">
         <AppIcon name="sync" />
         同步
       </button>
@@ -220,7 +226,7 @@ function notYet(milestone: string) {
         {{ workspace.selectedPath }}
       </span>
       <span class="status-spacer" />
-      <span class="status-item">M4 · 快速记录与托盘</span>
+      <span class="status-item">M5 · Gitee 手动同步</span>
       <span class="status-item mono">{{ app.quickCaptureShortcut }}</span>
       <span class="status-item">v{{ app.version }}</span>
     </footer>

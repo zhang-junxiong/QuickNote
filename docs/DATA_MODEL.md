@@ -39,7 +39,11 @@ D:\MyNotes\
 ├── workspaces\<hash>\meta.json（置顶、最近打开）
 ├── recovery\<hash>\          （恢复草稿）
 ├── trash\<hash>\             （回收站）
-└── index\<hash>.json         （可重建搜索索引）
+├── index\<hash>.json         （可重建搜索索引）
+└── sync\
+    ├── <hash>-history.json   （最近 50 条同步记录）
+    ├── <hash>-resolutions.json（待执行的冲突解决方案）
+    └── backups\<hash>\<timestamp>\（冲突解决前备份）
 ```
 
 具体路径由 Tauri path API 获取，不硬编码用户名目录。
@@ -105,6 +109,15 @@ M2 实现为 `%APPDATA%\QuickNote\index\<workspace-hash>.json` 派生索引；SQ
 - Gitee 私有凭据
 
 索引必须可从 Markdown 文件重建。
+
+## 8.1 Gitee 同步元数据
+
+- 配置：`config.json` 只保存 `giteeRemoteUrl`、`giteeUsername`、`giteeBranch`、`deviceName`、`lastSyncAt`。
+- Token：Windows Credential Manager（service `QuickNote.Gitee`，account `gitee:default`），不写入任何文件。
+- 同步历史：`sync/<workspace-hash>-history.json`，记录时间、设备、结果、新增/修改/删除/拉取/推送数量；不含笔记正文。
+- 冲突解决方案：`sync/<workspace-hash>-resolutions.json`，路径 → `local` / `remote` / `both` / `merged`；成功同步后删除。
+- 冲突备份：`sync/backups/<workspace-hash>/<timestamp>/<原相对路径>`；仅在保留远端、另存副本或保存合并内容前生成。
+- 以上数据均位于 AppData，不进入笔记仓库，也不会被同步到 Gitee。
 
 ## 9. 文件变更与并发
 

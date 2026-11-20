@@ -2,6 +2,51 @@
 
 本项目从 M1 起记录用户可见变化与里程碑交付。技术验证阶段（Phase 0 / 0.5 / 0.6）的详细证据见 `docs/TECH_SPIKE_REPORT.md`、`docs/TECH_SPIKE_PHASE_05_REPORT.md`、`docs/TECH_SPIKE_PHASE_06_REPORT.md`。
 
+## [M5] - 2026-11-20
+
+### Added
+
+- Gitee 私有仓库配置：仓库 URL、用户名、Token、默认分支、设备名称。
+- Token 安全存储：Windows Credential Manager（`QuickNote.Gitee` / `gitee:default`），支持更新与删除，前端不读取明文。
+- 连接测试：读取远端默认分支、分支列表与空仓库状态。
+- 首次连接：克隆到空目录；已有笔记库初始化 Git；空远端推送初始提交；非空且无共同历史时阻止覆盖。
+- 同步中心：仓库信息、连接状态、设备、最近同步、本地/远端/冲突数量、预览、执行、取消、历史。
+- 双向同步：本地新增/修改/删除/重命名、远端新增/修改/删除、不同文件双向合并、普通 Push。
+- 同步预览：删除单独显示；二进制标记；冲突路径；被跳过的敏感/本地文件。
+- 冲突中心：本地/远端/基础版本、手动合并编辑区、保留本地、保留远端、另存为两个文件；所有操作二次确认。
+- 同步历史：时间、设备、结果、新增/修改/删除/拉取/推送数量，最多 50 条，不含正文。
+- 同步前保存：主窗口与快速窗口 flush 成功后才预览/执行。
+- 托盘“同步中心”入口与主窗口同步入口。
+- 错误码 `SYNC_NOT_CONFIGURED`。
+- M5 E2E 22 项与临时 bare remote Rust 集成测试。
+
+### Changed
+
+- `git_configure_remote`、`git_test_remote`、`sync_preview`、`sync_execute`、`sync_cancel` 从占位实现变为正式实现。
+- 同步仅远端领先使用 `merge --ff-only`；双方分叉普通 merge，避免无意义合并提交。
+- `.gitignore` 在首次初始化时补充本地数据/敏感文件规则（不覆盖已有文件）。
+- 状态栏里程碑更新为 M5；设置页新增同步中心入口。
+
+### Fixed
+
+- 发布版（Windows GUI 子系统、无控制台）Git for Windows 偶发 `0xC000013A`（`STATUS_CONTROL_C_EXIT`）导致同步随机失败；所有 Git 子进程改用 `CREATE_NO_WINDOW` 创建标志。
+
+### Not implemented
+
+- SSH 远端（第一版只支持 HTTPS）。
+- 真实 Gitee 仓库、真实 Token、网络中断与权限不足的人工验收。
+- Git LFS、大仓库性能优化。
+- 文件系统 watcher（保留 3 秒轮询）。
+- 逐行 diff / 三方合并可视化。
+
+### Tests
+
+- `npm run test`：63 个前端测试通过。
+- `cargo test`：105 个 Rust 测试通过（含临时 bare remote 同步集成测试）。
+- `npm run test:e2e:m5`：22/22 通过。
+- `npm run test:e2e`：M1 10/10、M2 19/19、M3 48/48、M5 22/22、M4 24/24，合计 123/123。
+- 发布版 EXE：M5 E2E 22/22 通过（CDP 9227、`tauri.localhost`）。
+
 ## [M4] - 2026-11-20
 
 ### Added

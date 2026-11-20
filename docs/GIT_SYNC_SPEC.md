@@ -32,6 +32,8 @@ Token 不写入 `config.json`、日志、命令行参数、仓库文件或崩溃
 
 推荐使用 Git credential helper 或通过安全 askpass/凭据接口注入。避免把 Token 放在命令参数中，因为命令行参数可能被进程查看。
 
+**M5 实现：** Token 由 Rust 从 Windows Credential Manager 读取，经子进程环境变量 `GIT_CONFIG_COUNT=1`、`GIT_CONFIG_KEY_0=http.extraHeader`、`GIT_CONFIG_VALUE_0=Authorization: Basic ...` 注入 Git。Token 不进入 argv、配置文件、日志、仓库或前端返回值。发布版默认只允许 Gitee HTTPS；调试构建或显式设置 `QUICKNOTE_ALLOW_LOCAL_REMOTE=1` 时允许本地绝对路径/file:// 远端，仅用于 bare remote 自动化测试。
+
 ## 4. 首次连接流程
 
 ### 克隆已有仓库
@@ -96,6 +98,13 @@ Token 不写入 `config.json`、日志、命令行参数、仓库文件或崩溃
 | 网络中断 | 任意 | 保留本地，标记失败 |
 | 远端权限不足 | 任意 | 保留本地，提示权限 |
 | 仓库状态异常/存在未完成合并 | 任意 | 不继续写操作，提示恢复 |
+
+**M5 实现补充：**
+- 同一路径双方修改、远端删除 vs 本地修改、本地删除 vs 远端修改、双方新增同一路径都视为冲突，停止自动同步。
+- 双方无共同历史（unrelated histories）不自动合并，要求改用克隆方式或人工处理。
+- 仅远端领先使用 `merge --ff-only`；双方分叉使用普通 merge，不产生无意义的合并提交。
+- 已确认冲突解决方案后才允许使用 `merge -X ours`；该选择由用户在冲突中心明确确认。
+- 推送被拒绝（non-fast-forward）时返回 `GIT_MERGE_CONFLICT`，不重试、不 force，要求重新预览。
 
 ## 7. 冲突处理
 
@@ -197,3 +206,20 @@ interface SyncPreview {
 - 未跟踪文件和忽略文件处理。
 
 所有失败场景必须保证原始笔记内容仍可恢复。
+
+## 13. M5 实现记录
+
+- 后端：`src-tauri/src/git/sync.rs`、`git/auth.rs`、`services/sync.rs`、`commands/sync.rs`。
+- 前端：`src/features/sync/SyncCenter.vue`、`services/git.service.ts`、`services/sync.service.ts`。
+- 预览：`git fetch --prune origin` 后比较 `HEAD`、`origin/<branch>` 与 `merge-base`；解析 `git status --porcelain=v2 -z` 与 `git diff --name-status -z -M`。
+- 同步提交：`QuickNote sync: <device> YYYY-MM-DD HH:mm:ss`；不含正文。
+- 允许同步：工作区全部文件，除 `.quicknote/`、`.git/`、`*.tmp`、`*.log`、`.env`、`*.key`、`*.pem`、`*.pfx`、`*.p12`、`id_rsa*` 等应用/敏感文件。
+- 初始化：非 Git 工作区首次同步时 `git init -b <branch>`，补充 `.gitignore` 与本地 Git 身份（仅在用户未配置时）。
+- 历史：`%APPDATA%\QuickNote\sync\<workspace-hash>-history.json`，最多 50 条。
+- 冲突解决方案：`%APPDATA%\QuickNote\sync\<workspace-hash>-resolutions.json`；成功同步后清除。
+- 冲突备份：`%APPDATA%\QuickNote\sync\backups\<workspace-hash>\<timestamp>\`。
+- 取消：`sync_cancel` 设置取消标志，在提交/合并/推送等安全阶段检查；已开始的 Git 命令由超时控制。
+- 并发：`RepoLockRegistry` 非阻塞获取；重复点击返回 `GIT_REPOSITORY_BUSY`。
+- 同步前保存：主窗口 flush 后调用 `system_flush_quick_window`，快速窗口回报 `system_sync_flush_ready`。
+- 自动化测试：Rust 使用临时本地 bare remote 覆盖初始化、克隆、增删改、双向合并、冲突、二进制、未跟踪/敏感文件、未完成 merge、无共同历史、取消与网络失败；真实 Tauri E2E 覆盖配置、Token 存储、预览、执行、冲突中心、删除、克隆、快速窗口 flush 与历史。
+- Windows：所有 Git 子进程使用 `CREATE_NO_WINDOW` 创建标志，避免发布版（GUI 子系统、无控制台）下 Git for Windows 偶发 `0xC000013A`（`STATUS_CONTROL_C_EXIT`）导致同步随机失败。

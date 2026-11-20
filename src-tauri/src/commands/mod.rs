@@ -4,5 +4,6 @@ pub mod git;
 pub mod notes;
 pub mod search;
 pub mod security;
+pub mod sync;
 pub mod system;
 pub mod workspace;

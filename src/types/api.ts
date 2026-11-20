@@ -24,6 +24,7 @@ export const ERROR_CODES = [
   "UNSUPPORTED_FILE_TYPE",
   "ASSET_NOT_FOUND",
   "SHORTCUT_CONFLICT",
+  "SYNC_NOT_CONFIGURED",
   "OPERATION_CANCELLED",
   "IO_ERROR",
   "INTERNAL_ERROR",
@@ -46,6 +47,11 @@ export interface AppConfig {
   sidebarCollapsed: boolean;
   editorFontSize: number;
   quickCaptureShortcut: string;
+  giteeRemoteUrl: string | null;
+  giteeUsername: string | null;
+  giteeBranch: string;
+  deviceName: string;
+  lastSyncAt: string | null;
   schemaVersion: number;
 }
 
@@ -54,6 +60,10 @@ export interface ConfigPatch {
   sidebarCollapsed?: boolean;
   editorFontSize?: number;
   quickCaptureShortcut?: string;
+  giteeRemoteUrl?: string;
+  giteeUsername?: string;
+  giteeBranch?: string;
+  deviceName?: string;
 }
 
 export interface ShortcutStatus {
@@ -184,10 +194,93 @@ export interface WriteNoteInput {
   expectedRevision: string;
 }
 
+export type SyncChangeKind = "added" | "modified" | "deleted" | "renamed" | "conflict";
+export type SyncDirection = "local-to-remote" | "remote-to-local" | "both";
+
+export interface RemoteInfo {
+  url: string;
+  defaultBranch: string | null;
+  branches: string[];
+  isEmpty: boolean;
+}
+
+export interface SyncStatus {
+  configured: boolean;
+  remoteUrl: string | null;
+  branch: string;
+  deviceName: string;
+  tokenConfigured: boolean;
+  isRepo: boolean;
+  currentBranch: string | null;
+  lastSyncAt: string | null;
+}
+
+export interface SyncChange {
+  path: string;
+  kind: SyncChangeKind;
+  direction: SyncDirection;
+  isBinary: boolean;
+  oldPath: string | null;
+}
+
 export interface SyncPreview {
+  configured: boolean;
+  remoteUrl: string | null;
+  branch: string;
+  deviceName: string;
+  repoInitialized: boolean;
+  requiresInit: boolean;
+  remoteEmpty: boolean;
+  localChanges: SyncChange[];
+  remoteChanges: SyncChange[];
+  conflicts: SyncChange[];
+  blockedFiles: string[];
+  ahead: number;
+  behind: number;
   canAutoSync: boolean;
   warnings: string[];
+  lastSyncAt: string | null;
 }
+
+export interface SyncResult {
+  success: boolean;
+  initialized: boolean;
+  committed: boolean;
+  merged: boolean;
+  pushed: boolean;
+  pulled: number;
+  added: number;
+  modified: number;
+  deleted: number;
+  pushedFiles: number;
+  message: string;
+  warnings: string[];
+}
+
+export interface SyncRecord {
+  id: string;
+  finishedAt: string;
+  device: string;
+  result: string;
+  added: number;
+  modified: number;
+  deleted: number;
+  pulled: number;
+  pushed: number;
+  message: string;
+}
+
+export interface ConflictDetail {
+  path: string;
+  localContent: string | null;
+  remoteContent: string | null;
+  baseContent: string | null;
+  isBinary: boolean;
+  localLabel: string;
+  remoteLabel: string;
+}
+
+export type ConflictAction = "keep-local" | "keep-remote" | "save-both" | "save-merged";
 
 export interface AsyncState {
   pending: boolean;
