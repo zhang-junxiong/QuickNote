@@ -1,0 +1,4 @@
+{
+  "perf100": "100KB 测试完成：setValue 2097ms，getValue 759ms",
+  "perf1m": "未完成（超过 240 秒或页面无响应）：TimeoutError: locator.waitFor: Timeout 240000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByText(/1MB 测试完成/) to be visible\u001b[22m\n"
+}

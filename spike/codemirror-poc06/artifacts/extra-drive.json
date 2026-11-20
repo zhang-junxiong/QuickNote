@@ -1,0 +1,43 @@
+{
+  "workspace": "C:\\Users\\aazjx\\AppData\\Local\\Temp\\QuickNotePhase06\\run-20261120-165419",
+  "dropSourceExists": true,
+  "dragDrop": {
+    "emit": "emitted",
+    "docChanged": true,
+    "insertedRef": [
+      "![](assets/images/image-1795165234179-49092.png)",
+      "![](assets/images/demo.png)"
+    ],
+    "assetRows": [
+      "assets/images/image-1795165088159-49092.png\t1170 B\t160×100",
+      "assets/images/image-1795165234179-49092.png\t255 B\t80×50"
+    ]
+  },
+  "protocolValidAsset": "assets/images/image-1795165088159-49092.png",
+  "protocolResponses": [
+    {
+      "url": "http://qnasset.localhost/assets/images/image-1795165088159-49092.png",
+      "status": 200,
+      "type": "image/png"
+    },
+    {
+      "url": "http://qnasset.localhost/%2E%2E%2Fsecret.png",
+      "status": 403,
+      "type": "text/plain; charset=utf-8"
+    },
+    {
+      "url": "http://qnasset.localhost/C%3A%5CWindows%5Cwin.ini",
+      "status": 403,
+      "type": "text/plain; charset=utf-8"
+    },
+    {
+      "url": "http://qnasset.localhost/assets/images/not-exist.png",
+      "status": 404,
+      "type": "text/plain; charset=utf-8"
+    }
+  ],
+  "assetStats": [
+    "assets/images/image-1795165088159-49092.png\t1170 B\t160×100",
+    "assets/images/image-1795165234179-49092.png\t255 B\t80×50"
+  ]
+}

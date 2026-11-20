@@ -1,0 +1,48 @@
+{
+  "roundtrip": "完成：24 个样本，完全一致 24，被改写 0，严格一致率 100.0%",
+  "integrity": "通过：Widget、Decoration、选区变化均未改变源码",
+  "exportLine": "证据：D:\\Code\\QuickNote\\spike\\codemirror-poc06\\artifacts\\cm06-roundtrip-2026-11-20T08-58-02-643Z.md；D:\\Code\\QuickNote\\spike\\codemirror-poc06\\artifacts\\cm06-roundtrip-2026-11-20T08-58-02-643Z.json",
+  "tableWidgetCount": 1,
+  "tableCellEdit": {
+    "sourceChanged": true,
+    "containsEditedCell": true,
+    "changedOnlyCellRange": true,
+    "activeCell": {
+      "row": "1",
+      "col": "1",
+      "value": "3"
+    }
+  },
+  "tableAfterAddRow": {
+    "tableLines": 5
+  },
+  "tableAfterAddColumn": {
+    "header": "| 名称 | 数量 | 说明 |  |"
+  },
+  "tableAfterDelete": [
+    "| 名称 | 数量 | 说明 |",
+    "| :--- | ---: | :---: |",
+    "| 香蕉 | 3 | 水果 |",
+    "| 白菜 | 12 | 蔬菜 |"
+  ],
+  "imageWidgetCount": 2,
+  "imageLoaded": {
+    "width": 160,
+    "height": 100,
+    "src": "http://qnasset.localhost/assets/images/image-1795165088159-49092.png"
+  },
+  "imageMeta": "160×100 · 图片",
+  "imageUnsafeTraversal": "图片路径被拒绝：../secret.png",
+  "imageUnsafeProtocol": "图片路径被拒绝：http://evil.example/x.png",
+  "imageMissing": "图片无法加载：assets/images/not-exist.png",
+  "codeHeaders": 3,
+  "codeLangs": [
+    "ts",
+    "python",
+    "rust"
+  ],
+  "codeHighlightSpans": 23,
+  "copyButtonText": "已复制",
+  "codeDocUnchanged": true,
+  "fenceSourcePreserved": true
+}

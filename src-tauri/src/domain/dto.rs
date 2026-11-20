@@ -1,0 +1,141 @@
+use serde::{Deserialize, Serialize};
+
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const DEFAULT_EDITOR_FONT_SIZE: u32 = 15;
+
+fn default_theme() -> String {
+    "system".to_string()
+}
+
+fn default_editor_font_size() -> u32 {
+    DEFAULT_EDITOR_FONT_SIZE
+}
+
+fn default_schema_version() -> u32 {
+    CURRENT_SCHEMA_VERSION
+}
+
+/// 应用配置。只保存 UI/工作区引用，不保存 Token 或笔记正文。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfig {
+    #[serde(default)]
+    pub workspace_root: Option<String>,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default = "default_editor_font_size")]
+    pub editor_font_size: u32,
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            workspace_root: None,
+            theme: default_theme(),
+            sidebar_collapsed: false,
+            editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
+            schema_version: CURRENT_SCHEMA_VERSION,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfigPatch {
+    pub theme: Option<String>,
+    pub sidebar_collapsed: Option<bool>,
+    pub editor_font_size: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceStatus {
+    pub configured: bool,
+    pub root: Option<String>,
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceEntry {
+    pub relative_path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub modified_at: Option<String>,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceScan {
+    pub root: String,
+    pub entries: Vec<WorkspaceEntry>,
+    pub truncated: bool,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSummary {
+    pub relative_path: String,
+    pub title: String,
+    pub modified_at: Option<String>,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteDocument {
+    pub relative_path: String,
+    pub content: String,
+    pub revision: String,
+    pub modified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthInfo {
+    pub app_version: String,
+    pub tauri_version: String,
+    pub os: String,
+    pub arch: String,
+    pub config_dir: String,
+    pub log_dir: String,
+    pub git_available: bool,
+    pub git_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitStatus {
+    pub is_repo: bool,
+    pub branch: Option<String>,
+    pub dirty_files: u32,
+    pub has_untracked: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialStatus {
+    pub account: String,
+    pub configured: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub relative_path: String,
+    pub title: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPreview {
+    pub can_auto_sync: bool,
+    pub warnings: Vec<String>,
+}

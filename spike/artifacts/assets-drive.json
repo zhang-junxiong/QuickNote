@@ -1,0 +1,12 @@
+{
+  "saveResult": {
+    "message": "已保存：assets/images/image-1795157827418-30512.png",
+    "error": "",
+    "resultText": "相对路径：assets/images/image-1795157827418-30512.png\n\n绝对路径：C:\\Users\\aazjx\\AppData\\Local\\Temp\\QuickNoteSpike\\run-20261120-145537\\assets/images/image-1795157827418-30512.png\n\nMarkdown：![](../assets/images/image-1795157827418-30512.png)"
+  },
+  "assetCount": 1,
+  "assetList": [
+    "assets/images/image-1795157827418-30512.png"
+  ],
+  "pathTraversal": "已拒绝（PATH_OUTSIDE_WORKSPACE）：路径包含非法片段: ../outside.md"
+}

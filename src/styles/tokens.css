@@ -1,0 +1,49 @@
+:root {
+  --color-bg: #f6f7f9;
+  --color-surface: #ffffff;
+  --color-surface-muted: #f1f3f6;
+  --color-border: #e3e7ee;
+  --color-text: #1c2430;
+  --color-text-muted: #6b7482;
+  --color-accent: #4f46e5;
+  --color-accent-soft: #eef0ff;
+  --color-selection: #c7d2fe;
+  --color-danger: #c0392b;
+  --color-danger-soft: #fdf0ee;
+  --color-danger-border: #f3cdc7;
+  --color-success: #1f9d6a;
+  --color-warning: #b45309;
+  --shadow-sm: 0 1px 2px rgb(15 23 42 / 6%);
+  --shadow-md: 0 8px 24px rgb(15 23 42 / 12%);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "Courier New", monospace;
+  --editor-font-size: 15px;
+}
+
+[data-theme="dark"] {
+  --color-bg: #0f1115;
+  --color-surface: #161a21;
+  --color-surface-muted: #1b2028;
+  --color-border: #2a303a;
+  --color-text: #e5e9f0;
+  --color-text-muted: #96a0b0;
+  --color-accent: #8b93ff;
+  --color-accent-soft: #232744;
+  --color-selection: #38427a;
+  --color-danger: #ff8a80;
+  --color-danger-soft: #2a1b1b;
+  --color-danger-border: #4a2a2a;
+  --color-success: #4ade80;
+  --color-warning: #fbbf24;
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 30%);
+  --shadow-md: 0 8px 24px rgb(0 0 0 / 45%);
+}

@@ -1,0 +1,58 @@
+﻿cargo : [1m[92m   Compiling[0m git-poc v0.1.0 (D:\Code\QuickNote\spike\git-poc)
+所在位置 行:15 字符: 1728
++ ... th = "$env:USERPROFILE\.cargo\bin;$env:Path"; cargo test 2>&1 | Out-F ...
++                                                   ~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ([1m[92m   Com...\spike\git-poc):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[1m[92m    Finished[0m ]8;;https://doc.rust-lang.org/cargo/reference/profiles.html#default-profiles\`test` profile
+ [unoptimized + debuginfo]]8;;\ target(s) in 0.52s
+[1m[92m     Running[0m unittests src\lib.rs (target\debug\build\git-poc/76ccef1c6b90d4c7\out\git_poc-76ccef1c6b90d4c
+7.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m unittests src\bin\qn_cred_helper.rs (target\debug\build\git-poc/2fa656332b25f191\out\qn_cred_
+helper-2fa656332b25f191.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+[1m[92m     Running[0m tests\credential_store.rs (target\debug\build\git-poc/02e5af7954d04108\out\credential_store-0
+2e5af7954d04108.exe)
+
+running 3 tests
+test s7_01_凭据读写更新删除 ... ok
+test s7_02_git_credential_helper_协议注入 ... ok
+test s7_03_凭据删除后_helper_不返回内容 ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+[1m[92m     Running[0m tests\git_scenarios.rs (target\debug\build\git-poc/6082d8501b732417\out\git_scenarios-6082d85
+01b732417.exe)
+
+running 12 tests
+test s6_12_仓库写锁串行化 ... ok
+test s6_10_远端不可达可分类 ... ok
+test s6_09_异常仓库状态可检测 ... ok
+test s6_01_参数数组与环境硬化 ... ok
+test s6_02_status_porcelain_v2_解析 ... ok
+test s6_07_未跟踪文件不被清理 ... ok
+test s6_03_克隆与快进 ... ok
+test s6_08_删除传播与历史保留 ... ok
+test s6_06_二进制冲突不作文本合并 ... ok
+test s6_04_分叉无冲突合并 ... ok
+test s6_05_文本冲突停止并保留双方 ... ok
+test s6_11_超时终止与输出截断 ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.25s
+
+[1m[92m   Doc-tests[0m git_poc
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -1,0 +1,11 @@
+{
+  "afterType": "# CodeMirror 验证\n\n\n这里是源码，行内渲染只加装饰，不改字符。 UNDO-CM-123",
+  "afterUndo": "# CodeMirror 验证\n\n\n这里是源码，行内渲染只加装饰，不改字符。",
+  "afterRedo": "# CodeMirror 验证\n\n\n这里是源码，行内渲染只加装饰，不改字符。 UNDO-CM-123",
+  "undoWorked": true,
+  "redoWorked": true,
+  "renderToggle": {
+    "historyPreserved": true,
+    "textTail": "# 行内渲染验证\n\n\n- [ ] 任务列表\n\n\n> 引用\n\n\n第一行末尾两个空格  \n第二行"
+  }
+}

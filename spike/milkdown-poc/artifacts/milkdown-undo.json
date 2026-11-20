@@ -1,0 +1,11 @@
+{
+  "afterType": "Milkdown 验证\\n\\n在这里输入内容。 UNDO-MD-123",
+  "afterUndo": "Milkdown 验证\\n\\n在这里输入内容。",
+  "afterRedo": "Milkdown 验证\\n\\n在这里输入内容。 UNDO-MD-123",
+  "undoWorked": true,
+  "redoWorked": true,
+  "sourceRoundTrip": {
+    "sourceTail": "# 源码模式验证\\n\\n在 WYSIWYG 中输入，然后读取源码。\n",
+    "historyPreserved": true
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "initial": "当前 revision：de7a460f861477d5 · 最近保存 15:39:58",
+  "autosavePanel": [
+    "当前 revision：b56905dbb9d2fc50 · 最近保存 15:39:59",
+    "自动保存 b56905dbb9d2"
+  ],
+  "externalStatus": "已模拟外部修改，磁盘 hash=5d6ecb3ec088，编辑器仍持有旧 hash",
+  "conflict": "冲突：EXTERNAL_MODIFICATION_CONFLICT：磁盘内容已被修改，拒绝覆盖。期望 b56905dbb9d2fc50dbc11010f6085ce948f3e674ba4f342fd0bdef98b22e74da，实际 5d6ecb3ec08815ff5afdff532330852ab303538d2dad6ba88e5754a893f02877",
+  "reloadedContent": "# 自动保存测试\n\n第一行中文内容\n\n\n外部设备追加于 15:40:01\n",
+  "race": "不排队：慢保存=成功 c7acbecf02db；快保存=拒绝 EXTERNAL_MODIFICATION_CONFLICT；最终磁盘：\"# 慢保存（旧内容）\\n\"",
+  "queue": "排队：慢保存=成功 c7acbecf02db；排队保存=成功 2484d74dfce4；最终磁盘：\"# 快保存（新内容）\\n\"",
+  "noteWindowStatus": "保存成功 da129c99c1ff",
+  "crossWindowConflict": "冲突：EXTERNAL_MODIFICATION_CONFLICT：磁盘内容已被修改，拒绝覆盖。期望 de7a460f861477d5b6c74c12806106442161d57071431fd1623a0c8bcd563d9c，实际 da129c99c1ff6d03940767e8582315428999c10e1f4061e986484b1844953bf1"
+}

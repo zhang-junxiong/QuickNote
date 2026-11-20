@@ -1,0 +1,7 @@
+{
+  "initialStatus": "当前状态： 已注册",
+  "afterUnregister": "当前状态： 未注册",
+  "afterReregister": "当前状态： 已注册",
+  "duplicateRegister": "SHORTCUT_REGISTER_FAILED：HotKey already registered: HotKey { mods: Modifiers(CONTROL | SHIFT), key: KeyN, id: 34078752 }",
+  "quickStatus": "已保存到 Inbox/2026-11-20-150348.md"
+}

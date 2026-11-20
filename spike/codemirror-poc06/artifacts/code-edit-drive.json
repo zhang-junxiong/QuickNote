@@ -1,0 +1,21 @@
+{
+  "shiftTab": {
+    "active": {
+      "row": "1",
+      "col": "0",
+      "value": "苹果"
+    },
+    "docUnchanged": true
+  },
+  "codeEdit": {
+    "inserted": true,
+    "fenceIntact": true,
+    "headers": 3,
+    "langs": [
+      "ts",
+      "python",
+      "rust"
+    ],
+    "undoRestored": true
+  }
+}

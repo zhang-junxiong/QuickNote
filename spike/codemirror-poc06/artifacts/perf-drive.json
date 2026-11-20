@@ -1,0 +1,110 @@
+{
+  "perf": [
+    {
+      "step": "1MB 文档",
+      "status": "1MB：dispatch 124ms，get 3ms，首帧 140ms，字符 663832"
+    },
+    {
+      "step": "连续输入 200 次",
+      "status": "连续 200 次插入：519ms（平均 2.59ms/次）"
+    },
+    {
+      "step": "1MB 单次输入 20 次",
+      "status": "1MB 单次输入：平均 12.1ms，最大 56.0ms"
+    },
+    {
+      "step": "200 个表格",
+      "status": "200 个表格完成：57ms"
+    },
+    {
+      "step": "500 个图片引用",
+      "status": "500 个图片引用完成：65ms"
+    },
+    {
+      "step": "500 次编辑 + 撤销栈",
+      "status": "撤销栈压力完成：撤销 107 次后字符 401"
+    },
+    {
+      "step": "长时间编辑 5000 次",
+      "status": "长时间编辑完成：13137ms，heap 49.9 MB → 56.5 MB"
+    }
+  ],
+  "dpi": [
+    {
+      "factor": "125%",
+      "innerWidth": 1024,
+      "innerHeight": 720,
+      "devicePixelRatio": 1.25,
+      "contentRect": {
+        "width": 931,
+        "height": 480
+      },
+      "fontSize": "26.6px",
+      "clickPoint": {
+        "x": 76,
+        "y": 671
+      },
+      "typedTail": "\n这甲"
+    },
+    {
+      "factor": "150%",
+      "innerWidth": 853,
+      "innerHeight": 600,
+      "devicePixelRatio": 1.5,
+      "contentRect": {
+        "width": 763,
+        "height": 480
+      },
+      "fontSize": "26.6px",
+      "clickPoint": {
+        "x": 76,
+        "y": 736
+      },
+      "typedTail": "\n这甲"
+    },
+    {
+      "factor": "200%",
+      "innerWidth": 640,
+      "innerHeight": 450,
+      "devicePixelRatio": 2,
+      "contentRect": {
+        "width": 551,
+        "height": 480
+      },
+      "fontSize": "26.6px",
+      "clickPoint": {
+        "x": 76,
+        "y": 682
+      },
+      "typedTail": "\n这甲"
+    },
+    {
+      "factor": "100%",
+      "innerWidth": 1280,
+      "innerHeight": 900,
+      "devicePixelRatio": 1,
+      "contentRect": {
+        "width": 1184,
+        "height": 480
+      },
+      "fontSize": "26.6px",
+      "clickPoint": {
+        "x": 76,
+        "y": 536
+      },
+      "typedTail": "\n这甲"
+    }
+  ],
+  "pageHeightAfter1mb": 948,
+  "editorHeightAfter1mb": 480,
+  "resultTable": [
+    "长时间编辑 5000 次\t13137ms / 字符 43899 / heap 49.9 MB → 56.5 MB",
+    "500 次编辑 + 真实撤销\t编辑 55ms / 撤销 107 次 17ms / heap 50.2 MB → 49.7 MB",
+    "500 个图片引用\tset 65ms / 字符 17398 / 视口内图片 Widget 13",
+    "200 个表格\tset 57ms / 字符 15159 / 视口内表格 Widget 7",
+    "1MB 单次输入 20 次（含装饰刷新）\t平均 12.1ms / 最大 56.0ms",
+    "连续输入 200 次\t519ms",
+    "1MB 文档\tdispatch 124ms / get 3ms / 首帧 140ms / 663832 字符 / heap 567.7 MB → 32.5 MB"
+  ],
+  "heapAvailable": true
+}

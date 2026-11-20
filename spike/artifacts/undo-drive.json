@@ -1,0 +1,7 @@
+{
+  "afterType": "undo-redo-test-123",
+  "afterUndo": "undo-redo-test-123",
+  "afterRedo": "undo-redo-test-123",
+  "undoRestored": false,
+  "redoRestored": true
+}

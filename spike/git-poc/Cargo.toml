@@ -1,0 +1,15 @@
+[package]
+name = "git-poc"
+version = "0.1.0"
+edition = "2024"
+description = "QuickNote Git CLI 安全调用与冲突处理验证（仅 Spike）"
+
+[dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "qn-cred-helper"
+path = "src/bin/qn_cred_helper.rs"

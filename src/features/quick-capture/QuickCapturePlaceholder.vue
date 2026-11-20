@@ -1,0 +1,53 @@
+<script setup lang="ts">
+import AppIcon from "@/components/ui/AppIcon.vue";
+</script>
+
+<template>
+  <div class="placeholder-page">
+    <div class="placeholder-card panel">
+      <AppIcon name="capture" class="placeholder-icon" />
+      <h1>快速记录窗口</h1>
+      <p class="muted">
+        独立快速记录窗口、全局快捷键 Ctrl + Shift + N、保存到 Inbox 将在 M4 实现。
+      </p>
+      <p class="muted small">M1 只建立窗口与命令契约占位，不注册快捷键，也不写入任何笔记。</p>
+      <RouterLink class="btn btn-primary" to="/">返回主窗口</RouterLink>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.placeholder-page {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: var(--space-5);
+  background: var(--color-bg);
+}
+
+.placeholder-card {
+  max-width: 460px;
+  padding: var(--space-6);
+  text-align: center;
+}
+
+.placeholder-icon {
+  width: 32px;
+  height: 32px;
+  color: var(--color-accent);
+}
+
+.placeholder-card h1 {
+  margin: var(--space-3) 0 var(--space-2);
+  font-size: 20px;
+}
+
+.placeholder-card p {
+  margin: 0 0 var(--space-3);
+  line-height: 1.7;
+}
+
+.small {
+  font-size: 11px;
+}
+</style>

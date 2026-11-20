@@ -1,0 +1,89 @@
+{
+  "docLength": 138,
+  "positions": {
+    "bold": 11,
+    "italic": 18,
+    "strike": 23,
+    "inlineCode": 33
+  },
+  "hiddenAtStart": {
+    "strong": false,
+    "strike": false,
+    "docText": "# 交互测试这是 粗体、斜体、删除线 和 行内代码，还有 [链接](https://example.com)。> 引用文字| 列 A | 列 B || --- | --- || 1 | 2 |表格 Widget · 源码保持不变+ 行- 行+ 列- 列- [ ] 任务一- [x] 任务二"
+  },
+  "afterClickBold": {
+    "selection": {
+      "from": 14,
+      "to": 14,
+      "head": 14,
+      "text": ""
+    },
+    "markers": {
+      "strong": true,
+      "strike": false,
+      "docText": "# 交互测试这是 **粗体**、斜体、删除线 和 行内代码，还有 [链接](https://example.com)。> 引用文字| 列 A | 列 B || --- | --- || 1 | 2 |表格 Widget · 源码保持不变+ 行- 行+ 列- 列- [ ] 任务一- [x] 任务二"
+    }
+  },
+  "arrowLeft": {
+    "steps": [
+      {
+        "before": 14,
+        "after": 13,
+        "delta": -1
+      },
+      {
+        "before": 13,
+        "after": 12,
+        "delta": -1
+      }
+    ],
+    "docUnchanged": true
+  },
+  "shiftSelection": {
+    "from": 13,
+    "to": 15,
+    "head": 15,
+    "text": "粗体"
+  },
+  "docAfterSelection": true,
+  "partialDelete": {
+    "removed": true,
+    "restIntact": true
+  },
+  "undoRestored": true,
+  "redoReapplied": true,
+  "undoAgainRestored": true,
+  "hiddenAfterLeave": {
+    "strong": false,
+    "strike": false,
+    "docText": "# 交互测试这是 粗体、斜体、删除线 和 行内代码，还有 [链接](https://example.com)。> 引用文字| 列 A | 列 B || --- | --- || 1 | 2 |表格 Widget · 源码保持不变+ 行- 行+ 列- 列- [ ] 任务一- [x] 任务二"
+  },
+  "markerToggleByKeyboard": {
+    "visibleInside": true,
+    "hiddenOutside": false,
+    "visibleAgain": true,
+    "docUnchanged": true
+  },
+  "clickMarkerArea": {
+    "selection": {
+      "from": 11,
+      "to": 11,
+      "head": 11,
+      "text": ""
+    },
+    "docUnchanged": true
+  },
+  "chineseIme": {
+    "error": "",
+    "events": [
+      "start",
+      "update",
+      "update",
+      "end"
+    ],
+    "appended": "中文",
+    "docGrew": true,
+    "headAfter": 140
+  },
+  "selectionOnlyUnchanged": true
+}

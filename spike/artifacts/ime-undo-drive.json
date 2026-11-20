@@ -1,0 +1,9 @@
+{
+  "afterType": "undo-test-abc",
+  "afterUndo1": "undo-test-abc",
+  "afterRedo": "undo-test-abc",
+  "composition": {
+    "before": "undo-test-abc",
+    "after": "undo-test-abc中文"
+  }
+}
