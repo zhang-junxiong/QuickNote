@@ -2,6 +2,44 @@
 
 本项目从 M1 起记录用户可见变化与里程碑交付。技术验证阶段（Phase 0 / 0.5 / 0.6）的详细证据见 `docs/TECH_SPIKE_REPORT.md`、`docs/TECH_SPIKE_PHASE_05_REPORT.md`、`docs/TECH_SPIKE_PHASE_06_REPORT.md`。
 
+## [M4] - 2026-11-20
+
+### Added
+
+- 独立快速记录窗口 `quick-capture`：CodeMirror 6 行内渲染、表格、代码块、图片粘贴、自动保存、保存并继续、保存并关闭、打开主窗口。
+- 全局快捷键 `Ctrl+Shift+N`：启动注册、用户修改、注销旧键、冲突提示、连续触发复用同一窗口；窗口隐藏到托盘后仍有效。
+- 系统托盘：打开 QuickNote、快速记录、同步占位（M5）、退出 QuickNote；左键单击显示主窗口。
+- 主窗口关闭按钮隐藏到托盘；设置页新增快捷键设置与“退出 QuickNote”。
+- 退出协调：向主窗口与快速窗口发送 flush 请求，全部成功才退出；失败或 8 秒超时取消退出并提示。
+- 快速窗口创建/保存后通知主窗口刷新笔记列表；主窗口支持 `Ctrl+N` 新建。
+- 错误码 `SHORTCUT_CONFLICT`；`AppConfig.quickCaptureShortcut` 与 `ShortcutStatus` DTO。
+- `useEditorAssets` 共用图片粘贴/拖放/链接打开逻辑，主窗口与快速窗口行为一致。
+- 快速记录文件名为 `快速记录 YYYY-MM-DD HH-mm-ss.md`，默认 `Inbox`，同名自动追加序号。
+- M4 E2E 24 项：窗口复用、真实 OS 快捷键、快捷键冲突、自动保存、图片粘贴、表格关闭提交、保存失败阻止关闭、右上角关闭提交、隐藏到托盘、双窗口并行编辑、同文件 revision 冲突、SVG CSP、200% 缩放、退出阻塞与成功退出。
+
+### Changed
+
+- `system_show_quick_window`、`system_register_shortcut`、`system_unregister_shortcut` 从占位实现变为正式实现。
+- `system_quit` 改为退出协调入口，不再直接 `app.exit(0)`。
+- 主窗口关闭按钮不再直接关闭应用，而是保存后隐藏到托盘。
+- 数据模型文档与实际文件名规则统一：标题作为文件名，快速记录使用时间戳标题。
+- 图片相对路径规则统一为“相对当前笔记目录”，由 `qnasset` 在 Rust 侧安全解析。
+
+### Not implemented
+
+- Gitee 双向同步（M5）。
+- 文件系统 watcher（保留 3 秒轮询；M4 未影响保存稳定性）。
+- 托盘菜单真实点击的自动化；已通过托盘命令链路、全屏截图与人工操作验证。
+- 物理中文输入法人工验收仍待用户完成（M4 已用 CDP composition + 真实窗口回归）。
+- 表格单块源码切换、行列拖动、单元格多选。
+
+### Tests
+
+- `npm run test`：63 个前端测试通过。
+- `cargo test`：75 个 Rust 测试通过。
+- `npm run test:e2e`：M1 10/10、M2 19/19、M3 48/48、M4 24/24，合计 101/101。
+- 发布版 EXE：M4 E2E 24/24；NSIS 安装包 3.61 MiB。
+
 ## [M3] - 2026-11-20
 
 ### Added

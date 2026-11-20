@@ -1,6 +1,6 @@
-# QuickNote 前后端接口契约（M2 / M3）
+# QuickNote 前后端接口契约（M2 / M3 / M4）
 
-- 版本：0.1.0（M3 Typora 式编辑器）
+- 版本：0.1.0（M4 快速记录与系统托盘）
 - 更新：2026-11-20
 - 传输：Tauri 2 `invoke`
 - 前端封装：`src/services/ipc.ts` → `invokeCommand<T>(command, args)`
@@ -46,6 +46,7 @@ interface ApiErrorPayload {
 | `CLIPBOARD_NO_IMAGE` | 剪贴板中没有图片 | 否 |
 | `UNSUPPORTED_FILE_TYPE` | 不是受支持的图片类型 | 否 |
 | `ASSET_NOT_FOUND` | 图片/附件不存在 | 否 |
+| `SHORTCUT_CONFLICT` | 全局快捷键被占用或注册失败 | 否 |
 | `OPERATION_CANCELLED` | 用户取消 | 否 |
 | `IO_ERROR` | 文件 I/O 失败 | 否 |
 | `INTERNAL_ERROR` | 内部错误 | 否 |
@@ -145,7 +146,14 @@ interface AppConfig {
   theme: string; // light | dark | system
   sidebarCollapsed: boolean;
   editorFontSize: number;
+  quickCaptureShortcut: string; // 默认 Ctrl+Shift+N
   schemaVersion: number;
+}
+
+interface ShortcutStatus {
+  accelerator: string;
+  registered: boolean;
+  error: string | null; // 启动注册或恢复失败原因
 }
 
 interface HealthInfo {
@@ -181,7 +189,7 @@ interface CredentialStatus {
 | `config_get` | — | `AppConfig` | 已实现 |
 | `config_update` | `{ patch: ConfigPatch }` | `AppConfig` | 已实现；校验主题与字号，原子写入 |
 
-`ConfigPatch` 支持 `theme`、`sidebarCollapsed`、`editorFontSize`。
+`ConfigPatch` 支持 `theme`、`sidebarCollapsed`、`editorFontSize`、`quickCaptureShortcut`。快捷键修改应优先使用 `system_register_shortcut`，以便同时完成系统注册。
 
 ### Workspace
 
@@ -263,13 +271,18 @@ Token 的写入/更新/删除将在 M5 通过 Windows Credential Manager 封装�
 | 命令 | 参数 | 返回 | 状态 |
 |---|---|---|---|
 | `system_health_check` | — | `HealthInfo` | 已实现 |
-| `system_show_main_window` | — | `void` | 已实现；async，避免主线程死锁 |
-| `system_show_quick_window` | — | `void` | `NOT_IMPLEMENTED`（M4） |
-| `system_register_shortcut` | `{ accelerator }` | `void` | `NOT_IMPLEMENTED`（M4） |
-| `system_unregister_shortcut` | — | `void` | `NOT_IMPLEMENTED`（M4） |
+| `system_show_main_window` | — | `void` | 已实现；显示、还原并聚焦主窗口 |
+| `system_hide_main_window` | — | `void` | 已实现；隐藏到托盘 |
+| `system_show_quick_window` | — | `void` | 已实现；复用或创建 `quick-capture` 窗口 |
+| `system_close_quick_window` | — | `void` | 已实现；destroy 快速窗口 |
+| `system_shortcut_status` | — | `ShortcutStatus` | 已实现；启动注册结果与冲突原因 |
+| `system_register_shortcut` | `{ accelerator }` | `ShortcutStatus` | 已实现；注销旧键→注册新键→持久化；失败恢复旧键并返回 `SHORTCUT_CONFLICT` |
+| `system_unregister_shortcut` | — | `void` | 已实现 |
 | `system_open_url` | `{ url }` | `void` | 已实现；只允许 http/https/mailto，Rust 再次校验 |
 | `system_set_zoom` | `{ factor }` | `void` | 已实现；0.5–3.0，用于 DPI/缩放验证 |
-| `system_quit` | — | `void` | 已实现 |
+| `system_request_quit` | — | `void` | 已实现；向所有编辑窗口发起 flush 协调 |
+| `system_quit_ready` | `{ label, success, message? }` | `void` | 已实现；窗口回报保存结果，全部成功才退出 |
+| `system_quit` | — | `void` | 已实现；等同 `system_request_quit`，不再直接 `exit` |
 
 ## 4. M2 保存链路
 
@@ -305,10 +318,38 @@ M3 编辑器（行内渲染、表格 Widget、图片、代码块）完全不绕�
 8. 同一仓库的 Git 写操作必须通过仓库级互斥锁；M1 已建立锁原语。
 9. 未实现命令必须返回 `NOT_IMPLEMENTED`，不得返回假成功。
 
-## 6. 参数命名
+## 7. 参数命名
 
 Rust 命令参数使用 snake_case；前端 `invoke` 使用 camelCase 键名（Tauri 自动映射），例如：
 
 ```ts
 invokeCommand<NoteDocument>("note_read", { relativePath: "Inbox/hello.md" });
 ```
+
+## 8. M4 快速记录与窗口协调
+
+### 8.1 快速窗口
+
+- label：`quick-capture`，路由 `index.html#/quick-capture`。
+- `system_show_quick_window` 已存在窗口时 `show + unminimize + set_focus` 并发送 `quicknote-quick-focus`，不重复创建。
+- 快速窗口在挂载时和“保存并继续”时调用 `note_create`，`parentRelativePath = null`（Rust 默认 `Inbox`），标题为 `快速记录 YYYY-MM-DD HH-mm-ss`。
+- 保存链路完全复用 note-session：600ms 防抖 → `SerialSaveQueue` → `note_write`（revision + 原子写入）。
+
+### 8.2 窗口事件
+
+| 事件 | 方向 | 载荷 | 说明 |
+|---|---|---|---|
+| `quicknote-quick-focus` | Rust → quick-capture | 无 | 复用窗口时聚焦编辑器 |
+| `quicknote-workspace-changed` | quick-capture → 所有窗口 | `string \| null` | 主窗口防抖刷新列表 |
+| `quicknote-file-drop` | Rust → 当前窗口 | `string[]` | 图片拖放导入 |
+| `quicknote-request-quit` | Rust → main / quick-capture | `number`（generation） | 请求窗口 flush |
+| `quicknote-quit-blocked` | Rust → main | `string` | 保存失败或超时，退出已取消 |
+| `quicknote-window-error` | Rust → main | `string` | 创建快速窗口失败 |
+
+### 8.3 退出协调
+
+1. 托盘退出、设置页退出或 `system_quit` 调用 `system_request_quit`。
+2. Rust 记录本次退出 generation，向当前存在的 `main` / `quick-capture` 发送 `quicknote-request-quit`。
+3. 每个窗口执行 `flushActiveTableEdit()` → `session.flush()`，然后调用 `system_quit_ready(label, success, message?)`。
+4. 全部成功：`app.exit(0)`。
+5. 任一失败或 8 秒超时：清空协调状态，显示主窗口并发送 `quicknote-quit-blocked`，应用继续运行。

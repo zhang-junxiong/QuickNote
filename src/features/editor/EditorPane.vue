@@ -1,16 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
-import { assetService } from "@/services/asset.service";
-import { normalizeApiError } from "@/services/ipc";
-import { systemService } from "@/services/system.service";
 import { useNoteSessionStore } from "@/stores/note-session";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { EditorRenderMode } from "./editor-adapter";
-import { relativeAssetFromWorkspace } from "./markdown/asset-url";
-import { isSafeExternalUrl } from "./markdown/link-utils";
 import MarkdownEditor from "./MarkdownEditor.vue";
+import { useEditorAssets } from "./use-editor-assets";
 
 const workspace = useWorkspaceStore();
 const session = useNoteSessionStore();
@@ -18,7 +14,10 @@ const toast = useToastStore();
 
 const mode = ref<EditorRenderMode>("inline");
 const editor = ref<InstanceType<typeof MarkdownEditor> | null>(null);
-let unlistenDrop: (() => void) | null = null;
+const { pasteImageMarkdown, insertClipboardImage, openLink } = useEditorAssets({
+  editor,
+  notePath: computed(() => session.path),
+});
 
 const title = computed(() => {
   if (!session.path) return "未选择笔记";
@@ -103,54 +102,6 @@ function setMode(nextMode: EditorRenderMode) {
   mode.value = nextMode;
 }
 
-async function pasteImageMarkdown(): Promise<string | null> {
-  const notePath = session.path;
-  if (!notePath) return null;
-  try {
-    const asset = await assetService.saveClipboardImage();
-    return `\n![](${relativeAssetFromWorkspace(notePath, asset.relativePath)})\n`;
-  } catch (error) {
-    toast.error(`粘贴图片失败：${normalizeApiError(error).message}`);
-    return null;
-  }
-}
-
-async function insertClipboardImage() {
-  if (!session.path) {
-    toast.info("请先打开一篇笔记");
-    return;
-  }
-  const markdown = await pasteImageMarkdown();
-  if (markdown) editor.value?.insertText(markdown);
-}
-
-async function importDroppedFiles(paths: string[]) {
-  const notePath = session.path;
-  if (!notePath || !paths.length) return;
-  for (const path of paths) {
-    try {
-      const asset = await assetService.importFile(path);
-      const relative = relativeAssetFromWorkspace(notePath, asset.relativePath);
-      editor.value?.insertText(`\n![](${relative})\n`);
-      toast.success(`已插入图片：${asset.relativePath}`);
-    } catch (error) {
-      toast.error(`导入图片失败：${normalizeApiError(error).message}`);
-    }
-  }
-}
-
-async function openLink(url: string) {
-  if (!isSafeExternalUrl(url)) {
-    toast.error("不允许打开该链接协议");
-    return;
-  }
-  try {
-    await systemService.openUrl(url);
-  } catch (error) {
-    toast.error(`无法打开链接：${normalizeApiError(error).message}`);
-  }
-}
-
 function onKeydown(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();
@@ -158,21 +109,12 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   window.addEventListener("keydown", onKeydown);
-  try {
-    const { listen } = await import("@tauri-apps/api/event");
-    unlistenDrop = await listen<string[]>("quicknote-file-drop", (event) => {
-      void importDroppedFiles(event.payload);
-    });
-  } catch {
-    // 浏览器预览环境没有 Tauri 事件。
-  }
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeydown);
-  unlistenDrop?.();
 });
 </script>
 

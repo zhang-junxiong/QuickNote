@@ -13,8 +13,8 @@ SQLite（如果使用）只保存可重建的索引和 UI 辅助状态。不能�
 ```text
 D:\MyNotes\
 ├── Inbox\
-│   ├── 2026-11-20-134500-idea.md
-│   └── 2026-11-20-142000.md
+│   ├── 快速记录 2026-11-20 13-45-00.md
+│   └── 会议纪要.md
 ├── Notes\
 │   ├── Work\
 │   └── Life\
@@ -35,25 +35,25 @@ D:\MyNotes\
 ```text
 %APPDATA%\QuickNote\
 ├── config.json
-├── index.db
-├── logs\
-├── recovery\
-└── cache\
+├── logs\quicknote.log
+├── workspaces\<hash>\meta.json（置顶、最近打开）
+├── recovery\<hash>\          （恢复草稿）
+├── trash\<hash>\             （回收站）
+└── index\<hash>.json         （可重建搜索索引）
 ```
 
 具体路径由 Tauri path API 获取，不硬编码用户名目录。
 
 ## 4. 文件命名
 
-默认文件名建议：
-`YYYY-MM-DD-HHmmss-<short-slug>.md`
+M2 起实际规则（与 `services/notes.rs` 一致）：
 
-要求：
-- 时间戳精度至少到秒，必要时附随机短 ID。
-- 文件名非法字符替换。
-- 防止同名覆盖。
-- 文件名不是笔记正文的唯一标题来源。
-- 用户重命名时校验扩展名与路径。
+- 普通新建：默认写入 `Inbox/<用户标题>.md`；用户可指定父文件夹。
+- 快速记录：默认写入 `Inbox/快速记录 YYYY-MM-DD HH-mm-ss.md`；时间戳精确到秒，使用 `-` 代替 Windows 非法冒号。
+- 标题省略 `.md` 扩展名；标题最长 80 个字符。
+- 标题中的 `<>:"/\|?*` 与控制字符、Windows 保留名（`CON`、`NUL` 等）直接拒绝，不做替换。
+- 同名文件自动追加 `-2`、`-3`……绝不覆盖已有文件。
+- 文件名不是笔记正文的唯一标题来源；用户重命名时校验扩展名与路径。
 
 ## 5. Markdown 内容
 
@@ -64,7 +64,7 @@ D:\MyNotes\
 ## 6. 图片资源
 
 - 默认 `assets/images/`。
-- Markdown 使用相对路径，例如 `../assets/images/image-<uuid>.png`。
+- 统一规则：Markdown 中始终写入**相对当前笔记所在目录**的路径，例如 `../assets/images/image-<uuid>.png`；快速窗口与主窗口共用 `useEditorAssets`，不写绝对路径。
 - 编辑器通过 `http://qnasset.localhost/?note=<笔记相对路径>&src=<图片引用>` 加载图片；Rust 以笔记所在目录为基准解析，canonicalize 后必须位于工作区根目录内。
 - 允许工作区内 `../assets/...`；拒绝绝对路径、协议 URL、反斜杠、越界 `..` 与越界符号链接。
 - 资源文件名唯一。

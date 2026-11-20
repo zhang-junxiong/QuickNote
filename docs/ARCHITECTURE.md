@@ -20,6 +20,8 @@
 | 编辑器 | CodeMirror 6 + 行内渲染（已冻结） | 源码唯一权威，Widget 不修改底层文本 |
 | 图片资源 | `qnasset` 自定义协议 | 以笔记目录为基准，canonicalize 后必须位于工作区 |
 | 备选编辑器 | 不再引入 Vditor/Milkdown | 技术验证已否决或未采用 |
+| 全局快捷键 | `tauri-plugin-global-shortcut` | Rust 注册、注销、冲突处理 |
+| 系统托盘 | Tauri `tray-icon` | 打开、快速记录、退出 |
 | 后端 | Rust | 文件、Git、快捷键、凭据 |
 | Git | Git CLI | 通过安全进程 API 调用 |
 | 搜索索引 | JSON 派生索引（M2）；SQLite/FTS5 候选 | 可重建索引，非正文存储 |
@@ -156,24 +158,46 @@ QuickNote/
 - `sync_resolve_conflict`
 
 ### System
-- `system_register_shortcut`
-- `system_unregister_shortcut`
-- `system_show_main_window`
-- `system_show_quick_window`
-- `system_hide_window`
-- `system_quit`
+- `system_health_check`
+- `system_show_main_window` / `system_hide_main_window`
+- `system_show_quick_window` / `system_close_quick_window`
+- `system_shortcut_status`
+- `system_register_shortcut` / `system_unregister_shortcut`
+- `system_request_quit` / `system_quit_ready` / `system_quit`
+- `system_open_url` / `system_set_zoom`
 
 所有命令必须使用明确 DTO、可序列化错误类型和参数校验。实际命令名可在实现时调整，但需同步更新接口文档和测试。
 
 ## 6. 多窗口一致性
 
-- 主窗口和快速窗口共享同一个 Rust 后端。
-- 同一个文件只能有一个写入会话，或采用 revision/version 检查。
-- 写入请求带 `expected_revision` 或内容 hash。
-- 若磁盘版本已变化，返回 `ExternalModificationConflict`，不能静默覆盖。
-- 快速窗口默认创建新文件，不编辑当前主窗口文件。
-- 窗口关闭不等于应用退出；托盘行为需明确。
-- 单实例策略需防止重复注册全局快捷键。
+- 主窗口和快速窗口共享同一个 Rust 后端、同一工作区根目录与文件写锁。
+- 每个 WebView 拥有独立 Pinia 与 `note-session`；保存仍复用 M2 的 600ms 防抖、`SerialSaveQueue`、SHA-256 revision 与原子写入，没有第二套保存链路。
+- 写入请求带 `expected_revision`；磁盘 revision 已变化时返回 `EXTERNAL_MODIFICATION_CONFLICT`，任何窗口都不能静默覆盖。
+- 快速窗口默认在 `Inbox` 创建时间戳新笔记，不编辑主窗口当前文件。
+- 快速窗口 label 为 `quick-capture`；重复触发快捷键只复用并聚焦已有窗口，不重复创建。
+- 快速窗口创建/保存后发送 `quicknote-workspace-changed`，主窗口防抖刷新笔记与目录扫描。
+- 单实例插件保证第二个进程聚焦主窗口，不重复注册全局快捷键。
+
+### 6.1 窗口与托盘
+
+- 主窗口关闭按钮：`flushActiveTableEdit()` → `note-session.flush()`，成功后才隐藏到托盘；保存失败保持窗口打开。
+- 快速窗口关闭：表格输入与会话 flush 成功后才 `destroy`；失败显示错误并保留窗口。
+- 托盘菜单：打开 QuickNote、快速记录、同步（M5 占位，禁用）、退出 QuickNote；左键单击托盘显示主窗口。
+- 窗口关闭不等于应用退出；彻底退出必须走托盘菜单或设置页退出按钮。
+
+### 6.2 全局快捷键
+
+- 默认 `Ctrl+Shift+N`，配置项 `quickCaptureShortcut` 持久化到 `%APPDATA%\QuickNote\config.json`。
+- 启动时注册；注册失败不阻止应用启动，主窗口通过 `system_shortcut_status` 提示冲突原因。
+- 修改快捷键：解析 → 注销旧键 → 注册新键；失败返回 `SHORTCUT_CONFLICT` 并恢复旧键。
+- 快捷键在窗口最小化、隐藏到托盘后仍然有效。
+
+### 6.3 退出协调
+
+- Rust `QuitCoordinator` 维护退出 generation 与待确认窗口集合。
+- 退出请求向 `main` 与 `quick-capture` 发送 `quicknote-request-quit`；各窗口先提交表格输入，再 `session.flush()`，随后调用 `system_quit_ready`。
+- 全部窗口成功：`app.exit(0)`。
+- 任一窗口失败或 8 秒超时：取消退出，显示主窗口并发送 `quicknote-quit-blocked`，绝不丢弃内容。
 
 ## 7. 文件系统安全
 

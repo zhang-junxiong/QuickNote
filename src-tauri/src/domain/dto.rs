@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::domain::shortcut::DEFAULT_QUICK_CAPTURE_SHORTCUT;
+
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_EDITOR_FONT_SIZE: u32 = 15;
 /// 单篇笔记的最大字节数。超过后拒绝读写，避免编辑器与保存链路失控。
@@ -17,6 +19,10 @@ fn default_schema_version() -> u32 {
     CURRENT_SCHEMA_VERSION
 }
 
+fn default_quick_capture_shortcut() -> String {
+    DEFAULT_QUICK_CAPTURE_SHORTCUT.to_string()
+}
+
 /// 应用配置。只保存 UI/工作区引用，不保存 Token 或笔记正文。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +35,8 @@ pub struct AppConfig {
     pub sidebar_collapsed: bool,
     #[serde(default = "default_editor_font_size")]
     pub editor_font_size: u32,
+    #[serde(default = "default_quick_capture_shortcut")]
+    pub quick_capture_shortcut: String,
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
 }
@@ -40,6 +48,7 @@ impl Default for AppConfig {
             theme: default_theme(),
             sidebar_collapsed: false,
             editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
+            quick_capture_shortcut: default_quick_capture_shortcut(),
             schema_version: CURRENT_SCHEMA_VERSION,
         }
     }
@@ -51,6 +60,16 @@ pub struct ConfigPatch {
     pub theme: Option<String>,
     pub sidebar_collapsed: Option<bool>,
     pub editor_font_size: Option<u32>,
+    pub quick_capture_shortcut: Option<String>,
+}
+
+/// 全局快捷键运行时状态。启动注册失败时 error 会说明原因。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortcutStatus {
+    pub accelerator: String,
+    pub registered: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

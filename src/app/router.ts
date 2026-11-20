@@ -21,7 +21,7 @@ export const router = createRouter({
     {
       path: "/quick-capture",
       name: "quick-capture",
-      component: () => import("@/features/quick-capture/QuickCapturePlaceholder.vue"),
+      component: () => import("@/features/quick-capture/QuickCaptureView.vue"),
     },
     {
       path: "/:pathMatch(.*)*",

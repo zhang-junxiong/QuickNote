@@ -15,7 +15,11 @@
 
 ## 当前阶段
 
-**M3 Typora 式编辑器已完成，等待用户验收。尚未进入 M4。**
+**M4 快速记录与系统托盘已完成，等待用户验收。尚未进入 M5。**
+
+- 快速窗口、全局快捷键、系统托盘、主窗口隐藏、退出协调与多窗口 revision 一致性已实现。
+- M4 的真实 Tauri E2E 24/24 通过；M1–M3 回归 10/10、19/19、48/48，合计 101/101 全通过。
+- 仍需用户完成物理中文输入法人工验收与真实托盘点击确认。
 
 - 正式工程代码位于仓库根目录。
 - 远程仓库：`https://github.com/zhang-junxiong/QuickNote`（私有），M1/M2 已推送。
@@ -53,7 +57,13 @@
 26. 链接只允许 http/https/mailto；前端与 Rust 双重校验。
 27. 行内/源码模式通过 CodeMirror Compartment 切换，不重建 EditorView、不改撤销历史。
 28. 长表格每页 100 行；长代码块依赖 CodeMirror 视口虚拟化。
-29. M3 保留 3 秒轮询，文件系统 watcher 推迟到 M4/M6 评估。
+29. M3 保留 3 秒轮询，文件系统 watcher 推迟到 M6 评估。
+30. 快速窗口 label 固定为 `quick-capture`；重复触发快捷键只复用并聚焦，不创建重复窗口。
+31. 快速记录默认写入 `Inbox/快速记录 YYYY-MM-DD HH-mm-ss.md`；“保存并继续”创建下一条时间戳笔记。
+32. 主窗口关闭按钮保存后隐藏到托盘；彻底退出只能通过托盘菜单、设置页退出按钮或 `system_request_quit`。
+33. 退出协调由 Rust `QuitCoordinator` 管理；全部窗口 flush 成功才 `app.exit(0)`，失败或 8 秒超时取消退出。
+34. 全局快捷键使用 `tauri-plugin-global-shortcut`；配置项 `quickCaptureShortcut` 默认 `Ctrl+Shift+N`；冲突返回 `SHORTCUT_CONFLICT` 并恢复旧键。
+35. 快速窗口与主窗口共用 `useEditorAssets` 与 note-session；不另建保存服务。
 
 ## 技术验证摘要
 
@@ -80,10 +90,11 @@
 - ESLint 10、Prettier 3、Vitest 5、rustfmt、Clippy 配置。
 - NSIS 安装包构建。
 
-接口契约：`docs/IPC_CONTRACT.md`。  
-M1 详细报告：`docs/M1_REPORT.md`。  
-M2 详细报告：`docs/M2_REPORT.md`。  
-M3 详细报告：`docs/M3_REPORT.md`。
+- 接口契约：`docs/IPC_CONTRACT.md`
+- M1 详细报告：`docs/M1_REPORT.md`
+- M2 详细报告：`docs/M2_REPORT.md`
+- M3 详细报告：`docs/M3_REPORT.md`
+- M4 详细报告：`docs/M4_REPORT.md`
 
 ## M2 交付
 
@@ -142,6 +153,33 @@ M3 详细报告：`docs/M3_REPORT.md`。
 | `npm run tauri build` | 通过；NSIS 安装包 3.48 MiB |
 | 发布版 EXE 完整 M3 E2E | 通过，含图片协议、剪贴板、拖放、1MB、200 表格、500 图片、缩放与恢复中心 |
 
+## M4 交付
+
+- 快速窗口：独立 `quick-capture` WebView2 窗口，复用 CodeMirror 6 行内渲染、表格、代码块、图片粘贴与 note-session 自动保存。
+- 快速记录流程：默认 Inbox 时间戳文件名、保存并继续、保存并关闭、打开主窗口、关闭失败保持窗口。
+- 全局快捷键：启动注册、用户修改、注销旧键、冲突提示、真实 OS 热键呼出、重复触发复用。
+- 系统托盘：打开、快速记录、同步占位、退出；托盘图标与菜单已创建，主窗口关闭隐藏。
+- 退出协调：主/快窗口 flush 全部成功才退出；保存失败或超时阻止退出并提示。
+- 多窗口一致性：不同文件并行编辑；同文件旧 revision 写入返回 `EXTERNAL_MODIFICATION_CONFLICT`；快速窗口创建后主窗口自动刷新。
+- 复用 M2：未新增保存服务；表格关闭前调用 `flushActiveTableEdit()`，随后 `session.flush()`。
+- 遗留处理：SVG CSP/脚本不执行已验证；200% 缩放布局验证；DATA_MODEL/ARCHITECTURE 文件名与图片相对路径规则已与实现统一。
+
+## M4 验证结果
+
+| 检查 | 结果 |
+|---|---|
+| `npm run format:check` | 通过 |
+| `npm run typecheck` | 通过 |
+| `npm run lint` | 通过（0 warnings） |
+| `npm run test` | 通过：8 个文件、63 个前端测试 |
+| `cargo fmt --all -- --check` | 通过 |
+| `cargo clippy --all-targets -- -D warnings` | 通过 |
+| `cargo test` | 通过：75 个 Rust 测试 |
+| `npm run test:e2e` | 通过：M1 10/10、M2 19/19、M3 48/48、M4 24/24（101/101） |
+| `npm run tauri build` | 通过；NSIS 安装包 3.61 MiB |
+| 发布版 M4 E2E | 通过：24/24 |
+| 截图 | `.screenshots/m4-quick-capture.png`、`m4-quick-capture-ime.png`、`m4-quick-capture-200.png`、`m4-tray.png`、`m4-tray-closeup.png` |
+
 ## 已知风险与限制
 
 1. 搜索索引在 AppData 保存正文派生副本；不是正文来源，可删除后重建。
@@ -157,20 +195,23 @@ M3 详细报告：`docs/M3_REPORT.md`。
 11. 文件系统 watcher 未实现，保留 3 秒轮询。
 12. 中文 IME 使用 CDP composition 验证；物理输入法人工验收仍待完成。
 13. 原生 OS 拖拽手势未自动化；已通过 Tauri 事件链 + 导入命令验证。
-14. 多窗口冲突在 Rust 层验证，尚未创建第二个 WebView 做 UI 级并发测试（M4）。
+14. 同一文件双窗口冲突通过第二个 WebView 调用旧 revision 写入验证；快速窗口 UI 不支持打开既有文件。
 15. 单篇笔记上限 8MB；超过后拒绝打开与保存。
 16. 200% 缩放下 CDP 截图可能空白；布局与 Widget 已验证。
 17. 代码高亮语言 chunk 按需加载；离线包已包含，总量约 1.73MB。
+18. 快速窗口为单实例复用；同一时刻只支持一条快速记录会话，“保存并继续”创建下一条。
+19. 托盘菜单点击未做自动化 UI 驱动；已通过托盘命令链路、截图与人工操作验证。
+20. 全局快捷键冲突在启动时只提示一次（主窗口 toast + 设置页状态），不做模态阻塞。
+21. 物理中文输入法人工验收仍需用户完成；CDP composition 不能完全替代真实输入法。
 
-## 下一步（M4）
+## 下一步（M5）
 
-1. 快速记录窗口复用正式 MarkdownEditor 与 note-session，不另建保存链路。
-2. 全局快捷键 Ctrl+Shift+N、冲突提示、系统托盘与窗口协调。
-3. 快速窗口关闭前复用 `flushActiveTableEdit()` 与 `session.flush()`。
-4. 评估 watcher 与 3 秒轮询并用，补充事件风暴测试。
-5. 表格单块源码切换、行列拖动、单元格多选。
-6. 物理中文输入法与真实 OS 拖拽人工回归。
-7. 评估搜索索引迁移到 SQLite FTS5 的收益。
+1. Gitee 手动双向同步：远端配置、预览、执行、冲突解决与历史。
+2. 同步前 flush 所有窗口，复用现有退出协调与仓库级互斥锁。
+3. 继续评估文件系统 watcher 与 3 秒轮询并用，补充事件风暴测试。
+4. 表格单块源码切换、行列拖动、单元格多选。
+5. 物理中文输入法与真实 OS 拖拽人工回归。
+6. 评估搜索索引迁移到 SQLite FTS5 的收益。
 
 ## 更新记录
 
@@ -183,3 +224,4 @@ M3 详细报告：`docs/M3_REPORT.md`。
 | 2026-11-20 | M1 | 正式工程初始化完成；CodeMirror 6 冻结；前后端契约、错误 DTO、日志脱敏、测试与构建通过 |
 | 2026-11-20 | M2 | 本地笔记核心完成；工作区预览、CRUD、自动保存、revision 冲突保护、回收站、恢复草稿、中文搜索、19 项 E2E 与 NSIS 构建通过 |
 | 2026-11-20 | M3 | Typora 式编辑器完成；行内渲染、表格 Widget、图片协议/粘贴/拖放、代码块、链接、恢复中心、48 项 E2E、发布版验证与 NSIS 构建通过 |
+| 2026-11-20 | M4 | 快速记录与系统托盘完成；快速窗口、全局快捷键、托盘、隐藏与退出协调、多窗口 revision 一致性、23 项 M4 E2E 与全量回归通过 |

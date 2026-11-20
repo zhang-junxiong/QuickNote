@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::domain::dto::{AppConfig, ConfigPatch};
 use crate::domain::error::{AppError, ErrorCode};
+use crate::domain::shortcut::parse_accelerator;
 use crate::filesystem::atomic;
 
 pub fn load(path: &Path) -> AppConfig {
@@ -40,6 +41,9 @@ pub fn validate_patch(patch: &ConfigPatch) -> Result<(), AppError> {
             ));
         }
     }
+    if let Some(accelerator) = &patch.quick_capture_shortcut {
+        parse_accelerator(accelerator)?;
+    }
     Ok(())
 }
 
@@ -52,6 +56,9 @@ pub fn apply_patch(config: &mut AppConfig, patch: &ConfigPatch) {
     }
     if let Some(size) = patch.editor_font_size {
         config.editor_font_size = size;
+    }
+    if let Some(accelerator) = &patch.quick_capture_shortcut {
+        config.quick_capture_shortcut = accelerator.trim().to_string();
     }
 }
 
@@ -66,11 +73,34 @@ mod tests {
             theme: Some("dark".to_string()),
             sidebar_collapsed: Some(true),
             editor_font_size: None,
+            quick_capture_shortcut: None,
         };
         apply_patch(&mut config, &patch);
         assert_eq!(config.theme, "dark");
         assert!(config.sidebar_collapsed);
         assert_eq!(config.editor_font_size, 15);
+    }
+
+    #[test]
+    fn validates_and_applies_shortcut() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.quick_capture_shortcut, "Ctrl+Shift+N");
+        let patch = ConfigPatch {
+            quick_capture_shortcut: Some(" Alt+Shift+Q ".to_string()),
+            ..ConfigPatch::default()
+        };
+        validate_patch(&patch).expect("合法快捷键");
+        apply_patch(&mut config, &patch);
+        assert_eq!(config.quick_capture_shortcut, "Alt+Shift+Q");
+
+        let invalid = ConfigPatch {
+            quick_capture_shortcut: Some("Ctrl+".to_string()),
+            ..ConfigPatch::default()
+        };
+        assert_eq!(
+            validate_patch(&invalid).expect_err("非法快捷键").code,
+            ErrorCode::InvalidArgument
+        );
     }
 
     #[test]

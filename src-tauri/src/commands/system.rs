@@ -1,11 +1,12 @@
 use std::process::Command;
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
-use crate::domain::dto::HealthInfo;
+use crate::domain::dto::{HealthInfo, ShortcutStatus};
 use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::paths::display_path;
 use crate::security::assets::validate_external_url;
+use crate::services::config as config_service;
 use crate::state::AppState;
 use crate::windows;
 
@@ -50,25 +51,70 @@ pub async fn system_show_main_window(app: AppHandle) -> Result<(), AppError> {
 }
 
 #[tauri::command]
-pub fn system_show_quick_window() -> Result<(), AppError> {
-    Err(AppError::not_implemented("独立快速记录窗口", "M4"))
+pub async fn system_show_quick_window(app: AppHandle) -> Result<(), AppError> {
+    windows::show_quick_capture(&app);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn system_register_shortcut(accelerator: String) -> Result<(), AppError> {
-    let _ = accelerator;
-    Err(AppError::not_implemented("全局快捷键注册", "M4"))
+pub async fn system_hide_main_window(app: AppHandle) -> Result<(), AppError> {
+    windows::hide_main_window(&app);
+    Ok(())
 }
 
 #[tauri::command]
-pub fn system_unregister_shortcut() -> Result<(), AppError> {
-    Err(AppError::not_implemented("全局快捷键注销", "M4"))
+pub async fn system_close_quick_window(app: AppHandle) -> Result<(), AppError> {
+    windows::close_quick_capture(&app);
+    Ok(())
 }
 
+#[tauri::command]
+pub fn system_shortcut_status(app: AppHandle) -> Result<ShortcutStatus, AppError> {
+    Ok(windows::shortcut::status(&app))
+}
+
+/// 注册新快捷键并持久化；失败时恢复旧快捷键并返回 SHORTCUT_CONFLICT。
+#[tauri::command]
+pub async fn system_register_shortcut(
+    app: AppHandle,
+    accelerator: String,
+) -> Result<ShortcutStatus, AppError> {
+    windows::shortcut::register(&app, &accelerator)?;
+    let state = app.state::<AppState>();
+    let mut config = state.current_config();
+    config.quick_capture_shortcut = accelerator.trim().to_string();
+    config_service::save(&state.config_path, &config)?;
+    state.replace_config(config);
+    Ok(windows::shortcut::status(&app))
+}
+
+#[tauri::command]
+pub async fn system_unregister_shortcut(app: AppHandle) -> Result<(), AppError> {
+    windows::shortcut::unregister(&app)
+}
+
+/// 明确退出命令：先请求所有窗口 flush，全部成功后才真正退出。
 #[tauri::command]
 pub fn system_quit(app: AppHandle) -> Result<(), AppError> {
     log::info!("用户请求退出 QuickNote");
-    app.exit(0);
+    windows::request_quit(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn system_request_quit(app: AppHandle) -> Result<(), AppError> {
+    windows::request_quit(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn system_quit_ready(
+    app: AppHandle,
+    label: String,
+    success: bool,
+    message: Option<String>,
+) -> Result<(), AppError> {
+    windows::quit_ready(&app, &label, success, message);
     Ok(())
 }
 

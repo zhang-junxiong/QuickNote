@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, watch } from "vue";
+import { normalizeApiError } from "@/services/ipc";
 import { useAsyncAction } from "@/services/async-action";
 import { noteService } from "@/services/note.service";
 import { systemService } from "@/services/system.service";
@@ -17,6 +18,37 @@ const { pending, run } = useAsyncAction();
 const health = ref<HealthInfo | null>(null);
 const probeError = ref<{ code: string; message: string; retryable: boolean } | null>(null);
 const diagnosticsRan = ref(false);
+const shortcutInput = ref(app.quickCaptureShortcut);
+const shortcutSaving = ref(false);
+
+watch(
+  () => app.quickCaptureShortcut,
+  (value) => {
+    shortcutInput.value = value;
+  },
+);
+
+async function saveShortcut() {
+  const value = shortcutInput.value.trim();
+  if (!value) {
+    toast.error("快捷键不能为空");
+    return;
+  }
+  shortcutSaving.value = true;
+  try {
+    await app.setQuickCaptureShortcut(value);
+  } finally {
+    shortcutSaving.value = false;
+  }
+}
+
+async function quitApp() {
+  try {
+    await systemService.requestQuit();
+  } catch (error) {
+    toast.error(`退出失败：${normalizeApiError(error).message}`);
+  }
+}
 
 const themes: Array<{ value: ThemeMode; label: string }> = [
   { value: "light", label: "浅色" },
@@ -58,7 +90,7 @@ async function runDiagnostics() {
     <header class="settings-header">
       <div>
         <h1>设置</h1>
-        <p class="muted">M3 已提供行内渲染、表格、图片、代码块、链接与恢复中心。</p>
+        <p class="muted">M4 已提供快速记录窗口、全局快捷键、系统托盘与多窗口保存协调。</p>
       </div>
       <RouterLink class="btn" to="/">返回主窗口</RouterLink>
     </header>
@@ -112,6 +144,39 @@ async function runDiagnostics() {
     </section>
 
     <section class="panel">
+      <h2>快速记录与托盘</h2>
+      <dl class="kv">
+        <dt>当前快捷键</dt>
+        <dd class="mono">{{ app.quickCaptureShortcut }}</dd>
+        <dt>窗口关闭行为</dt>
+        <dd>主窗口关闭按钮将隐藏到系统托盘，不退出程序</dd>
+        <dt>彻底退出</dt>
+        <dd>托盘菜单“退出 QuickNote”或下方退出按钮，退出前会保存所有窗口</dd>
+      </dl>
+      <div class="row wrap">
+        <input
+          v-model="shortcutInput"
+          class="shortcut-input mono"
+          type="text"
+          spellcheck="false"
+          placeholder="例如 Ctrl+Shift+N"
+          aria-label="快速记录全局快捷键"
+          @keydown.enter.prevent="saveShortcut"
+        />
+        <button class="btn btn-primary" :disabled="shortcutSaving" @click="saveShortcut">
+          {{ shortcutSaving ? "注册中…" : "保存快捷键" }}
+        </button>
+        <span class="muted small"
+          >支持 Ctrl / Alt / Super（Win）组合；被占用时会提示并保留旧快捷键。</span
+        >
+      </div>
+      <div class="row wrap danger-zone">
+        <button class="btn btn-danger" type="button" @click="quitApp">退出 QuickNote</button>
+        <span class="muted small">退出前会先保存所有窗口；任一窗口保存失败将取消退出。</span>
+      </div>
+    </section>
+
+    <section class="panel">
       <h2>诊断</h2>
       <div class="row wrap">
         <button class="btn" :disabled="pending" @click="runDiagnostics">
@@ -141,12 +206,11 @@ async function runDiagnostics() {
         <dd>Markdown 源码是唯一权威来源</dd>
       </dl>
       <p class="muted small">
-        M3 范围：Typora 式行内渲染、表格 Widget、图片粘贴/拖放、代码块、链接交互、恢复中心。
-        快速窗口与 Gitee 同步分别在 M4、M5。
+        M4 范围：快速记录窗口、全局快捷键、系统托盘、多窗口 revision 一致性。 Gitee 同步在 M5。
       </p>
       <RouterLink class="inline-link" to="/quick-capture">
         <AppIcon name="capture" />
-        快速记录窗口（M4 占位）
+        快速记录窗口
       </RouterLink>
     </section>
   </div>
@@ -228,6 +292,27 @@ async function runDiagnostics() {
 
 .theme-swatch[data-theme-preview="system"] {
   background: linear-gradient(135deg, #ffffff 50%, #14171c 50%);
+}
+
+.shortcut-input {
+  width: 190px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 12px;
+}
+
+.shortcut-input:focus {
+  border-color: var(--color-accent);
+  outline: 2px solid var(--color-accent-soft);
+}
+
+.danger-zone {
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--color-border);
 }
 
 .kv {

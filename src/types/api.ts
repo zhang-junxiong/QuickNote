@@ -23,6 +23,7 @@ export const ERROR_CODES = [
   "CLIPBOARD_NO_IMAGE",
   "UNSUPPORTED_FILE_TYPE",
   "ASSET_NOT_FOUND",
+  "SHORTCUT_CONFLICT",
   "OPERATION_CANCELLED",
   "IO_ERROR",
   "INTERNAL_ERROR",
@@ -44,6 +45,7 @@ export interface AppConfig {
   theme: string;
   sidebarCollapsed: boolean;
   editorFontSize: number;
+  quickCaptureShortcut: string;
   schemaVersion: number;
 }
 
@@ -51,6 +53,13 @@ export interface ConfigPatch {
   theme?: ThemeMode;
   sidebarCollapsed?: boolean;
   editorFontSize?: number;
+  quickCaptureShortcut?: string;
+}
+
+export interface ShortcutStatus {
+  accelerator: string;
+  registered: boolean;
+  error: string | null;
 }
 
 export interface WorkspaceStatus {
