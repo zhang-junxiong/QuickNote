@@ -18,6 +18,7 @@
 | 构建 | Vite | 前端构建 |
 | UI | CSS variables + 轻量组件库 | 避免过重 UI |
 | 编辑器 | CodeMirror 6 + 行内渲染（已冻结） | 源码唯一权威，Widget 不修改底层文本 |
+| 图片资源 | `qnasset` 自定义协议 | 以笔记目录为基准，canonicalize 后必须位于工作区 |
 | 备选编辑器 | 不再引入 Vditor/Milkdown | 技术验证已否决或未采用 |
 | 后端 | Rust | 文件、Git、快捷键、凭据 |
 | Git | Git CLI | 通过安全进程 API 调用 |

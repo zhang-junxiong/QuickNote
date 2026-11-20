@@ -58,7 +58,7 @@ async function runDiagnostics() {
     <header class="settings-header">
       <div>
         <h1>设置</h1>
-        <p class="muted">M2 已开放本地笔记读写、自动保存、回收站与全文搜索。</p>
+        <p class="muted">M3 已提供行内渲染、表格、图片、代码块、链接与恢复中心。</p>
       </div>
       <RouterLink class="btn" to="/">返回主窗口</RouterLink>
     </header>
@@ -77,7 +77,7 @@ async function runDiagnostics() {
           <span>{{ option.label }}</span>
         </button>
       </div>
-      <p class="muted small">编辑器字号：{{ app.editorFontSize }}px（可在 M3 调整）</p>
+      <p class="muted small">编辑器字号：{{ app.editorFontSize }}px（后续设置项）</p>
     </section>
 
     <section class="panel">
@@ -136,12 +136,12 @@ async function runDiagnostics() {
         <dt>版本</dt>
         <dd>v{{ app.version }}</dd>
         <dt>编辑器内核</dt>
-        <dd>CodeMirror 6（M2 源码编辑，M3 行内渲染）</dd>
+        <dd>CodeMirror 6（行内渲染 + 源码模式）</dd>
         <dt>数据原则</dt>
         <dd>Markdown 源码是唯一权威来源</dd>
       </dl>
       <p class="muted small">
-        M2 范围：本地笔记 CRUD、自动保存、revision 冲突保护、回收站、恢复草稿、中文全文搜索。
+        M3 范围：Typora 式行内渲染、表格 Widget、图片粘贴/拖放、代码块、链接交互、恢复中心。
         快速窗口与 Gitee 同步分别在 M4、M5。
       </p>
       <RouterLink class="inline-link" to="/quick-capture">

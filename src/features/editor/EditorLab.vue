@@ -4,21 +4,20 @@ import MarkdownEditor from "./MarkdownEditor.vue";
 
 const sample = `# 编辑器挂载试验
 
-这是 M1 的最小 CodeMirror 6 挂载验证，**不包含**表格、图片、代码块 Widget。
-内容只保存在内存中，刷新页面后重置。
+这里是纯源码编辑器试验页。正式笔记编辑器已在 M3 接入 Typora 式行内渲染、表格与图片 Widget。
 
 ## 验证点
 
 - Markdown 语法解析
 - 中文输入与光标
 - Ctrl+Z / Ctrl+Y（撤销历史默认 100 步）
-- 源码模式（当前即源码，M3 提供行内渲染）
+- 源码模式（行内渲染在正式笔记编辑器中提供）
 
 | 项目 | 状态 |
 | --- | --- |
 | 编辑器内核 | CodeMirror 6 |
 | 数据来源 | Markdown 源码 |
-| 保存 | M2 |
+| 自动保存 | M2 已实现 |
 
 \`\`\`ts
 const note = "Markdown 源码是唯一权威数据";
@@ -47,7 +46,8 @@ function redo() {
       <div>
         <h1>编辑器挂载试验</h1>
         <p class="muted">
-          M1 只验证 CodeMirror 6 挂载、撤销历史和中文输入；行内渲染与 Widget 属于 M3。
+          此页仅验证 CodeMirror 6 源码编辑、撤销历史和中文输入；正式笔记编辑器已提供行内渲染与
+          Widget。
         </p>
       </div>
       <RouterLink class="btn" to="/">返回主窗口</RouterLink>

@@ -65,6 +65,8 @@ D:\MyNotes\
 
 - 默认 `assets/images/`。
 - Markdown 使用相对路径，例如 `../assets/images/image-<uuid>.png`。
+- 编辑器通过 `http://qnasset.localhost/?note=<笔记相对路径>&src=<图片引用>` 加载图片；Rust 以笔记所在目录为基准解析，canonicalize 后必须位于工作区根目录内。
+- 允许工作区内 `../assets/...`；拒绝绝对路径、协议 URL、反斜杠、越界 `..` 与越界符号链接。
 - 资源文件名唯一。
 - 导入/粘贴时验证扩展名和 MIME。
 - 禁止路径穿越。

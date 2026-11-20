@@ -8,7 +8,7 @@ import { normalizeApiError } from "@/services/ipc";
 import { useNoteSessionStore } from "@/stores/note-session";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore, type FolderNode } from "@/stores/workspace";
-import type { NoteSummary, TrashItem } from "@/types/api";
+import type { NoteSummary, RecoveryDraft, TrashItem } from "@/types/api";
 
 interface HighlightPart {
   text: string;
@@ -275,6 +275,47 @@ async function restore(item: TrashItem) {
   }
 }
 
+function draftTitle(draft: RecoveryDraft): string {
+  const name = draft.relativePath.split("/").pop() ?? draft.relativePath;
+  return name.replace(/\.md$/i, "");
+}
+
+function draftPreview(draft: RecoveryDraft): string {
+  const text = draft.content.replace(/\s+/g, " ").trim();
+  return text.length > 160 ? `${text.slice(0, 160)}…` : text || "（空草稿）";
+}
+
+async function restoreDraft(draft: RecoveryDraft) {
+  const closed = await session.close();
+  if (!closed) {
+    toast.error("当前笔记尚未保存，无法恢复草稿");
+    return;
+  }
+  workspace.selectNote(draft.relativePath);
+  const opened = await session.open(draft.relativePath);
+  if (!opened) {
+    workspace.clearSelection();
+    toast.error("笔记文件不存在或无法读取，草稿仍保留在恢复中心");
+    return;
+  }
+  const restored = await session.restoreRecoveryDraft();
+  if (restored) {
+    await workspace.refreshRecoveryDrafts();
+    toast.success("恢复草稿已写回笔记");
+  } else {
+    toast.error(session.saveError?.message ?? "恢复草稿失败");
+  }
+}
+
+async function discardDraft(draft: RecoveryDraft) {
+  try {
+    await workspace.deleteRecoveryDraft(draft.relativePath);
+    toast.info("恢复草稿已删除");
+  } catch (error) {
+    toast.error(`删除草稿失败：${errorMessage(error)}`);
+  }
+}
+
 async function refresh() {
   await workspace.refreshAll();
   if (workspace.viewMode === "search" && workspace.searchQuery) {
@@ -334,7 +375,10 @@ defineExpose({ promptCreate });
       </div>
     </header>
 
-    <div v-if="workspace.viewMode !== 'trash'" class="search-box">
+    <div
+      v-if="workspace.viewMode !== 'trash' && workspace.viewMode !== 'recovery'"
+      class="search-box"
+    >
       <AppIcon name="search" />
       <input
         v-model="searchInput"
@@ -385,6 +429,32 @@ defineExpose({ promptCreate });
               </span>
             </div>
             <button class="btn" type="button" @click="restore(item)">恢复</button>
+          </div>
+        </li>
+      </ul>
+    </div>
+
+    <div v-else-if="workspace.viewMode === 'recovery'" class="pane-scroll">
+      <div v-if="!workspace.recoveryDrafts.length" class="pane-empty">
+        <AppIcon name="clock" class="empty-icon" />
+        <h3>没有恢复草稿</h3>
+        <p class="muted">编辑后未成功保存时，QuickNote 会把内容暂存到这里。</p>
+      </div>
+      <ul v-else class="note-list recovery-list">
+        <li v-for="draft in workspace.recoveryDrafts" :key="draft.relativePath">
+          <div class="recovery-item">
+            <div class="recovery-info">
+              <span class="note-title">{{ draftTitle(draft) }}</span>
+              <span class="note-path mono">{{ draft.relativePath }}</span>
+              <span class="note-meta">保存于 {{ formatDate(draft.savedAt) }}</span>
+              <span class="recovery-preview">{{ draftPreview(draft) }}</span>
+            </div>
+            <div class="recovery-actions">
+              <button class="btn" type="button" @click="discardDraft(draft)">删除</button>
+              <button class="btn btn-primary" type="button" @click="restoreDraft(draft)">
+                恢复
+              </button>
+            </div>
           </div>
         </li>
       </ul>
@@ -803,6 +873,45 @@ defineExpose({ promptCreate });
 
 .trash-item .btn {
   flex-shrink: 0;
+}
+
+.recovery-list {
+  padding-top: var(--space-2);
+}
+
+.recovery-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-muted);
+}
+
+.recovery-info {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.recovery-preview {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 3px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.recovery-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
 }
 
 .context-menu {

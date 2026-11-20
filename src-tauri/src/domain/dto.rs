@@ -134,13 +134,24 @@ pub struct TrashItem {
     pub size: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryDraft {
     pub relative_path: String,
     pub content: String,
     pub base_revision: String,
     pub saved_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetInfo {
+    /// 工作区相对路径，例如 `assets/images/image-...png`。
+    pub relative_path: String,
+    pub markdown: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]

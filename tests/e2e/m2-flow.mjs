@@ -90,6 +90,9 @@ record(
   setRoot.ok === true && setRoot.value.configured === true,
   setRoot.ok ? setRoot.value : setRoot.error,
 );
+await page.evaluate(() => {
+  location.hash = "#/";
+});
 await page.reload();
 await page.waitForSelector(".app-shell");
 await page.waitForSelector(".note-item");

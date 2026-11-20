@@ -2,6 +2,49 @@
 
 本项目从 M1 起记录用户可见变化与里程碑交付。技术验证阶段（Phase 0 / 0.5 / 0.6）的详细证据见 `docs/TECH_SPIKE_REPORT.md`、`docs/TECH_SPIKE_PHASE_05_REPORT.md`、`docs/TECH_SPIKE_PHASE_06_REPORT.md`。
 
+## [M3] - 2026-11-20
+
+### Added
+
+- Typora 式行内渲染：标题、粗体、斜体、删除线、行内代码、引用、链接、图片、表格、代码块。
+- 标记隐藏与恢复：光标进入标题/强调/链接/引用/图片时显示 Markdown 标记或源码。
+- 表格 Inline Widget：默认隐藏源码、单元格直接编辑、Tab/Shift+Tab、末格 Tab 新增行、增删行列、列对齐、撤销/重做、长表格分页。
+- 图片 Widget：即时渲染、尺寸、失败提示、点击进入源码。
+- 图片安全协议 `qnasset`：允许工作区内 `../assets`，拒绝绝对路径、协议 URL、越界路径与越界符号链接。
+- 剪贴板图片：`Ctrl+V`、工具栏“粘贴图片”；图片保存为 PNG 到 `assets/images/`。
+- 文件拖放：Tauri DragDrop → 导入 → 插入相对路径。
+- 代码块：语言标识、语法高亮、复制代码、围栏隐藏、块内编辑、离线语言资源。
+- 链接：普通点击编辑、Ctrl+点击打开、悬停 URL、右键打开/复制/编辑。
+- 链接安全：仅允许 http/https/mailto，前后端双重校验。
+- 行内/源码模式切换（Compartment，不改文档与撤销历史）。
+- 恢复中心：展示、恢复、删除恢复草稿。
+- 窗口关闭前提交当前表格单元格输入。
+- M3 E2E 48 项、M3 单元测试、发布版 EXE 全量 E2E 验证。
+
+### Changed
+
+- 正式编辑器默认行内渲染，CodeMirror 6 生产 chunk 拆分为编辑器主包 + 按需语言包。
+- 图片附件统一保存到工作区 `assets/images/`。
+- 新增 `@codemirror/language-data`、`arboard`、`image`、`percent-encoding`、`url`、`open` 依赖。
+- 状态栏里程碑更新为 M3。
+
+### Not implemented
+
+- 快速记录窗口与全局快捷键（M4）。
+- Gitee 双向同步（M5）。
+- 文件系统 watcher（保留 3 秒轮询）。
+- 物理中文输入法人工验收、真实 OS 拖拽手势人工验收。
+- 表格单块源码切换、行列拖动、单元格多选。
+- 引用式链接打开、图片 alt/title 弹窗编辑。
+
+### Tests
+
+- `npm run test`：59 个前端测试通过。
+- `cargo test`：66 个 Rust 测试通过。
+- `npm run test:e2e`：M1 10/10、M2 19/19、M3 48/48。
+- 发布版 EXE：M3 E2E 48/48。
+- `npm run tauri build`：NSIS 安装包 3.48 MiB。
+
 ## [M2] - 2026-11-20
 
 ### Added

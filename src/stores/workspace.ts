@@ -16,7 +16,7 @@ import type {
   WorkspaceStatus,
 } from "@/types/api";
 
-export type ViewMode = "folder" | "recent" | "pinned" | "trash" | "search";
+export type ViewMode = "folder" | "recent" | "pinned" | "trash" | "search" | "recovery";
 
 export interface FolderNode {
   path: string;
@@ -123,6 +123,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         return "置顶笔记";
       case "trash":
         return "回收站";
+      case "recovery":
+        return "恢复中心";
       default:
         return selectedFolder.value
           ? (selectedFolder.value.split("/").pop() ?? selectedFolder.value)
@@ -138,6 +140,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
           : `${searchHits.value.length} 条匹配结果（标题与正文）`;
       case "trash":
         return `${trashItems.value.length} 条可恢复笔记`;
+      case "recovery":
+        return `${recoveryDrafts.value.length} 份未保存草稿`;
       case "recent":
         return `${recentNotes.value.length} 篇最近打开`;
       case "pinned":
@@ -230,11 +234,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   async function refreshAll() {
     await refreshStatus();
     if (configured.value) {
-      await Promise.all([refreshNotes(), refreshScan(), refreshTrash()]);
+      await Promise.all([refreshNotes(), refreshScan(), refreshTrash(), refreshRecoveryDrafts()]);
     } else {
       notes.value = [];
       scan.value = null;
       trashItems.value = [];
+      recoveryDrafts.value = [];
       selectedPath.value = null;
       viewMode.value = "folder";
       selectedFolder.value = null;
@@ -302,6 +307,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     viewMode.value = mode;
     if (mode !== "folder") selectedFolder.value = null;
     if (mode === "trash") void refreshTrash();
+    if (mode === "recovery") void refreshRecoveryDrafts();
     if (mode !== "search") {
       searchQuery.value = "";
       searchHits.value = [];
@@ -391,6 +397,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     await refreshNotes();
   }
 
+  async function deleteRecoveryDraft(relativePath: string): Promise<void> {
+    await recoveryService.remove(relativePath);
+    await refreshRecoveryDrafts();
+  }
+
   function clearSelection() {
     selectedPath.value = null;
   }
@@ -444,6 +455,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     trashNote,
     restoreNote,
     setPinned,
+    deleteRecoveryDraft,
     clearSelection,
   };
 });

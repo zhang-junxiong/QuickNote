@@ -7,6 +7,7 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { useToastStore } from "@/stores/toast";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import EditorPane from "@/features/editor/EditorPane.vue";
+import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
 import NoteListPane from "./NoteListPane.vue";
 import SidebarNav from "./SidebarNav.vue";
 
@@ -45,6 +46,7 @@ onMounted(async () => {
   try {
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     unlistenClose = await getCurrentWindow().onCloseRequested(async (event) => {
+      flushActiveTableEdit();
       const saved = await session.flush();
       if (!saved) {
         event.preventDefault();
@@ -143,7 +145,7 @@ function notYet(milestone: string) {
         {{ workspace.selectedPath }}
       </span>
       <span class="status-spacer" />
-      <span class="status-item">M2 · 本地笔记核心</span>
+      <span class="status-item">M3 · 编辑器</span>
       <span class="status-item">v{{ app.version }}</span>
     </footer>
   </div>

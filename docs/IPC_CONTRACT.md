@@ -1,6 +1,6 @@
-# QuickNote 前后端接口契约（M2）
+# QuickNote 前后端接口契约（M2 / M3）
 
-- 版本：0.1.0（M2 本地笔记核心）
+- 版本：0.1.0（M3 Typora 式编辑器）
 - 更新：2026-11-20
 - 传输：Tauri 2 `invoke`
 - 前端封装：`src/services/ipc.ts` → `invokeCommand<T>(command, args)`
@@ -42,6 +42,10 @@ interface ApiErrorPayload {
 | `GIT_REPOSITORY_BUSY` | 仓库已有 Git 操作 | 是 |
 | `GIT_TIMEOUT` | Git 命令超时 | 是 |
 | `CREDENTIAL_STORE_UNAVAILABLE` | 凭据管理器不可用 | 否 |
+| `CLIPBOARD_UNAVAILABLE` | 剪贴板不可访问 | 否 |
+| `CLIPBOARD_NO_IMAGE` | 剪贴板中没有图片 | 否 |
+| `UNSUPPORTED_FILE_TYPE` | 不是受支持的图片类型 | 否 |
+| `ASSET_NOT_FOUND` | 图片/附件不存在 | 否 |
 | `OPERATION_CANCELLED` | 用户取消 | 否 |
 | `IO_ERROR` | 文件 I/O 失败 | 否 |
 | `INTERNAL_ERROR` | 内部错误 | 否 |
@@ -118,6 +122,14 @@ interface RecoveryDraft {
   content: string;
   baseRevision: string;
   savedAt: string;
+}
+
+interface AssetInfo {
+  relativePath: string; // 工作区相对路径 assets/images/...
+  markdown: string; // ![](assets/images/...)
+  width: number;
+  height: number;
+  bytes: number;
 }
 
 interface SearchHit {
@@ -217,6 +229,16 @@ interface CredentialStatus {
 
 搜索索引位于 `%APPDATA%\QuickNote\index\<workspace-hash>.json`，只保存可重建的派生数据，不是正文来源。索引按文件修改时间与大小增量刷新，JSON 损坏时自动重建。
 
+### Assets（M3 图片附件）
+
+| 命令 | 参数 | 返回 | 状态 |
+|---|---|---|---|
+| `asset_import_file` | `{ path }` | `AssetInfo` | 已实现；复制拖入/选择的图片到 `assets/images/`，不覆盖 |
+| `asset_save_clipboard_image` | — | `AssetInfo` | 已实现；读取系统剪贴板图片并保存 PNG |
+| `asset_stat` | `{ relativePath }` | `AssetInfo` | 已实现；尺寸、字节数 |
+
+图片读取使用自定义协议 `http://qnasset.localhost/?note=<笔记相对路径>&src=<图片引用>`。Rust 以笔记所在目录为基准解析 `src`，允许 `../assets/...`，但 canonicalize 后必须位于工作区根目录内；绝对路径、协议 URL、反斜杠、越界路径与越界符号链接一律拒绝。图片响应带 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`。
+
 ### Security
 
 | 命令 | 参数 | 返回 | 状态 |
@@ -245,6 +267,8 @@ Token 的写入/更新/删除将在 M5 通过 Windows Credential Manager 封装�
 | `system_show_quick_window` | — | `void` | `NOT_IMPLEMENTED`（M4） |
 | `system_register_shortcut` | `{ accelerator }` | `void` | `NOT_IMPLEMENTED`（M4） |
 | `system_unregister_shortcut` | — | `void` | `NOT_IMPLEMENTED`（M4） |
+| `system_open_url` | `{ url }` | `void` | 已实现；只允许 http/https/mailto，Rust 再次校验 |
+| `system_set_zoom` | `{ factor }` | `void` | 已实现；0.5–3.0，用于 DPI/缩放验证 |
 | `system_quit` | — | `void` | 已实现 |
 
 ## 4. M2 保存链路
@@ -258,10 +282,21 @@ Token 的写入/更新/删除将在 M5 通过 Windows Credential Manager 封装�
 7. 保存成功后删除恢复草稿并更新 revision。
 8. 前端每 3 秒调用 `note_stat` 检测外部修改；本地无未保存内容时自动载入磁盘版本，有未保存内容时暂停保存并提示用户选择。
 
-## 5. 数据与安全约束
+M3 编辑器（行内渲染、表格 Widget、图片、代码块）完全不绕过该链路：所有修改都通过 CodeMirror transaction 进入 `EditorState.doc`，再由同一 `note-session` 保存。
 
-1. Markdown 源码是唯一权威数据；SQLite/索引不得成为正文唯一副本。M2 未引入 SQLite，搜索索引为 JSON。
-2. 所有相对路径统一使用 `/`，拒绝绝对路径、`.`、`..`、盘符、反斜杠与 Windows 保留名。
+## 5. M3 编辑器行为
+
+- 默认行内渲染；工具栏可切换“行内 / 源码”，切换使用 CodeMirror `Compartment`，不重建 EditorView、不改文档与撤销历史。
+- 表格默认用 block widget 替换表格源码；单元格提交只替换单元格 range，增删行列/对齐只替换表格块或分隔行单元格。
+- 表格 `Ctrl+Z / Ctrl+Y` 转发给 CodeMirror 历史；窗口关闭前会提交当前单元格未提交输入。
+- 图片可点击进入源码编辑；粘贴、拖放、工具栏粘贴均保存到 `assets/images/` 并插入相对笔记目录的路径。
+- 链接普通点击进入编辑；Ctrl+点击打开；右键菜单支持打开、复制、编辑；URL 协议由前端与 Rust 双重校验。
+- 恢复中心视图列出 AppData 中的恢复草稿，可恢复或删除。
+
+## 6. 数据与安全约束
+
+1. Markdown 源码是唯一权威数据；SQLite/索引不得成为正文唯一副本。M2 未引入 SQLite，搜索索引为 JSON；M3 Widget 不保存独立正文。
+2. 笔记相对路径统一使用 `/`，拒绝绝对路径、`.`、`..`、盘符、反斜杠与 Windows 保留名。图片 `src` 允许 `..` 片段（例如 `../assets/...`），但必须由 Rust canonicalize 后确认位于工作区根目录内。
 3. 解析后的最终路径必须位于规范化的工作区根目录内。
 4. 配置、笔记、回收站副本、恢复草稿与搜索索引均使用临时文件 + flush/sync + 原子替换。
 5. 回收站、恢复草稿、搜索索引与元数据位于 `%APPDATA%\QuickNote`，不写入笔记仓库。

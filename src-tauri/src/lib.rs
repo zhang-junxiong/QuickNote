@@ -8,7 +8,11 @@ mod services;
 mod state;
 mod windows;
 
-use tauri::Manager;
+use tauri::http::{Response, StatusCode};
+use tauri::{Emitter, Manager};
+
+use crate::domain::error::ErrorCode;
+use crate::security::assets::{mime_for, parse_asset_query, resolve_asset};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -19,6 +23,80 @@ pub fn run() {
             windows::show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol("qnasset", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let query = request.uri().query().map(|value| value.to_string());
+            let state = app.state::<state::AppState>();
+            let root = match state.workspace_root() {
+                Ok(root) => root,
+                Err(error) => {
+                    responder.respond(asset_error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        &error.message,
+                    ));
+                    return;
+                }
+            };
+            let asset_request = match parse_asset_query(query.as_deref()) {
+                Ok(request) => request,
+                Err(error) => {
+                    responder.respond(asset_error_response(
+                        StatusCode::BAD_REQUEST,
+                        &error.message,
+                    ));
+                    return;
+                }
+            };
+            let full = match resolve_asset(&root, &asset_request.note, &asset_request.src) {
+                Ok(path) => path,
+                Err(error) => {
+                    let status = match error.code {
+                        ErrorCode::AssetNotFound => StatusCode::NOT_FOUND,
+                        ErrorCode::PathOutsideWorkspace
+                        | ErrorCode::InvalidPath
+                        | ErrorCode::UnsupportedFileType => StatusCode::FORBIDDEN,
+                        _ => StatusCode::INTERNAL_SERVER_ERROR,
+                    };
+                    responder.respond(asset_error_response(status, &error.message));
+                    return;
+                }
+            };
+            match std::fs::read(&full) {
+                Ok(bytes) => {
+                    let mut builder = Response::builder()
+                        .status(StatusCode::OK)
+                        .header("Content-Type", mime_for(&full))
+                        .header("Cache-Control", "no-store")
+                        .header("X-Content-Type-Options", "nosniff");
+                    if mime_for(&full) == "image/svg+xml" {
+                        builder = builder.header(
+                            "Content-Security-Policy",
+                            "default-src 'none'; style-src 'unsafe-inline'",
+                        );
+                    }
+                    match builder.body(bytes) {
+                        Ok(response) => responder.respond(response),
+                        Err(_) => responder.respond(asset_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "图片响应构建失败",
+                        )),
+                    }
+                }
+                Err(error) => responder.respond(asset_error_response(
+                    StatusCode::NOT_FOUND,
+                    &format!("读取图片失败：{error}"),
+                )),
+            }
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                let files: Vec<String> = paths
+                    .iter()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .collect();
+                let _ = window.emit("quicknote-file-drop", files);
+            }
+        })
         .setup(|app| {
             let handle = app.handle().clone();
             if let Err(error) = logging::init(&handle) {
@@ -31,6 +109,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::assets::asset_import_file,
+            commands::assets::asset_save_clipboard_image,
+            commands::assets::asset_stat,
             commands::config::config_get,
             commands::config::config_update,
             commands::workspace::workspace_get_status,
@@ -69,8 +150,19 @@ pub fn run() {
             commands::system::system_show_quick_window,
             commands::system::system_register_shortcut,
             commands::system::system_unregister_shortcut,
+            commands::system::system_open_url,
+            commands::system::system_set_zoom,
             commands::system::system_quit,
         ])
         .run(tauri::generate_context!())
         .expect("QuickNote 启动失败");
+}
+
+fn asset_error_response(status: StatusCode, message: &str) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(status)
+        .header("Content-Type", "text/plain; charset=utf-8")
+        .header("Cache-Control", "no-store")
+        .body(message.as_bytes().to_vec())
+        .unwrap_or_else(|_| Response::new(Vec::new()))
 }

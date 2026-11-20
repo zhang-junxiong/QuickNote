@@ -20,7 +20,8 @@
     "test:watch": "vitest",
     "test:ipc": "node tests/e2e/ipc-smoke.mjs",
     "test:e2e:m2": "node tests/e2e/m2-flow.mjs",
-    "test:e2e": "node tests/e2e/ipc-smoke.mjs && node tests/e2e/m2-flow.mjs",
+    "test:e2e:m3": "node tests/e2e/m3-flow.mjs",
+    "test:e2e": "node tests/e2e/ipc-smoke.mjs && node tests/e2e/m2-flow.mjs && node tests/e2e/m3-flow.mjs",
     "check": "npm run typecheck && npm run lint && npm run test",
     "tauri": "tauri"
   },
@@ -28,6 +29,7 @@
     "@codemirror/commands": "^6.11.1",
     "@codemirror/lang-markdown": "^6.5.2",
     "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.43.15",
     "@lezer/markdown": "^1.8.1",

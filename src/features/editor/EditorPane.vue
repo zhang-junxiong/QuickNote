@@ -1,14 +1,24 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
+import { assetService } from "@/services/asset.service";
+import { normalizeApiError } from "@/services/ipc";
+import { systemService } from "@/services/system.service";
 import { useNoteSessionStore } from "@/stores/note-session";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
+import type { EditorRenderMode } from "./editor-adapter";
+import { relativeAssetFromWorkspace } from "./markdown/asset-url";
+import { isSafeExternalUrl } from "./markdown/link-utils";
 import MarkdownEditor from "./MarkdownEditor.vue";
 
 const workspace = useWorkspaceStore();
 const session = useNoteSessionStore();
 const toast = useToastStore();
+
+const mode = ref<EditorRenderMode>("inline");
+const editor = ref<InstanceType<typeof MarkdownEditor> | null>(null);
+let unlistenDrop: (() => void) | null = null;
 
 const title = computed(() => {
   if (!session.path) return "未选择笔记";
@@ -89,6 +99,58 @@ async function restoreDraft() {
   else if (session.saveError) toast.error(session.saveError.message);
 }
 
+function setMode(nextMode: EditorRenderMode) {
+  mode.value = nextMode;
+}
+
+async function pasteImageMarkdown(): Promise<string | null> {
+  const notePath = session.path;
+  if (!notePath) return null;
+  try {
+    const asset = await assetService.saveClipboardImage();
+    return `\n![](${relativeAssetFromWorkspace(notePath, asset.relativePath)})\n`;
+  } catch (error) {
+    toast.error(`粘贴图片失败：${normalizeApiError(error).message}`);
+    return null;
+  }
+}
+
+async function insertClipboardImage() {
+  if (!session.path) {
+    toast.info("请先打开一篇笔记");
+    return;
+  }
+  const markdown = await pasteImageMarkdown();
+  if (markdown) editor.value?.insertText(markdown);
+}
+
+async function importDroppedFiles(paths: string[]) {
+  const notePath = session.path;
+  if (!notePath || !paths.length) return;
+  for (const path of paths) {
+    try {
+      const asset = await assetService.importFile(path);
+      const relative = relativeAssetFromWorkspace(notePath, asset.relativePath);
+      editor.value?.insertText(`\n![](${relative})\n`);
+      toast.success(`已插入图片：${asset.relativePath}`);
+    } catch (error) {
+      toast.error(`导入图片失败：${normalizeApiError(error).message}`);
+    }
+  }
+}
+
+async function openLink(url: string) {
+  if (!isSafeExternalUrl(url)) {
+    toast.error("不允许打开该链接协议");
+    return;
+  }
+  try {
+    await systemService.openUrl(url);
+  } catch (error) {
+    toast.error(`无法打开链接：${normalizeApiError(error).message}`);
+  }
+}
+
 function onKeydown(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
     event.preventDefault();
@@ -96,8 +158,22 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-onMounted(() => window.addEventListener("keydown", onKeydown));
-onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
+onMounted(async () => {
+  window.addEventListener("keydown", onKeydown);
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    unlistenDrop = await listen<string[]>("quicknote-file-drop", (event) => {
+      void importDroppedFiles(event.payload);
+    });
+  } catch {
+    // 浏览器预览环境没有 Tauri 事件。
+  }
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKeydown);
+  unlistenDrop?.();
+});
 </script>
 
 <template>
@@ -140,16 +216,35 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
       </div>
     </header>
 
-    <div class="editor-toolbar" aria-label="格式工具（M3 实现）">
-      <button class="icon-btn toolbar-btn" disabled title="粗体（M3）">B</button>
-      <button class="icon-btn toolbar-btn italic" disabled title="斜体（M3）">I</button>
-      <button class="icon-btn toolbar-btn" disabled title="删除线（M3）">S</button>
-      <span class="toolbar-divider" />
-      <button class="icon-btn toolbar-btn mono" disabled title="行内代码（M3）">&lt;/&gt;</button>
-      <button class="icon-btn toolbar-btn" disabled title="链接（M3）">链接</button>
-      <button class="icon-btn toolbar-btn" disabled title="表格（M3）">表格</button>
-      <button class="icon-btn toolbar-btn" disabled title="图片（M3）">图片</button>
-      <span class="toolbar-hint">Markdown 源码编辑 · 行内渲染将在 M3 接入</span>
+    <div class="editor-toolbar" aria-label="编辑器工具栏">
+      <div class="mode-switch" role="group" aria-label="编辑模式">
+        <button
+          type="button"
+          :class="{ active: mode === 'inline' }"
+          title="Typora 式行内渲染"
+          @click="setMode('inline')"
+        >
+          行内
+        </button>
+        <button
+          type="button"
+          :class="{ active: mode === 'source' }"
+          title="显示 Markdown 源码"
+          @click="setMode('source')"
+        >
+          源码
+        </button>
+      </div>
+      <button
+        class="btn btn-ghost toolbar-action"
+        type="button"
+        :disabled="!workspace.selectedPath"
+        title="粘贴剪贴板图片"
+        @click="insertClipboardImage"
+      >
+        粘贴图片
+      </button>
+      <span class="toolbar-hint">Ctrl+点击链接打开 · 可直接拖入图片 · 表格单元格可直接编辑</span>
     </div>
 
     <div v-if="session.conflict" class="banner danger">
@@ -230,10 +325,15 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
       </div>
       <div v-else class="editor-host-wrap">
         <MarkdownEditor
+          ref="editor"
           :key="session.path"
           :model-value="session.content"
+          :note-path="session.path"
+          :mode="mode"
+          :paste-image="pasteImageMarkdown"
           height="100%"
           @update:model-value="session.updateContent"
+          @open-link="openLink"
         />
       </div>
     </div>
@@ -353,6 +453,35 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
 .editor-toolbar .italic {
   font-style: italic;
+}
+
+.mode-switch {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+}
+
+.mode-switch button {
+  padding: 3px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mode-switch button.active {
+  background: var(--color-accent);
+  color: #ffffff;
+}
+
+.toolbar-action {
+  padding: 4px 9px;
+  font-size: 11px;
 }
 
 .toolbar-btn {

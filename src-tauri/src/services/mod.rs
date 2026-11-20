@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod background;
 pub mod config;
 pub mod meta;

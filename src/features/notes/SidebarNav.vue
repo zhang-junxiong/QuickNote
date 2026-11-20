@@ -51,6 +51,16 @@ const workspace = useWorkspaceStore();
         <span class="nav-label">回收站</span>
         <span class="nav-count">{{ workspace.trashItems.length }}</span>
       </button>
+      <button
+        class="nav-item"
+        :class="{ active: workspace.viewMode === 'recovery' }"
+        title="恢复中心"
+        @click="workspace.setView('recovery')"
+      >
+        <AppIcon name="clock" />
+        <span class="nav-label">恢复中心</span>
+        <span class="nav-count">{{ workspace.recoveryDrafts.length }}</span>
+      </button>
     </nav>
 
     <div class="sidebar-section">

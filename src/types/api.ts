@@ -19,6 +19,10 @@ export const ERROR_CODES = [
   "GIT_REPOSITORY_BUSY",
   "GIT_TIMEOUT",
   "CREDENTIAL_STORE_UNAVAILABLE",
+  "CLIPBOARD_UNAVAILABLE",
+  "CLIPBOARD_NO_IMAGE",
+  "UNSUPPORTED_FILE_TYPE",
+  "ASSET_NOT_FOUND",
   "OPERATION_CANCELLED",
   "IO_ERROR",
   "INTERNAL_ERROR",
@@ -118,6 +122,14 @@ export interface RecoveryDraft {
   content: string;
   baseRevision: string;
   savedAt: string;
+}
+
+export interface AssetInfo {
+  relativePath: string;
+  markdown: string;
+  width: number;
+  height: number;
+  bytes: number;
 }
 
 export interface SearchHit {
