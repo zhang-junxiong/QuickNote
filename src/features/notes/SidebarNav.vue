@@ -1,55 +1,77 @@
 <script setup lang="ts">
-import { useAppStore } from "@/stores/app";
-import { useToastStore } from "@/stores/toast";
-import { useWorkspaceStore } from "@/stores/workspace";
 import AppIcon from "@/components/ui/AppIcon.vue";
+import { useAppStore } from "@/stores/app";
+import { useWorkspaceStore } from "@/stores/workspace";
+import FolderTreeItem from "./FolderTreeItem.vue";
 
 const app = useAppStore();
 const workspace = useWorkspaceStore();
-const toast = useToastStore();
-
-const folders = () => (workspace.scan?.entries ?? []).filter((entry) => entry.isDir).slice(0, 8);
-
-function m2() {
-  toast.info("该功能将在 M2 实现");
-}
 </script>
 
 <template>
   <aside class="sidebar" :class="{ collapsed: app.sidebarCollapsed }">
     <nav class="sidebar-nav" aria-label="主导航">
-      <button class="nav-item active" title="Inbox">
+      <button
+        class="nav-item"
+        :class="{ active: workspace.viewMode === 'folder' && !workspace.selectedFolder }"
+        title="全部笔记"
+        @click="workspace.selectFolder(null)"
+      >
         <AppIcon name="inbox" />
-        <span class="nav-label">Inbox</span>
+        <span class="nav-label">全部笔记</span>
+        <span class="nav-count">{{ workspace.notes.length }}</span>
       </button>
-      <button class="nav-item" title="最近编辑（M2）" @click="m2">
+      <button
+        class="nav-item"
+        :class="{ active: workspace.viewMode === 'recent' }"
+        title="最近编辑"
+        @click="workspace.setView('recent')"
+      >
         <AppIcon name="clock" />
         <span class="nav-label">最近编辑</span>
+        <span class="nav-count">{{ workspace.recentNotes.length }}</span>
       </button>
-      <button class="nav-item" title="收藏（M2）" @click="m2">
+      <button
+        class="nav-item"
+        :class="{ active: workspace.viewMode === 'pinned' }"
+        title="置顶笔记"
+        @click="workspace.setView('pinned')"
+      >
         <AppIcon name="star" />
-        <span class="nav-label">收藏</span>
+        <span class="nav-label">置顶</span>
+        <span class="nav-count">{{ workspace.pinnedCount }}</span>
+      </button>
+      <button
+        class="nav-item"
+        :class="{ active: workspace.viewMode === 'trash' }"
+        title="回收站"
+        @click="workspace.setView('trash')"
+      >
+        <AppIcon name="trash" />
+        <span class="nav-label">回收站</span>
+        <span class="nav-count">{{ workspace.trashItems.length }}</span>
       </button>
     </nav>
 
     <div class="sidebar-section">
       <div class="sidebar-section-title">
         <span>文件夹</span>
-        <span class="sidebar-section-badge">M2</span>
-      </div>
-      <div class="folder-list">
         <button
-          v-for="folder in folders()"
-          :key="folder.relativePath"
-          class="nav-item folder-item"
-          :title="folder.relativePath"
-          @click="m2"
+          class="section-action"
+          type="button"
+          title="刷新工作区"
+          :disabled="!workspace.configured"
+          @click="workspace.refreshAll()"
         >
-          <AppIcon name="folder" />
-          <span class="nav-label">{{ folder.name }}</span>
+          <AppIcon name="refresh" :size="13" />
         </button>
-        <p v-if="!folders().length" class="sidebar-empty">选择工作区后显示</p>
       </div>
+      <div v-if="workspace.folderTree.length" class="folder-list">
+        <FolderTreeItem v-for="node in workspace.folderTree" :key="node.path" :node="node" />
+      </div>
+      <p v-else class="sidebar-empty">
+        {{ workspace.configured ? "没有子文件夹" : "选择工作区后显示" }}
+      </p>
     </div>
 
     <div class="sidebar-footer">
@@ -97,6 +119,7 @@ function m2() {
   font: inherit;
   font-size: 13px;
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
 }
 
@@ -117,6 +140,13 @@ function m2() {
   flex-shrink: 0;
 }
 
+.nav-count {
+  margin-left: auto;
+  color: var(--color-text-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
 .sidebar-section {
   min-height: 0;
 }
@@ -132,11 +162,21 @@ function m2() {
   text-transform: uppercase;
 }
 
-.sidebar-section-badge {
-  border-radius: 999px;
-  background: var(--color-border);
-  padding: 1px 6px;
-  font-size: 9px;
+.section-action {
+  display: inline-grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.section-action:hover:not(:disabled) {
+  background: var(--color-surface);
+  color: var(--color-text);
 }
 
 .sidebar-empty {
@@ -155,8 +195,8 @@ function m2() {
 }
 
 .sidebar.collapsed .nav-label,
+.sidebar.collapsed .nav-count,
 .sidebar.collapsed .sidebar-section-title,
-.sidebar.collapsed .folder-item,
 .sidebar.collapsed .sidebar-empty {
   display: none;
 }

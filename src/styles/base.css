@@ -133,6 +133,17 @@ pre,
   background: transparent;
 }
 
+.btn-danger {
+  border-color: var(--color-danger);
+  background: var(--color-danger);
+  color: #ffffff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--color-danger);
+  filter: brightness(0.94);
+}
+
 .btn svg {
   width: 14px;
   height: 14px;

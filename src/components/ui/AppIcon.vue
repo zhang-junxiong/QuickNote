@@ -19,7 +19,9 @@ export type IconName =
   | "alert"
   | "check"
   | "capture"
-  | "back";
+  | "back"
+  | "chevron"
+  | "trash";
 
 const props = withDefaults(defineProps<{ name: IconName; size?: number }>(), {
   size: 18,
@@ -62,6 +64,8 @@ const icons: Record<IconName, string[]> = {
   check: ["M5 12.5l4.5 4.5L19 7"],
   capture: ["M5 5h14v11H5z", "M8 19h8", "M12 16v3"],
   back: ["M15 5l-7 7 7 7"],
+  chevron: ["M8.5 5l7 7-7 7"],
+  trash: ["M5 7h14", "M9 7V5h6v2", "M7.5 7l1 13h7l1-13", "M10.5 10.5v6", "M13.5 10.5v6"],
 };
 
 const paths = computed(() => icons[props.name]);

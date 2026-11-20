@@ -2,6 +2,47 @@
 
 本项目从 M1 起记录用户可见变化与里程碑交付。技术验证阶段（Phase 0 / 0.5 / 0.6）的详细证据见 `docs/TECH_SPIKE_REPORT.md`、`docs/TECH_SPIKE_PHASE_05_REPORT.md`、`docs/TECH_SPIKE_PHASE_06_REPORT.md`。
 
+## [M2] - 2026-11-20
+
+### Added
+
+- 工作区只读预览：选择目录后展示文件夹数、Markdown 数、其他文件数与样例，确认后才切换。
+- 文件夹树：层级展开/收起、文件夹筛选、全部笔记/最近编辑/置顶/回收站视图。
+- 笔记新建、读取、编辑、重命名、移动到文件夹、删除到回收站、从回收站恢复。
+- 600ms 防抖自动保存、`Ctrl+S` 立即保存、底部保存状态。
+- 串行保存队列、SHA-256 revision 校验、Rust 工作区/文件写锁、原子写入。
+- 外部修改 3 秒轮询；冲突时暂停自动保存，提供“载入磁盘版本”与“另存为副本”。
+- 恢复草稿：编辑后约 1 秒写入 AppData，打开笔记时提示恢复或丢弃；保存成功自动清理。
+- 窗口关闭前自动保存；保存失败阻止关闭并提示。
+- 回收站：复制并校验 SHA-256 后删除原件；同名恢复自动使用 `-restored` 后缀。
+- 置顶与最近编辑元数据，保存在 AppData，不写入笔记仓库。
+- 标题与正文中文全文搜索、文件夹筛选、结果高亮、增量索引、损坏自动重建、手动重建入口。
+- 工作区预览、新建、重命名、移动、删除确认对话框与右键菜单。
+- M2 E2E 测试（19 项）与前端保存队列/会话测试（11 项）。
+
+### Changed
+
+- `workspace_select_root` 改为返回只读预览，确认后由 `workspace_set_root` 切换。
+- `NoteSummary` 增加 `pinned` 与 `lastOpenedAt`；`SearchHit` 增加 `modifiedAt` 与 `matchInTitle`。
+- CodeMirror 6 从只读预览开放为正式 Markdown 源码编辑。
+- M1 的未实现命令测试改用 `sync_execute`（Gitee 同步仍在 M5）。
+- 新建笔记使用标题作为文件名，同名自动追加序号。
+
+### Not implemented
+
+- 完整 Typora 式行内渲染、表格/图片/代码块 Widget（M3）。
+- 快速记录窗口与全局快捷键（M4）。
+- Gitee 双向同步（M5）。
+- 文件夹新建/删除/重命名、拖放移动、实时文件监听、独立恢复中心。
+
+### Tests
+
+- `npm run test`：19 个前端测试通过。
+- `cargo test`：55 个 Rust 测试通过。
+- `npm run test:ipc`：10/10。
+- `npm run test:e2e:m2`：19/19。
+- `npm run tauri build`：NSIS 安装包生成。
+
 ## [0.1.0] - 2026-11-20
 
 ### Added

@@ -1,9 +1,10 @@
 use std::path::Path;
 
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
+use tauri::State;
 use tauri_plugin_dialog::DialogExt;
 
-use crate::domain::dto::{WorkspaceScan, WorkspaceStatus};
+use crate::domain::dto::{WorkspaceInspection, WorkspaceScan, WorkspaceStatus};
 use crate::domain::error::AppError;
 use crate::filesystem::paths::{display_path, WorkspaceRoot};
 use crate::services::background::run_blocking;
@@ -26,12 +27,20 @@ pub fn workspace_get_status(state: State<'_, AppState>) -> Result<WorkspaceStatu
     Ok(workspace_service::status(&state.current_config()))
 }
 
-/// 使用原生目录选择器。取消时返回 null，不视为错误。
+/// 只读检查一个候选目录，供确认对话框展示。不会写入配置。
+#[tauri::command]
+pub async fn workspace_inspect_root(path: String) -> Result<WorkspaceInspection, AppError> {
+    run_blocking("workspace_inspect_root", move || {
+        workspace_service::inspect(Path::new(&path))
+    })
+    .await
+}
+
+/// 使用原生目录选择器。取消时返回 null；选择后只返回预览，确认由 `workspace_set_root` 完成。
 #[tauri::command]
 pub async fn workspace_select_root(
     app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<Option<WorkspaceStatus>, AppError> {
+) -> Result<Option<WorkspaceInspection>, AppError> {
     let picked = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
@@ -47,7 +56,13 @@ pub async fn workspace_select_root(
     let path = file_path.into_path().map_err(|error| {
         AppError::invalid_argument("选择的目录无效").with_details(error.to_string())
     })?;
-    set_root_internal(&state, &path).map(Some)
+    let inspection =
+        tauri::async_runtime::spawn_blocking(move || workspace_service::inspect(&path))
+            .await
+            .map_err(|error| {
+                AppError::internal("扫描候选目录失败").with_details(error.to_string())
+            })??;
+    Ok(Some(inspection))
 }
 
 /// 供测试与设置页使用的显式路径入口。

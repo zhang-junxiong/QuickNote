@@ -70,11 +70,25 @@ export interface WorkspaceScan {
   warnings: string[];
 }
 
+export interface WorkspaceInspection {
+  path: string;
+  name: string;
+  isEmpty: boolean;
+  dirCount: number;
+  markdownCount: number;
+  otherCount: number;
+  truncated: boolean;
+  warnings: string[];
+  sampleEntries: WorkspaceEntry[];
+}
+
 export interface NoteSummary {
   relativePath: string;
   title: string;
   modifiedAt: string | null;
   size: number;
+  pinned: boolean;
+  lastOpenedAt: string | null;
 }
 
 export interface NoteDocument {
@@ -82,6 +96,36 @@ export interface NoteDocument {
   content: string;
   revision: string;
   modifiedAt: string | null;
+}
+
+export interface NoteStat {
+  relativePath: string;
+  revision: string;
+  size: number;
+  modifiedAt: string | null;
+}
+
+export interface TrashItem {
+  trashId: string;
+  originalRelativePath: string;
+  title: string;
+  deletedAt: string;
+  size: number;
+}
+
+export interface RecoveryDraft {
+  relativePath: string;
+  content: string;
+  baseRevision: string;
+  savedAt: string;
+}
+
+export interface SearchHit {
+  relativePath: string;
+  title: string;
+  snippet: string;
+  modifiedAt: string | null;
+  matchInTitle: boolean;
 }
 
 export interface HealthInfo {
@@ -108,7 +152,7 @@ export interface CredentialStatus {
 }
 
 export interface CreateNoteInput {
-  parentRelativePath?: string;
+  parentRelativePath?: string | null;
   title: string;
   content: string;
 }

@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_EDITOR_FONT_SIZE: u32 = 15;
+/// 单篇笔记的最大字节数。超过后拒绝读写，避免编辑器与保存链路失控。
+pub const MAX_NOTE_BYTES: u64 = 8 * 1024 * 1024;
 
 fn default_theme() -> String {
     "system".to_string()
@@ -78,6 +80,21 @@ pub struct WorkspaceScan {
     pub warnings: Vec<String>,
 }
 
+/// 选择工作区前的只读预览。确认后才会写入配置。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceInspection {
+    pub path: String,
+    pub name: String,
+    pub is_empty: bool,
+    pub dir_count: u32,
+    pub markdown_count: u32,
+    pub other_count: u32,
+    pub truncated: bool,
+    pub warnings: Vec<String>,
+    pub sample_entries: Vec<WorkspaceEntry>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteSummary {
@@ -85,6 +102,8 @@ pub struct NoteSummary {
     pub title: String,
     pub modified_at: Option<String>,
     pub size: u64,
+    pub pinned: bool,
+    pub last_opened_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -94,6 +113,34 @@ pub struct NoteDocument {
     pub content: String,
     pub revision: String,
     pub modified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteStat {
+    pub relative_path: String,
+    pub revision: String,
+    pub size: u64,
+    pub modified_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashItem {
+    pub trash_id: String,
+    pub original_relative_path: String,
+    pub title: String,
+    pub deleted_at: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryDraft {
+    pub relative_path: String,
+    pub content: String,
+    pub base_revision: String,
+    pub saved_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,6 +178,8 @@ pub struct SearchHit {
     pub relative_path: String,
     pub title: String,
     pub snippet: String,
+    pub modified_at: Option<String>,
+    pub match_in_title: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

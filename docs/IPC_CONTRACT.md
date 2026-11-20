@@ -1,6 +1,6 @@
-# QuickNote 前后端接口契约（M1）
+# QuickNote 前后端接口契约（M2）
 
-- 版本：0.1.0
+- 版本：0.1.0（M2 本地笔记核心）
 - 更新：2026-11-20
 - 传输：Tauri 2 `invoke`
 - 前端封装：`src/services/ipc.ts` → `invokeCommand<T>(command, args)`
@@ -30,7 +30,7 @@ interface ApiErrorPayload {
 | `PATH_OUTSIDE_WORKSPACE` | 路径穿越或绝对路径 | 否 |
 | `NOTE_NOT_FOUND` | 笔记不存在或不是 Markdown | 否 |
 | `NOTE_ALREADY_EXISTS` | 目标笔记已存在 | 否 |
-| `EXTERNAL_MODIFICATION_CONFLICT` | 磁盘内容已被外部修改 | 否 |
+| `EXTERNAL_MODIFICATION_CONFLICT` | 磁盘内容已被外部修改，保存被拒绝 | 否 |
 | `UNSAVED_CHANGES` | 存在未保存修改 | 否 |
 | `NOT_IMPLEMENTED` | 该命令属于后续里程碑 | 否 |
 | `GIT_NOT_INSTALLED` | 未找到 Git | 否 |
@@ -70,11 +70,25 @@ interface WorkspaceScan {
   warnings: string[];
 }
 
+interface WorkspaceInspection {
+  path: string;
+  name: string;
+  isEmpty: boolean; // 文件系统层面是否为空（含隐藏文件）
+  dirCount: number;
+  markdownCount: number;
+  otherCount: number;
+  truncated: boolean;
+  warnings: string[];
+  sampleEntries: WorkspaceEntry[]; // 最多 20 项目录与 Markdown 文件
+}
+
 interface NoteSummary {
   relativePath: string;
   title: string;
   modifiedAt: string | null;
   size: number;
+  pinned: boolean;
+  lastOpenedAt: string | null;
 }
 
 interface NoteDocument {
@@ -82,6 +96,36 @@ interface NoteDocument {
   content: string;
   revision: string; // SHA-256 hex
   modifiedAt: string | null;
+}
+
+interface NoteStat {
+  relativePath: string;
+  revision: string;
+  size: number;
+  modifiedAt: string | null;
+}
+
+interface TrashItem {
+  trashId: string;
+  originalRelativePath: string;
+  title: string;
+  deletedAt: string;
+  size: number;
+}
+
+interface RecoveryDraft {
+  relativePath: string;
+  content: string;
+  baseRevision: string;
+  savedAt: string;
+}
+
+interface SearchHit {
+  relativePath: string;
+  title: string;
+  snippet: string;
+  modifiedAt: string | null;
+  matchInTitle: boolean;
 }
 
 interface AppConfig {
@@ -118,7 +162,7 @@ interface CredentialStatus {
 
 ## 3. 命令清单
 
-### Config（M1 已实现，扩展接口）
+### Config
 
 | 命令 | 参数 | 返回 | 状态 |
 |---|---|---|---|
@@ -132,30 +176,46 @@ interface CredentialStatus {
 | 命令 | 参数 | 返回 | 状态 |
 |---|---|---|---|
 | `workspace_get_status` | — | `WorkspaceStatus` | 已实现 |
-| `workspace_select_root` | — | `WorkspaceStatus \| null` | 已实现；取消返回 `null` |
-| `workspace_set_root` | `{ path }` | `WorkspaceStatus` | 已实现；供设置页与自动化测试 |
+| `workspace_inspect_root` | `{ path }` | `WorkspaceInspection` | 已实现；只读预览，不写配置 |
+| `workspace_select_root` | — | `WorkspaceInspection \| null` | 已实现；原生目录选择器；取消返回 `null`；确认前不切换 |
+| `workspace_set_root` | `{ path }` | `WorkspaceStatus` | 已实现；写入配置并刷新工作区 |
 | `workspace_change_root` | `{ path }` | `WorkspaceStatus` | 已实现；`workspace_set_root` 的别名 |
-| `workspace_scan` | — | `WorkspaceScan` | 已实现；只读，跳过硬编码的元数据/构建目录与符号链接 |
+| `workspace_scan` | — | `WorkspaceScan` | 已实现；跳过 `.git`、隐藏项、`logs`、`cache`、`node_modules`、`target`、`dist` 等目录及符号链接 |
 
 ### Notes
 
 | 命令 | 参数 | 返回 | 状态 |
 |---|---|---|---|
-| `note_list` | — | `NoteSummary[]` | 已实现；只读扫描 Markdown |
+| `note_list` | — | `NoteSummary[]` | 已实现；合并置顶/最近编辑元数据，置顶优先 |
 | `note_read` | `{ relativePath }` | `NoteDocument` | 已实现；UTF-8、≤ 8MB、SHA-256 revision |
-| `note_create` | `{ parentRelativePath?, title, content }` | `NoteDocument` | `NOT_IMPLEMENTED`（M2） |
-| `note_write` | `{ relativePath, content, expectedRevision }` | `NoteDocument` | `NOT_IMPLEMENTED`（M2） |
-| `note_rename` | `{ relativePath, newName }` | `NoteDocument` | `NOT_IMPLEMENTED`（M2） |
-| `note_move` | `{ relativePath, newParentRelativePath }` | `NoteDocument` | `NOT_IMPLEMENTED`（M2） |
-| `note_trash` | `{ relativePath }` | `void` | `NOT_IMPLEMENTED`（M2） |
-| `note_restore` | `{ trashId }` | `NoteDocument` | `NOT_IMPLEMENTED`（M2） |
+| `note_create` | `{ parentRelativePath?, title, content }` | `NoteDocument` | 已实现；默认 `Inbox`；同名自动加 `-2` 后缀，不覆盖 |
+| `note_write` | `{ relativePath, content, expectedRevision }` | `NoteDocument` | 已实现；工作区/文件写锁 + revision 校验 + 原子写入 |
+| `note_rename` | `{ relativePath, newName }` | `NoteDocument` | 已实现；同目录重命名，不覆盖 |
+| `note_move` | `{ relativePath, newParentRelativePath }` | `NoteDocument` | 已实现；目标目录必须存在，不覆盖 |
+| `note_trash` | `{ relativePath }` | `TrashItem` | 已实现；复制并校验 SHA-256 后删除原件 |
+| `note_restore` | `{ trashId }` | `NoteDocument` | 已实现；同名时使用 `-restored` 后缀 |
+| `trash_list` | — | `TrashItem[]` | 已实现；按删除时间倒序 |
+| `note_stat` | `{ relativePath }` | `NoteStat` | 已实现；前端每 3 秒轮询外部修改 |
+| `note_mark_opened` | `{ relativePath }` | `void` | 已实现；写入最近编辑元数据 |
+| `note_set_pinned` | `{ relativePath, pinned }` | `void` | 已实现 |
+
+### Recovery（恢复草稿）
+
+| 命令 | 参数 | 返回 | 状态 |
+|---|---|---|---|
+| `recovery_put` | `{ relativePath, content, baseRevision }` | `void` | 已实现；写入 AppData，不写入笔记仓库 |
+| `recovery_get` | `{ relativePath }` | `RecoveryDraft \| null` | 已实现 |
+| `recovery_list` | — | `RecoveryDraft[]` | 已实现 |
+| `recovery_delete` | `{ relativePath }` | `void` | 已实现 |
 
 ### Search
 
 | 命令 | 参数 | 返回 | 状态 |
 |---|---|---|---|
-| `search_query` | `{ query }` | `SearchHit[]` | `NOT_IMPLEMENTED`（M2） |
-| `search_rebuild_index` | — | `void` | `NOT_IMPLEMENTED`（M2） |
+| `search_query` | `{ query, folderRelativePath?, limit? }` | `SearchHit[]` | 已实现；标题+正文，中文子串匹配，标题命中优先，默认 50 条 |
+| `search_rebuild_index` | — | `number` | 已实现；重建后返回索引笔记数 |
+
+搜索索引位于 `%APPDATA%\QuickNote\index\<workspace-hash>.json`，只保存可重建的派生数据，不是正文来源。索引按文件修改时间与大小增量刷新，JSON 损坏时自动重建。
 
 ### Security
 
@@ -187,18 +247,30 @@ Token 的写入/更新/删除将在 M5 通过 Windows Credential Manager 封装�
 | `system_unregister_shortcut` | — | `void` | `NOT_IMPLEMENTED`（M4） |
 | `system_quit` | — | `void` | 已实现 |
 
-## 4. 数据与安全约束
+## 4. M2 保存链路
 
-1. Markdown 源码是唯一权威数据；M1 编辑器为只读挂载。
+1. 编辑停止约 600ms 后，前端自动保存。
+2. 前端 `SerialSaveQueue` 保证同一时刻只有一个保存请求，新编辑只保留最新快照。
+3. 每次保存携带打开或上次保存得到的 `expectedRevision`。
+4. Rust 在锁内重新读取磁盘 SHA-256；不一致返回 `EXTERNAL_MODIFICATION_CONFLICT`，不写入。
+5. 写入使用同目录临时文件 + flush/sync + 原子替换。
+6. 保存失败保留编辑器缓冲区；冲突或失败时写入恢复草稿。
+7. 保存成功后删除恢复草稿并更新 revision。
+8. 前端每 3 秒调用 `note_stat` 检测外部修改；本地无未保存内容时自动载入磁盘版本，有未保存内容时暂停保存并提示用户选择。
+
+## 5. 数据与安全约束
+
+1. Markdown 源码是唯一权威数据；SQLite/索引不得成为正文唯一副本。M2 未引入 SQLite，搜索索引为 JSON。
 2. 所有相对路径统一使用 `/`，拒绝绝对路径、`.`、`..`、盘符、反斜杠与 Windows 保留名。
 3. 解析后的最终路径必须位于规范化的工作区根目录内。
-4. 配置写入使用临时文件 + flush/sync + 原子替换。
-5. 日志写入应用配置目录，不写入笔记仓库；日志与错误 DTO 经过敏感信息脱敏。
-6. Git 使用参数数组、固定工作目录、禁用交互提示与 hooks、超时与输出限长。
-7. 同一仓库的 Git 写操作必须通过仓库级互斥锁；M1 已建立锁原语。
-8. 未实现命令必须返回 `NOT_IMPLEMENTED`，不得返回假成功。
+4. 配置、笔记、回收站副本、恢复草稿与搜索索引均使用临时文件 + flush/sync + 原子替换。
+5. 回收站、恢复草稿、搜索索引与元数据位于 `%APPDATA%\QuickNote`，不写入笔记仓库。
+6. 日志写入应用配置目录，不写入笔记仓库；日志与错误 DTO 经过敏感信息脱敏。
+7. Git 使用参数数组、固定工作目录、禁用交互提示与 hooks、超时与输出限长。
+8. 同一仓库的 Git 写操作必须通过仓库级互斥锁；M1 已建立锁原语。
+9. 未实现命令必须返回 `NOT_IMPLEMENTED`，不得返回假成功。
 
-## 5. 参数命名
+## 6. 参数命名
 
 Rust 命令参数使用 snake_case；前端 `invoke` 使用 camelCase 键名（Tauri 自动映射），例如：
 

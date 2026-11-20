@@ -1,26 +1,141 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onBeforeUnmount, onMounted } from "vue";
+import AppIcon from "@/components/ui/AppIcon.vue";
+import { useNoteSessionStore } from "@/stores/note-session";
+import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
 import MarkdownEditor from "./MarkdownEditor.vue";
 
 const workspace = useWorkspaceStore();
+const session = useNoteSessionStore();
+const toast = useToastStore();
 
-const title = computed(() => workspace.selectedSummary?.title ?? "未选择笔记");
-const noteContent = computed(() => workspace.selectedNote?.content ?? "");
+const title = computed(() => {
+  if (!session.path) return "未选择笔记";
+  return workspace.selectedSummary?.title ?? session.title;
+});
+
+const saveLabel = computed(() => {
+  switch (session.saveState) {
+    case "dirty":
+      return "未保存";
+    case "saving":
+      return "正在保存…";
+    case "saved":
+      return "已保存";
+    case "error":
+      return "保存失败";
+    case "conflict":
+      return "保存已暂停";
+    default:
+      return "只读";
+  }
+});
+
+const saveTone = computed(() => {
+  switch (session.saveState) {
+    case "saved":
+      return "ok";
+    case "error":
+    case "conflict":
+      return "danger";
+    case "dirty":
+    case "saving":
+      return "pending";
+    default:
+      return "";
+  }
+});
+
+const pinned = computed(() => workspace.selectedSummary?.pinned === true);
+
+async function saveNow() {
+  const saved = await session.flush();
+  if (saved) {
+    toast.success("已保存到 Markdown 文件");
+  } else if (session.saveError) {
+    toast.error(`${session.saveError.message}（${session.saveError.code}）`);
+  }
+}
+
+async function togglePin() {
+  const relativePath = workspace.selectedPath;
+  if (!relativePath) return;
+  const next = !pinned.value;
+  try {
+    await workspace.setPinned(relativePath, next);
+    toast.success(next ? "已置顶" : "已取消置顶");
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : "置顶失败");
+  }
+}
+
+async function useDiskVersion() {
+  const success = await session.useDiskVersion();
+  if (success) toast.info("已载入磁盘版本");
+}
+
+async function saveAsCopy() {
+  const copy = await session.saveAsCopy();
+  if (!copy) return;
+  await workspace.refreshNotes();
+  workspace.selectNote(copy);
+  await session.open(copy);
+}
+
+async function restoreDraft() {
+  const restored = await session.restoreRecoveryDraft();
+  if (restored) toast.success("恢复草稿已写回笔记");
+  else if (session.saveError) toast.error(session.saveError.message);
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    event.preventDefault();
+    void saveNow();
+  }
+}
+
+onMounted(() => window.addEventListener("keydown", onKeydown));
+onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 </script>
 
 <template>
   <section class="editor-pane">
     <header class="editor-header">
       <div class="editor-title-block">
-        <h2>{{ title }}</h2>
-        <p v-if="workspace.selectedSummary" class="muted mono">
-          {{ workspace.selectedSummary.relativePath }}
+        <div class="editor-title-row">
+          <h2>{{ title }}</h2>
+          <button
+            v-if="workspace.selectedPath"
+            class="pin-toggle"
+            :class="{ active: pinned }"
+            type="button"
+            :title="pinned ? '取消置顶' : '置顶笔记'"
+            @click="togglePin"
+          >
+            ★
+          </button>
+        </div>
+        <p v-if="workspace.selectedPath" class="muted mono">
+          {{ workspace.selectedPath }}
         </p>
-        <p v-else class="muted">从中间列表选择一篇笔记进行只读预览</p>
+        <p v-else class="muted">从中间列表选择一篇笔记开始编辑</p>
       </div>
       <div class="editor-header-actions">
-        <span class="badge" title="M1 仅验证编辑器挂载，保存能力在 M2 实现">只读预览</span>
+        <span v-if="workspace.selectedPath" class="save-badge" :class="saveTone">
+          <span class="save-dot" />
+          {{ saveLabel }}
+        </span>
+        <button
+          v-if="workspace.selectedPath"
+          class="btn btn-ghost"
+          type="button"
+          title="保存（Ctrl+S）"
+          @click="saveNow"
+        >
+          保存
+        </button>
         <RouterLink class="btn btn-ghost" to="/editor-lab">编辑器试验</RouterLink>
       </div>
     </header>
@@ -34,7 +149,66 @@ const noteContent = computed(() => workspace.selectedNote?.content ?? "");
       <button class="icon-btn toolbar-btn" disabled title="链接（M3）">链接</button>
       <button class="icon-btn toolbar-btn" disabled title="表格（M3）">表格</button>
       <button class="icon-btn toolbar-btn" disabled title="图片（M3）">图片</button>
-      <span class="toolbar-hint">格式工具栏将在 M3 接入</span>
+      <span class="toolbar-hint">Markdown 源码编辑 · 行内渲染将在 M3 接入</span>
+    </div>
+
+    <div v-if="session.conflict" class="banner danger">
+      <AppIcon name="alert" />
+      <div class="banner-text">
+        <strong>
+          {{
+            session.conflict.reason === "deleted"
+              ? "文件已在 QuickNote 外部被删除"
+              : "笔记已被其他程序修改"
+          }}
+        </strong>
+        <span>
+          {{
+            session.conflict.reason === "deleted"
+              ? "本地缓冲区仍保留，可另存为副本，不会自动重建原文件。"
+              : "自动保存已暂停，QuickNote 不会覆盖磁盘上的新内容。"
+          }}
+        </span>
+      </div>
+      <div class="banner-actions">
+        <button
+          v-if="session.conflict.reason === 'modified'"
+          class="btn"
+          type="button"
+          @click="useDiskVersion"
+        >
+          载入磁盘版本
+        </button>
+        <button class="btn btn-primary" type="button" @click="saveAsCopy">另存为副本</button>
+      </div>
+    </div>
+
+    <div v-if="session.recoveryDraft" class="banner warning">
+      <AppIcon name="clock" />
+      <div class="banner-text">
+        <strong>检测到未保存的恢复草稿</strong>
+        <span>
+          保存于
+          {{
+            new Date(session.recoveryDraft.savedAt).toLocaleString("zh-CN")
+          }}。可以恢复到编辑器，或丢弃草稿。
+        </span>
+      </div>
+      <div class="banner-actions">
+        <button class="btn" type="button" @click="session.discardRecoveryDraft()">丢弃</button>
+        <button class="btn btn-primary" type="button" @click="restoreDraft">恢复草稿</button>
+      </div>
+    </div>
+
+    <div v-if="session.saveState === 'error' && session.saveError" class="banner danger">
+      <AppIcon name="alert" />
+      <div class="banner-text">
+        <strong>保存失败，编辑器缓冲区已保留</strong>
+        <span>{{ session.saveError.message }}（{{ session.saveError.code }}）</span>
+      </div>
+      <div class="banner-actions">
+        <button class="btn" type="button" @click="saveNow">重试保存</button>
+      </div>
     </div>
 
     <div class="editor-body">
@@ -43,19 +217,24 @@ const noteContent = computed(() => workspace.selectedNote?.content ?? "");
         <p class="muted">请先在左侧选择一个本地文件夹，QuickNote 不会修改目录结构。</p>
       </div>
       <div v-else-if="!workspace.selectedPath" class="editor-empty">
-        <h3>开始阅读</h3>
-        <p class="muted">从中间列表选择一篇 Markdown 笔记。</p>
-        <p class="muted small">
-          M1 阶段编辑器以只读方式挂载；新建、编辑与自动保存将在 M2/M3 提供。
+        <h3>开始记录</h3>
+        <p class="muted">从中间列表选择一篇笔记，或新建一篇 Markdown 笔记。</p>
+        <p class="muted small">自动保存会在停止输入约 600ms 后触发，并校验 SHA-256 revision。</p>
+      </div>
+      <div v-else-if="session.loading" class="editor-empty">正在读取笔记…</div>
+      <div v-else-if="!session.path" class="editor-empty">
+        <h3>无法读取这篇笔记</h3>
+        <p class="muted">
+          {{ session.saveError?.message ?? workspace.error?.message ?? "未知错误" }}
         </p>
       </div>
-      <div v-else-if="workspace.noteLoading" class="editor-empty">正在读取笔记…</div>
-      <div v-else-if="workspace.selectedNote" class="editor-host-wrap">
-        <MarkdownEditor :model-value="noteContent" read-only height="100%" />
-      </div>
-      <div v-else class="editor-empty">
-        <h3>无法读取这篇笔记</h3>
-        <p class="muted">{{ workspace.error?.message ?? "未知错误" }}</p>
+      <div v-else class="editor-host-wrap">
+        <MarkdownEditor
+          :key="session.path"
+          :model-value="session.content"
+          height="100%"
+          @update:model-value="session.updateContent"
+        />
       </div>
     </div>
   </section>
@@ -79,15 +258,46 @@ const noteContent = computed(() => workspace.selectedNote?.content ?? "");
   border-bottom: 1px solid var(--color-border);
 }
 
+.editor-title-block {
+  min-width: 0;
+}
+
+.editor-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .editor-title-block h2 {
   margin: 0;
+  overflow: hidden;
   font-size: 18px;
   font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pin-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--color-border);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pin-toggle.active,
+.pin-toggle:hover {
+  color: var(--color-accent);
 }
 
 .editor-title-block p {
   margin: 4px 0 0;
+  overflow: hidden;
   font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .editor-header-actions {
@@ -95,6 +305,41 @@ const noteContent = computed(() => workspace.selectedNote?.content ?? "");
   align-items: center;
   gap: var(--space-2);
   flex-shrink: 0;
+}
+
+.save-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  color: var(--color-text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.save-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
+  opacity: 0.6;
+}
+
+.save-badge.ok {
+  border-color: color-mix(in srgb, var(--color-success) 40%, transparent);
+  color: var(--color-success);
+}
+
+.save-badge.pending {
+  border-color: color-mix(in srgb, var(--color-warning) 40%, transparent);
+  color: var(--color-warning);
+}
+
+.save-badge.danger {
+  border-color: var(--color-danger-border);
+  color: var(--color-danger);
 }
 
 .editor-toolbar {
@@ -121,26 +366,76 @@ const noteContent = computed(() => workspace.selectedNote?.content ?? "");
 .toolbar-divider {
   width: 1px;
   height: 18px;
-  background: var(--color-border);
   margin: 0 4px;
+  background: var(--color-border);
 }
 
 .toolbar-hint {
   margin-left: auto;
-  font-size: 11px;
   color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: 8px var(--space-5);
+  border-bottom: 1px solid var(--color-border);
+  font-size: 12px;
+}
+
+.banner :deep(svg) {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.banner.danger {
+  border-bottom-color: var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.banner.warning {
+  background: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface));
+  color: var(--color-warning);
+}
+
+.banner-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.banner-text strong {
+  font-size: 12px;
+}
+
+.banner-text span {
+  color: var(--color-text-muted);
+  line-height: 1.5;
+}
+
+.banner-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space-2);
 }
 
 .editor-body {
-  flex: 1;
-  min-height: 0;
   display: flex;
+  min-height: 0;
+  flex: 1;
   flex-direction: column;
 }
 
 .editor-host-wrap {
-  flex: 1;
   min-height: 0;
+  flex: 1;
 }
 
 .editor-empty {

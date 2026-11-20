@@ -5,16 +5,20 @@ use tauri::{AppHandle, Manager};
 
 use crate::domain::dto::AppConfig;
 use crate::domain::error::{AppError, ErrorCode};
+use crate::filesystem::locks::NoteWriteRegistry;
 use crate::filesystem::paths::WorkspaceRoot;
 use crate::git::lock::RepoLockRegistry;
 use crate::services::config as config_service;
+use crate::services::storage;
 
 pub struct AppState {
     pub config_path: PathBuf,
     pub log_dir: PathBuf,
+    pub data_dir: PathBuf,
     config: RwLock<AppConfig>,
     #[allow(dead_code)] // M5 同步将使用仓库级互斥锁。
     pub repo_locks: RepoLockRegistry,
+    pub note_locks: NoteWriteRegistry,
 }
 
 impl AppState {
@@ -26,8 +30,10 @@ impl AppState {
         Ok(Self {
             config_path,
             log_dir: data_dir.join("logs"),
+            data_dir,
             config: RwLock::new(config),
             repo_locks: RepoLockRegistry::default(),
+            note_locks: NoteWriteRegistry::default(),
         })
     }
 
@@ -51,6 +57,11 @@ impl AppState {
             AppError::new(ErrorCode::WorkspaceNotConfigured, "请先选择笔记根目录")
         })?;
         WorkspaceRoot::new(Path::new(&root))
+    }
+
+    /// 工作区在应用数据目录中的隔离路径，例如 meta、回收站、恢复草稿与搜索索引。
+    pub fn workspace_dir(&self, kind: &str, root: &WorkspaceRoot) -> PathBuf {
+        storage::workspace_dir(&self.data_dir, kind, root)
     }
 }
 

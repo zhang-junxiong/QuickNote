@@ -82,7 +82,9 @@ D:\MyNotes\
 - 本地回收站副本不应自动提交到远端，除非明确设计。
 - 永久清理需要用户确认。
 
-## 8. SQLite 索引
+## 8. 搜索索引
+
+M2 实现为 `%APPDATA%\QuickNote\index\<workspace-hash>.json` 派生索引；SQLite/FTS5 仍为后续候选。
 
 可存储：
 - 相对路径

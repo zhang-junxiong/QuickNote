@@ -17,11 +17,11 @@
 | 前端 | Vue 3 + TypeScript | UI 与状态管理 |
 | 构建 | Vite | 前端构建 |
 | UI | CSS variables + 轻量组件库 | 避免过重 UI |
-| 编辑器 | Vditor 候选 | 必须先完成技术验证 |
-| 备选编辑器 | Milkdown/ProseMirror；CodeMirror 6 | 根据验证结果决策 |
+| 编辑器 | CodeMirror 6 + 行内渲染（已冻结） | 源码唯一权威，Widget 不修改底层文本 |
+| 备选编辑器 | 不再引入 Vditor/Milkdown | 技术验证已否决或未采用 |
 | 后端 | Rust | 文件、Git、快捷键、凭据 |
 | Git | Git CLI | 通过安全进程 API 调用 |
-| 搜索索引 | SQLite/FTS5 候选 | 可重建索引，非正文存储 |
+| 搜索索引 | JSON 派生索引（M2）；SQLite/FTS5 候选 | 可重建索引，非正文存储 |
 | 测试 | Vitest、Rust tests、Playwright | 分层测试 |
 
 ## 3. 分层架构

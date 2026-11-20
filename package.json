@@ -19,6 +19,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:ipc": "node tests/e2e/ipc-smoke.mjs",
+    "test:e2e:m2": "node tests/e2e/m2-flow.mjs",
+    "test:e2e": "node tests/e2e/ipc-smoke.mjs && node tests/e2e/m2-flow.mjs",
     "check": "npm run typecheck && npm run lint && npm run test",
     "tauri": "tauri"
   },

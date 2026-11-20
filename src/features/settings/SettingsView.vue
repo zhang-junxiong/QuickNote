@@ -25,9 +25,8 @@ const themes: Array<{ value: ThemeMode; label: string }> = [
 ];
 
 async function chooseRoot() {
-  const success = await workspace.chooseRoot();
-  if (success) toast.success("已选择笔记根目录");
-  else if (workspace.error) toast.error(workspace.error.message);
+  const selected = await workspace.chooseRoot();
+  if (!selected && workspace.error) toast.error(workspace.error.message);
 }
 
 async function refreshWorkspace() {
@@ -59,7 +58,7 @@ async function runDiagnostics() {
     <header class="settings-header">
       <div>
         <h1>设置</h1>
-        <p class="muted">M1 只包含工程基础设施与只读预览，业务设置会随里程碑逐步开放。</p>
+        <p class="muted">M2 已开放本地笔记读写、自动保存、回收站与全文搜索。</p>
       </div>
       <RouterLink class="btn" to="/">返回主窗口</RouterLink>
     </header>
@@ -107,7 +106,9 @@ async function runDiagnostics() {
       <ul v-if="workspace.scan?.warnings.length" class="warnings">
         <li v-for="warning in workspace.scan.warnings" :key="warning">{{ warning }}</li>
       </ul>
-      <p class="muted small">M1 只读取文件列表与内容，不创建、不移动、不删除目录内任何文件。</p>
+      <p class="muted small">
+        切换工作区前会展示目录内容并要求确认；QuickNote 不会自动覆盖、移动或迁移已有文件。
+      </p>
     </section>
 
     <section class="panel">
@@ -135,13 +136,13 @@ async function runDiagnostics() {
         <dt>版本</dt>
         <dd>v{{ app.version }}</dd>
         <dt>编辑器内核</dt>
-        <dd>CodeMirror 6（M1 仅源码模式挂载）</dd>
+        <dd>CodeMirror 6（M2 源码编辑，M3 行内渲染）</dd>
         <dt>数据原则</dt>
         <dd>Markdown 源码是唯一权威来源</dd>
       </dl>
       <p class="muted small">
-        M1 范围：工程骨架、命令契约、错误 DTO、日志脱敏、CodeMirror 挂载、测试与构建。笔记
-        CRUD、自动保存、快速窗口与 Gitee 同步分别在 M2–M5。
+        M2 范围：本地笔记 CRUD、自动保存、revision 冲突保护、回收站、恢复草稿、中文全文搜索。
+        快速窗口与 Gitee 同步分别在 M4、M5。
       </p>
       <RouterLink class="inline-link" to="/quick-capture">
         <AppIcon name="capture" />

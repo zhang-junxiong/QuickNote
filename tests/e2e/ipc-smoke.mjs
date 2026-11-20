@@ -101,11 +101,7 @@ record(
   traversal.error,
 );
 
-const unimplemented = await invoke("note_create", {
-  parentRelativePath: null,
-  title: "未实现",
-  content: "x",
-});
+const unimplemented = await invoke("sync_execute", {});
 record(
   "未实现命令明确报错",
   unimplemented.ok === false && unimplemented.error?.code === "NOT_IMPLEMENTED",

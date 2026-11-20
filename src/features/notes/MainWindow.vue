@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { useAppStore } from "@/stores/app";
+import { useNoteSessionStore } from "@/stores/note-session";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { useToastStore } from "@/stores/toast";
 import AppIcon from "@/components/ui/AppIcon.vue";
@@ -11,17 +12,57 @@ import SidebarNav from "./SidebarNav.vue";
 
 const app = useAppStore();
 const workspace = useWorkspaceStore();
+const session = useNoteSessionStore();
 const toast = useToastStore();
 const router = useRouter();
+const noteList = ref<InstanceType<typeof NoteListPane> | null>(null);
+let unlistenClose: (() => void) | null = null;
 
 const themeLabel = computed(() => {
   if (app.theme === "system") return "跟随系统";
   return app.theme === "dark" ? "深色" : "浅色";
 });
 
-onMounted(() => {
-  void workspace.refreshAll();
+const saveLabel = computed(() => {
+  switch (session.saveState) {
+    case "dirty":
+      return "未保存";
+    case "saving":
+      return "正在保存";
+    case "saved":
+      return "已保存";
+    case "error":
+      return "保存失败";
+    case "conflict":
+      return "保存暂停";
+    default:
+      return "空闲";
+  }
 });
+
+onMounted(async () => {
+  void workspace.refreshAll();
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    unlistenClose = await getCurrentWindow().onCloseRequested(async (event) => {
+      const saved = await session.flush();
+      if (!saved) {
+        event.preventDefault();
+        toast.error("存在未保存内容，已取消关闭窗口");
+      }
+    });
+  } catch {
+    // 浏览器预览环境没有 Tauri 窗口 API。
+  }
+});
+
+onBeforeUnmount(() => {
+  unlistenClose?.();
+});
+
+function createNote() {
+  noteList.value?.promptCreate();
+}
 
 function notYet(milestone: string) {
   toast.info(`${milestone} 功能将在后续阶段实现`);
@@ -47,11 +88,16 @@ function notYet(milestone: string) {
 
       <div class="topbar-spacer" />
 
-      <button class="btn" disabled title="新建笔记（M2 实现）" @click="notYet('新建笔记')">
+      <button
+        class="btn"
+        :disabled="!workspace.configured"
+        title="新建 Markdown 笔记"
+        @click="createNote"
+      >
         <AppIcon name="plus" />
         新建
       </button>
-      <button class="btn" disabled title="Gitee 同步（M5 实现）">
+      <button class="btn" disabled title="Gitee 同步（M5 实现）" @click="notYet('Gitee 同步')">
         <AppIcon name="sync" />
         同步
       </button>
@@ -79,7 +125,7 @@ function notYet(milestone: string) {
 
     <div class="main-grid" :class="{ 'sidebar-collapsed': app.sidebarCollapsed }">
       <SidebarNav />
-      <NoteListPane />
+      <NoteListPane ref="noteList" />
       <EditorPane />
     </div>
 
@@ -89,11 +135,15 @@ function notYet(milestone: string) {
         {{ workspace.configured ? "工作区已连接" : "未配置工作区" }}
       </span>
       <span class="status-item">{{ workspace.notes.length }} 篇笔记</span>
+      <span v-if="session.path" class="status-item">
+        <span class="save-dot" :class="session.saveState" />
+        {{ saveLabel }}
+      </span>
       <span v-if="workspace.selectedPath" class="status-item mono status-path">
         {{ workspace.selectedPath }}
       </span>
       <span class="status-spacer" />
-      <span class="status-item">M1 · 基础设施</span>
+      <span class="status-item">M2 · 本地笔记核心</span>
       <span class="status-item">v{{ app.version }}</span>
     </footer>
   </div>
@@ -251,6 +301,27 @@ function notYet(milestone: string) {
 .status-dot.ok {
   background: var(--color-success);
   opacity: 1;
+}
+
+.save-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+}
+
+.save-dot.saved {
+  background: var(--color-success);
+}
+
+.save-dot.dirty,
+.save-dot.saving {
+  background: var(--color-warning);
+}
+
+.save-dot.error,
+.save-dot.conflict {
+  background: var(--color-danger);
 }
 
 .status-spacer {
