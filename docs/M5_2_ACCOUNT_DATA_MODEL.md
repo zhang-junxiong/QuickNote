@@ -1,7 +1,7 @@
 # QuickNote M5.2 多账号数据模型
 
 - 日期：2026-11-21
-- 阶段：M5.2-A 设计（不实现代码）
+- 阶段：M5.2-A 设计基线；M5.2-B/B.2 实现；M5.2-C1 兼容迁移
 - 目标：定义云账号、凭据引用、仓库信息与工作区远端绑定的数据结构、存储位置与生命周期
 
 ## 1. 设计原则
@@ -367,5 +367,52 @@ ensure_access_token(accountId)
 实现差异：
 
 - `CloudSyncStatus` 是同步中心读取绑定摘要的轻量 DTO，不是持久化实体。
-- Gitee PAT 目前仍使用 M5 的 `config.json` + `gitee:default`，尚未自动生成 `mode=pat` 绑定文件；无绑定时同步走原 PAT 路径。M5.2-C 再补迁移文件。
+- Gitee PAT 目前仍使用 M5 的 `config.json` + `gitee:default`，尚未自动生成 `mode=pat` 绑定文件；无绑定时同步走原 PAT 路径。M5.2-C1 未改变该行为。
 - `credentials.json` 不保存 `scope`；scope 存在 `accounts.json` 的 `scopes` 中。
+
+## 14. M5.2-C1 兼容与迁移
+
+### 14.1 AccountStatus
+
+`status` 仍序列化为 `snake_case`：
+
+```json
+"status": "active" | "needs_reauth" | "revoked"
+```
+
+读取时额外兼容历史值：
+
+| 文件中的值 | 读取结果 | 下次保存 |
+|---|---|---|
+| `active` | `Active` | `active` |
+| `needs_reauth` | `NeedsReauth` | `needs_reauth` |
+| `needsreauth`（历史） | `NeedsReauth` | `needs_reauth` |
+| `revoked` | `Revoked` | `revoked` |
+| 未知字符串 | 该条记录解析失败 | 不写入 |
+
+### 14.2 容错加载
+
+- `accounts.json` 逐条反序列化，一条失败不会清空整个列表。
+- 损坏记录被跳过并记录脱敏日志；其他账号仍可在 UI 显示与使用。
+- 若存在损坏记录，`accounts.json` 原文件保持不变，避免丢失未知字段。
+- 若只存在旧值 `needsreauth` 且无损坏记录，则：
+  1. 复制原始文件为 `accounts.json.pre-m5.2-c1.bak`；
+  2. 用原子写入保存新格式；
+  3. 保存前另生成 `accounts.json.bak`。
+
+### 14.3 不变项
+
+- 存储路径、`schemaVersion = 1`、字段名与嵌套结构不变。
+- 账号 UUID 不变，不因重构重新生成。
+- `(provider, providerUserId)` 唯一约束不变。
+- `accessCredentialRef` / `refreshCredentialRef` 仍为 `<uuid>:access` / `<uuid>:refresh`。
+- 迁移不读取、不删除、不重写 Windows Credential Manager 中的 Token。
+- 绑定文件与 `RepositoryInfo` 结构不变。
+
+### 14.4 凭据引用关系（C1 复核）
+
+- `CloudAccount.accessCredentialRef` → `QuickNote.Cloud` / `<uuid>:access`。
+- `CloudAccount.refreshCredentialRef` → `QuickNote.Cloud` / `<uuid>:refresh`。
+- `CloudCredential.account` 保存同一引用字符串，仅用于元数据展示与过期时间。
+- Gitee PAT 仍为 `QuickNote.Gitee` / `gitee:default`，与云端账号凭据完全独立。
+- 一个账号的 Access 与 Refresh 是两条独立 Vault 条目；刷新时先写 Refresh，再写 Access。

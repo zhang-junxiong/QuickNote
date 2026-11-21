@@ -10,6 +10,7 @@ use super::model::{
     CLOUD_SCHEMA_VERSION,
 };
 
+#[derive(Clone)]
 pub struct CloudStore {
     root: PathBuf,
 }
@@ -37,20 +38,84 @@ impl CloudStore {
         self.bindings_dir().join(format!("{workspace_hash}.json"))
     }
 
+    fn backup(&self, source: &Path, suffix: &str) {
+        if !source.exists() {
+            return;
+        }
+        let target = source.with_file_name(format!(
+            "{}.{suffix}",
+            source
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("accounts.json")
+        ));
+        if let Err(error) = std::fs::copy(source, target) {
+            log::warn!("备份云端数据失败：{error}");
+        }
+    }
+
+    /// 逐条解析账户；单条损坏不会清空整个列表。
+    /// `needsreauth` 旧值会在无损坏记录时原子迁移为 `needs_reauth`，并保留原始备份。
     pub fn load_accounts(&self) -> AccountsFile {
-        let Ok(text) = std::fs::read_to_string(self.accounts_path()) else {
+        let path = self.accounts_path();
+        let Ok(text) = std::fs::read_to_string(&path) else {
             return AccountsFile {
                 schema_version: CLOUD_SCHEMA_VERSION,
                 accounts: Vec::new(),
             };
         };
-        serde_json::from_str::<AccountsFile>(&text).unwrap_or(AccountsFile {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            log::warn!("云端账号文件不是有效 JSON，已保留原文件");
+            return AccountsFile {
+                schema_version: CLOUD_SCHEMA_VERSION,
+                accounts: Vec::new(),
+            };
+        };
+        let Some(items) = value.get("accounts").and_then(|items| items.as_array()) else {
+            log::warn!("云端账号文件缺少 accounts 数组，已保留原文件");
+            return AccountsFile {
+                schema_version: CLOUD_SCHEMA_VERSION,
+                accounts: Vec::new(),
+            };
+        };
+        let mut accounts = Vec::new();
+        let mut legacy_status = false;
+        let mut skipped = 0usize;
+        for (index, item) in items.iter().enumerate() {
+            if item
+                .get("status")
+                .and_then(|status| status.as_str())
+                .map(|status| status == "needsreauth")
+                .unwrap_or(false)
+            {
+                legacy_status = true;
+            }
+            match serde_json::from_value::<CloudAccount>(item.clone()) {
+                Ok(account) => accounts.push(account),
+                Err(error) => {
+                    skipped += 1;
+                    log::warn!("跳过无法解析的云端账号记录（index={index}）：{error}");
+                }
+            }
+        }
+        if legacy_status && skipped == 0 {
+            self.backup(&path, "pre-m5.2-c1.bak");
+            if let Err(error) = self.save_accounts(&accounts) {
+                log::warn!("迁移云端账号状态失败：{error}");
+            } else {
+                log::info!("已将云端账号状态迁移为 snake_case");
+            }
+        } else if skipped > 0 {
+            log::warn!("云端账号文件有 {skipped} 条无法解析记录，已保留原文件");
+        }
+        AccountsFile {
             schema_version: CLOUD_SCHEMA_VERSION,
-            accounts: Vec::new(),
-        })
+            accounts,
+        }
     }
 
     pub fn save_accounts(&self, accounts: &[CloudAccount]) -> Result<(), AppError> {
+        self.backup(&self.accounts_path(), "bak");
         let text = serde_json::to_string_pretty(&AccountsFile {
             schema_version: CLOUD_SCHEMA_VERSION,
             accounts: accounts.to_vec(),
@@ -136,7 +201,7 @@ impl CloudStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cloud::model::{RepositoryInfo, RepositoryPermissions};
+    use crate::cloud::model::{AccountStatus, RepositoryInfo, RepositoryPermissions};
 
     #[test]
     fn saves_and_loads_accounts_and_bindings() {
@@ -208,5 +273,75 @@ mod tests {
         assert_eq!(store.binding_count_for_account("uuid-1"), 1);
         assert!(store.delete_binding(&binding.workspace_hash).expect("删除"));
         assert_eq!(store.binding_count_for_account("uuid-1"), 0);
+    }
+
+    #[test]
+    fn migrates_legacy_needsreauth_and_keeps_backup() {
+        let temp = tempfile::tempdir().expect("临时目录");
+        let store = CloudStore::new(temp.path()).expect("存储");
+        std::fs::write(
+            temp.path().join("cloud/accounts.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schemaVersion": 1,
+                "accounts": [account_value("legacy-account", "needsreauth")]
+            }))
+            .expect("JSON"),
+        )
+        .expect("写入旧文件");
+        let loaded = store.load_accounts();
+        assert_eq!(loaded.accounts.len(), 1);
+        assert_eq!(loaded.accounts[0].status, AccountStatus::NeedsReauth);
+        assert_eq!(loaded.accounts[0].id, "legacy-account");
+        let migrated =
+            std::fs::read_to_string(temp.path().join("cloud/accounts.json")).expect("迁移文件");
+        assert!(migrated.contains("\"needs_reauth\""));
+        assert!(!migrated.contains("\"needsreauth\""));
+        assert!(temp
+            .path()
+            .join("cloud/accounts.json.pre-m5.2-c1.bak")
+            .exists());
+    }
+
+    #[test]
+    fn skips_only_broken_account_record() {
+        let temp = tempfile::tempdir().expect("临时目录");
+        let store = CloudStore::new(temp.path()).expect("存储");
+        std::fs::write(
+            temp.path().join("cloud/accounts.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schemaVersion": 1,
+                "accounts": [
+                    account_value("valid-account", "active"),
+                    account_value("broken-account", "mystery_status")
+                ]
+            }))
+            .expect("JSON"),
+        )
+        .expect("写入文件");
+        let loaded = store.load_accounts();
+        assert_eq!(loaded.accounts.len(), 1);
+        assert_eq!(loaded.accounts[0].id, "valid-account");
+        let original =
+            std::fs::read_to_string(temp.path().join("cloud/accounts.json")).expect("原文件");
+        assert!(original.contains("mystery_status"));
+    }
+
+    fn account_value(id: &str, status: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "provider": "github",
+            "providerUserId": "42",
+            "login": "octocat",
+            "displayName": null,
+            "avatarUrl": null,
+            "status": status,
+            "createdAt": "2026-11-21T00:00:00Z",
+            "lastUsedAt": null,
+            "tokenExpiresAt": null,
+            "refreshExpiresAt": null,
+            "scopes": [],
+            "accessCredentialRef": format!("{id}:access"),
+            "refreshCredentialRef": format!("{id}:refresh")
+        })
     }
 }

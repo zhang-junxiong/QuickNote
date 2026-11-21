@@ -452,16 +452,16 @@ pub enum CloudErrorCode {
 
 ## 10. 非目标
 
-- 不在本阶段实现任何 Provider 代码。
+- 不在设计阶段实现任何 Provider 代码（M5.2-B/C1 已按计划实现 GitHub Provider）。
 - 不改变 M5 的同步算法、冲突处理、删除传播与历史。
 - 不引入后台自动同步。
 - 不把 Token 返回前端。
 - 不支持 SSH（继续 HTTPS）。
 - 不实现企业版、GitLab、Bitbucket。
 
-## 11. M5.2-B 实现状态
+## 11. M5.2-B 实现状态（历史）
 
-本阶段只实现 GitHub，未引入 Gitee Provider。为避免为单一 Provider 提前增加抽象层，M5.2-B 采用如下映射：
+M5.2-B 只实现 GitHub，未引入 Gitee Provider。为避免为单一 Provider 提前增加抽象层，B 阶段采用如下映射：
 
 | 设计模块 | 当前实现 | 说明 |
 |---|---|---|
@@ -479,6 +479,39 @@ pub enum CloudErrorCode {
 - `commands/sync.rs` 通过 `CloudService::resolve_sync_context` 获取凭据。
 - Token 不出 Rust；Git 子进程认证仍走 M5 的 `http.extraHeader`。
 
-**已知架构差距：** 尚未建立独立 `AccountProvider` / `RepositoryProvider` Trait 与 `ProviderRegistry`。这是为单 Provider 阶段避免过度抽象；M5.2-C 引入 Gitee 时必须先补齐 Trait，再实现 Gitee Broker，避免复制 GitHub 逻辑。该差距已记录在 `.ai/PROJECT_STATE.md` 的风险与 M5.2-C 任务中。
+**B 阶段已知架构差距（M5.2-C1 已关闭）：** 当时尚未建立独立 `AccountProvider` / `RepositoryProvider` Trait 与 `ProviderRegistry`。M5.2-C1 已补齐，见第 12 节。
 
 迁移步骤、接口签名、兼容性与回滚方案见 `docs/M5_2_PROVIDER_MIGRATION_PLAN.md`。M5.2-B.2 只输出计划，未重构代码。
+
+## 12. M5.2-C1 实现状态（已落地）
+
+M5.2-C1 已按迁移计划步骤 1–3 完成，B 阶段的“已知架构差距”关闭：
+
+| 设计模块 | C1 实现 |
+|---|---|
+| `AccountProvider` | `cloud::github_provider::GitHubProvider` |
+| `RepositoryProvider` | 同一 `GitHubProvider` |
+| `GitCredentialProvider` | `GitHubGitCredentialProvider`（`x-access-token`） |
+| `ProviderRegistry` | `cloud::provider::ProviderRegistry`，当前只注册 GitHub |
+| `AccountService` | `cloud::account_service::AccountService` |
+| `CredentialVault` | `cloud::vault::SecretVault`（未改） |
+| `CredentialService` | `cloud::credential_service::CredentialService`（绑定/PAT → `GitAuth`） |
+| `RepositoryService` | `cloud::repository_service::RepositoryService` |
+| Facade | `CloudService` 保留原方法签名，命令层与 DTO 不变 |
+
+实现边界：
+
+- `GitHubProvider` 复用 `GitHubClient`，Device Flow、刷新与仓库 API 没有重写。
+- `AccountService` 持有账号、登录会话、Vault、刷新锁与 `needs_reauth`。
+- `CredentialService` 无绑定时走 M5 Gitee PAT；`mode=oauth` 时通过 Registry 获取 Git 凭据并转换为 `GitAuth`。
+- `RepositoryService` 负责仓库、绑定、`origin` 与远端探测；不执行同步算法。
+- 未注册 Provider 返回 `CLOUD_UNSUPPORTED`；Gitee 未注册，未伪造登录。
+- 账户旧值 `needsreauth` 读取时归一化为 `needs_reauth`；单条坏记录跳过，不清空列表；迁移原子写入并保留备份。
+
+详细结果见 `docs/M5_2_PROVIDER_MIGRATION_RESULT.md`，实施与测试见 `docs/M5_2_C1_REPORT.md`。
+
+仍需在 Gitee 阶段处理：
+
+- `RepositoryService::validate_binding_remote` 仍只允许 `https://github.com/` 与调试本地远端，需要改为 Provider 规则。
+- `AuthChallenge::Redirect` / `BrokerTicket` 已预留但未使用。
+- Gitee OAuth、Broker、Gitee 仓库 API 与 Git 凭据均未实现。

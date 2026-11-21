@@ -214,9 +214,28 @@
 - [ ] M5.2-B2-11 只读仓库/无写入权限/App 未安装/授权移除/撤销授权（NOT_TESTED）
 - [ ] M5.2-B2-12 自然 8 小时过期与刷新崩溃恢复（NOT_TESTED）
 
-### M5.2-C Gitee OAuth Broker（未开始）
+### M5.2-C Gitee OAuth Broker（C1 已完成，Gitee OAuth 未开始）
 
-- [ ] M5.2-C-00 补齐 AccountProvider / RepositoryProvider Trait 与 ProviderRegistry，并重构 GitHub 适配器
+#### M5.2-C1 统一 Provider 架构迁移（已完成，等待验收）
+
+- [x] M5.2-C1-01 `AccountStatus` 兼容 `needsreauth` / `needs_reauth` / `active` / `revoked`，新写入 snake_case
+- [x] M5.2-C1-02 `accounts.json` 逐条容错，单条坏记录不清空列表
+- [x] M5.2-C1-03 旧状态原子迁移并保留 `.pre-m5.2-c1.bak` / `.bak`，不触碰 Credential Manager Token
+- [x] M5.2-C1-04 新增 `ProviderId`、`ProviderCapabilities`、`CloudError`、`AuthChallenge`、`LoginOutcome`、`TokenSet`、`RepositoryPage`、`GitCredential`
+- [x] M5.2-C1-05 新增 `AccountProvider` / `RepositoryProvider` / `GitCredentialProvider` Trait
+- [x] M5.2-C1-06 新增 `ProviderRegistry`；注册 GitHub，Gitee 未注册并返回 `CLOUD_UNSUPPORTED`
+- [x] M5.2-C1-07 `GitHubProvider` / `GitHubGitCredentialProvider` 包装现有 `GitHubClient`，不重写 Device Flow/刷新/仓库 API
+- [x] M5.2-C1-08 拆分 `AccountService` / `CredentialService` / `RepositoryService`，`CloudService` 保留 Facade
+- [x] M5.2-C1-09 Gitee PAT（`gitee:default`、`config.json`）与无绑定/`mode=pat` 路径保持
+- [x] M5.2-C1-10 IPC 命令与 DTO 不变；更新 `IPC_CONTRACT.md` 兼容说明
+- [x] M5.2-C1-11 迁移/序列化/Registry/未注册/Device Flow/刷新/多账号/PAT/绑定回归测试
+- [x] M5.2-C1-12 `cargo fmt/clippy/test`、`typecheck`、`lint`、`vitest`、全量 E2E、Mock E2E、发布版构建
+- [x] M5.2-C1-13 真实 GitHub 账号/仓库列表/Fetch/Push 重构后回归（9/9）
+- [x] M5.2-C1-14 输出 `docs/M5_2_C1_REPORT.md`、`docs/M5_2_PROVIDER_MIGRATION_RESULT.md`
+- [ ] M5.2-C1-15 用户验收并确认进入 Gitee OAuth
+
+#### M5.2-C 后续（未开始）
+
 - [ ] M5.2-C-01 Broker 协议与部署
 - [ ] M5.2-C-02 Gitee OAuth 登录与刷新
 - [ ] M5.2-C-03 Gitee 仓库列表与创建私有仓库

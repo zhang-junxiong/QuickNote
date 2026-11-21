@@ -1,9 +1,11 @@
 use serde::{Deserialize, Serialize};
 
+use super::vault::SecretString;
+
 pub const CLOUD_SCHEMA_VERSION: u32 = 1;
 pub const PROVIDER_GITHUB: &str = "github";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AccountStatus {
     #[default]
@@ -12,6 +14,50 @@ pub enum AccountStatus {
     Revoked,
 }
 
+impl<'de> serde::Deserialize<'de> for AccountStatus {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct StatusVisitor;
+
+        impl serde::de::Visitor<'_> for StatusVisitor {
+            type Value = AccountStatus;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("active、needs_reauth、needsreauth 或 revoked")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "active" => Ok(AccountStatus::Active),
+                    "needs_reauth" | "needsreauth" => Ok(AccountStatus::NeedsReauth),
+                    "revoked" => Ok(AccountStatus::Revoked),
+                    other => Err(E::unknown_variant(
+                        other,
+                        &["active", "needs_reauth", "needsreauth", "revoked"],
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_str(StatusVisitor)
+    }
+}
+
+impl AccountStatus {
+    #[allow(dead_code)]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AccountStatus::Active => "active",
+            AccountStatus::NeedsReauth => "needs_reauth",
+            AccountStatus::Revoked => "revoked",
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudAccount {
@@ -267,7 +313,8 @@ pub struct TokenSet {
 }
 
 pub struct DeviceSession {
-    pub device_code: String,
+    pub provider: String,
+    pub device_code: SecretString,
     pub expires_at: std::time::Instant,
     pub interval: u64,
     pub last_poll: Option<std::time::Instant>,

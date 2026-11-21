@@ -2,6 +2,57 @@
 
 本项目从 M1 起记录用户可见变化与里程碑交付。技术验证阶段（Phase 0 / 0.5 / 0.6）的详细证据见 `docs/TECH_SPIKE_REPORT.md`、`docs/TECH_SPIKE_PHASE_05_REPORT.md`、`docs/TECH_SPIKE_PHASE_06_REPORT.md`。
 
+## [M5.2-C1] - 2026-11-21
+
+### Added
+
+- `ProviderId`、`ProviderCapabilities`、`CloudError`、`AuthChallenge`、`LoginOutcome`、`TokenSet`、`RepositoryPage`、`GitCredential`。
+- `AccountProvider`、`RepositoryProvider`、`GitCredentialProvider` Trait 与 `ProviderRegistry`。
+- `GitHubProvider`、`GitHubGitCredentialProvider`，复用现有 `GitHubClient`。
+- `AccountService`、`CredentialService`、`RepositoryService`；`CloudService` 保留为兼容 Facade。
+- 旧账户状态迁移测试、单条坏记录容错测试、Provider 注册与未注册错误测试。
+
+### Changed
+
+- `CloudService` 内部委托给 Registry 与三个服务；Tauri 命令、参数与 DTO 不变。
+- `poll_login` 通过 Provider Trait 执行，登录会话仍由 `AccountService` 持有。
+- 绑定时的远端写权限探测改用 Provider 的 Git 凭据，不再硬编码 `x-access-token`。
+- `accounts.json` 逐条解析；旧 `needsreauth` 自动归一化为 `needs_reauth`。
+
+### Fixed
+
+- 历史值 `status: "needsreauth"` 读取失败的问题；读取兼容、保存统一 `snake_case`。
+- 单条账户记录损坏会清空整个账号列表的问题；现在只跳过损坏记录。
+- 迁移前保留 `accounts.json.pre-m5.2-c1.bak`，每次保存保留 `accounts.json.bak`。
+
+### Security
+
+- 迁移不读取、不删除、不重写 Windows Credential Manager 中的 Token。
+- 未知 Provider 返回 `CLOUD_UNSUPPORTED`，不伪造登录成功。
+- `SecretString` 继续覆盖 device code、Access/Refresh Token 与 Git 凭据；Token 不进入前端/JSON/日志。
+- Gitee `gitee:default` PAT 与 `config.json` 保持不变，未强制迁移。
+
+### Tests
+
+- `cargo test`：130/130 通过。
+- `cargo fmt --all`、`cargo clippy --all-targets -- -D warnings`：通过。
+- `npm run typecheck`、`npm run lint`、`npm run test`：通过（63/63）。
+- `npm run test:e2e`：M1 10、M2 19、M3 48、M5 22、M4 24，合计 123/123。
+- Mock GitHub E2E：13/13。
+- 真实 GitHub 回归：账号、仓库列表、绑定摘要、Fetch/预览、Push、同步后复预览、Token 不落 JSON/日志，9/9。
+- `npm run tauri build`：通过；NSIS 5.13 MiB。
+
+### Documentation
+
+- 新增 `docs/M5_2_C1_REPORT.md`、`docs/M5_2_PROVIDER_MIGRATION_RESULT.md`。
+- 更新 `docs/M5_2_PROVIDER_ARCHITECTURE.md`、`docs/M5_2_ACCOUNT_DATA_MODEL.md`、`docs/IPC_CONTRACT.md`、`docs/ARCHITECTURE.md`。
+
+### Not implemented
+
+- Gitee OAuth / Broker / Gitee Provider（仍待 M5.2-C）。
+- 真实 Device Flow、真实 Token 刷新、真实 Clone 本轮未重跑（NOT_TESTED）。
+- 程序化撤销 GitHub 授权。
+
 ## [M5.2-B] - 2026-11-21
 
 ### Added

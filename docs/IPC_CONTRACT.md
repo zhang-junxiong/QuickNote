@@ -605,3 +605,36 @@ Token、device_code、OAuth code 均不出现在 DTO 中。
 - 无绑定时行为与 M5 完全相同。
 - `sync_get_status` 新增云端字段，旧字段保持兼容。
 - `sync_get_history`、冲突与删除逻辑不变。
+
+## 11. M5.2-C1 Provider 迁移兼容说明
+
+M5.2-C1 只调整 Rust 内部架构，**未新增、删除或重命名任何 Tauri 命令，也未修改 DTO 字段**。
+
+### 11.1 命令与 DTO
+
+- `cloud_list_providers`、`cloud_begin_github_login`、`cloud_poll_github_login`、`cloud_cancel_github_login` 不变。
+- `cloud_list_accounts`、`cloud_logout_account`、`cloud_list_repositories`、`cloud_list_organizations`、`cloud_create_repository` 不变。
+- `cloud_bind_workspace`、`cloud_get_binding`、`cloud_binding_status`、`cloud_unbind_workspace` 不变。
+- `sync_get_status`、`sync_preview`、`sync_execute`、`sync_cancel`、`sync_get_history`、冲突命令不变。
+- `CloudAccount.status` 仍为 `"active" | "needs_reauth" | "revoked"`；前端不需要处理 `needsreauth`。
+
+### 11.2 错误码
+
+- GitHub 行为继续返回既有错误码：`CLOUD_PROVIDER_NOT_CONFIGURED`、`CLOUD_AUTH_REQUIRED`、`CLOUD_REPO_PERMISSION_DENIED`、`CLOUD_REPO_CREATE_FAILED`、`CLOUD_RATE_LIMITED`、`CLOUD_NETWORK_ERROR` 等。
+- 未注册或初始化失败的 Provider 返回 `CLOUD_UNSUPPORTED`，消息包含 Provider 名称。
+- 当前 Gitee 未注册，因此不会出现伪造的 Gitee 登录成功。
+
+### 11.3 旧账户数据
+
+- 读取 `accounts.json` 时兼容历史值 `status: "needsreauth"`，并归一化为 `needs_reauth`。
+- 单条账户记录解析失败只跳过该条，不清空其他账号。
+- 迁移写入使用原子替换，并保留 `accounts.json.pre-m5.2-c1.bak` / `accounts.json.bak`。
+- 不删除、不重写 Windows Credential Manager 中的 Token。
+- 存储路径、账号 UUID、凭据引用与绑定文件格式均不变。
+
+### 11.4 同步凭据
+
+- `sync_preview` / `sync_execute` 仍通过 `CloudService::resolve_sync_context` 获取 `(SyncOptions, Option<GitAuth>)`。
+- `mode=oauth`：AccountService 取/刷新 Token → Provider `GitCredentialProvider` → `GitAuth`。
+- 无绑定或 `mode=pat`：继续使用 M5 Gitee PAT（`gitee:default`）。
+- `GitAuth`、`git/sync.rs` 与同步算法未改变；Token 不出现在命令参数、返回值或前端。
