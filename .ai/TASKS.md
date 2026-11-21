@@ -147,6 +147,59 @@
 - [ ] M5.1-10 用户使用真实 Gitee 私有仓库完成人工验收
 - [ ] M5.1-11 确认验收结果并决定是否进入 M6
 
+## M5.2 — 云端账户（OAuth）
+
+### M5.2-A 技术验证与架构设计（已完成，等待用户审核）
+
+- [x] M5.2-A-01 Gitee OAuth 授权码、state、Token、Refresh、撤销与 PKCE 调研
+- [x] M5.2-A-02 Gitee 仓库 API、个人/组织仓库、创建私有仓库与权限调研
+- [x] M5.2-A-03 Gitee Git HTTPS 认证调研（PAT 已确认；OAuth Token 待实测）
+- [x] M5.2-A-04 Gitee Client Secret 方案比较（Broker / 本地回调 / 自建应用）
+- [x] M5.2-A-05 GitHub App Device Flow、PKCE、Token 刷新与撤销调研
+- [x] M5.2-A-06 GitHub App 最小权限、仓库 API 与 Git HTTPS 调研
+- [x] M5.2-A-07 统一 Provider 架构设计
+- [x] M5.2-A-08 多账号数据模型与 PAT 兼容设计
+- [x] M5.2-A-09 安全设计与威胁模型
+- [x] M5.2-A-10 开发计划与 API 矩阵
+- [x] M5.2-A-11 假凭据端点探测（Gitee 401 invalid_client；GitHub 404）
+- [x] M5.2-A-12 更新 PROJECT_STATE 与 TASKS
+- [ ] M5.2-A-13 用户审核六份文档并确认架构
+- [ ] M5.2-A-14 用户创建独立测试 OAuth App/GitHub App 与测试仓库（不提供 Token）
+
+### M5.2-B GitHub App 落地（未开始）
+
+- [ ] M5.2-B-01 CredentialVault（Windows Credential Manager）
+- [ ] M5.2-B-02 Provider Trait、Registry、错误模型
+- [ ] M5.2-B-03 GitHub Device Flow 登录与轮询
+- [ ] M5.2-B-04 GitHub 账号资料、安装检测、仓库列表
+- [ ] M5.2-B-05 创建个人/组织私有仓库
+- [ ] M5.2-B-06 Git HTTPS 凭据（x-access-token）
+- [ ] M5.2-B-07 Token 刷新、轮换与单飞
+- [ ] M5.2-B-08 工作区绑定与同步命令接入
+- [ ] M5.2-B-09 单元/Mock/真实沙箱测试
+
+### M5.2-C Gitee OAuth Broker（未开始）
+
+- [ ] M5.2-C-01 Broker 协议与部署
+- [ ] M5.2-C-02 Gitee OAuth 登录与刷新
+- [ ] M5.2-C-03 Gitee 仓库列表与创建私有仓库
+- [ ] M5.2-C-04 Git 凭据：OAuth Token（若实测可用）或 PAT
+- [ ] M5.2-C-05 真实沙箱测试与撤销
+
+### M5.2-D 多账号 UI（未开始）
+
+- [ ] M5.2-D-01 账号列表、登录、切换、退出
+- [ ] M5.2-D-02 仓库选择器与创建仓库对话框
+- [ ] M5.2-D-03 绑定/解绑与凭据模式展示
+- [ ] M5.2-D-04 多账号隔离与错误提示
+
+### M5.2-E 兼容与审计（未开始）
+
+- [ ] M5.2-E-01 PAT 迁移与回归
+- [ ] M5.2-E-02 安全清单审计
+- [ ] M5.2-E-03 E2E 与真实沙箱验收
+- [ ] M5.2-E-04 文档、用户指南与发布开关
+
 ## M6 — 发布准备
 
 - [ ] M6-01 完整回归测试

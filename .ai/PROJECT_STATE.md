@@ -15,11 +15,12 @@
 
 ## 当前阶段
 
-**M5.1 真实 Gitee 验收准备与同步安全复核已完成，等待用户验收。尚未进入 M6。**
+**M5.2-A 云端账户 OAuth 技术验证与架构设计已完成，等待用户审核。尚未进入 M6，未修改正式产品代码。**
 
 - Gitee 配置、Token 安全存储、连接测试、克隆/初始化、同步预览、执行、取消、冲突中心、同步历史已实现。
 - M5 真实 Tauri E2E 22/22 通过；全量 E2E（M1/M2/M3/M5/M4）合计 123/123 通过。
 - M5.1 完成同步安全复核：修复 Basic 认证头脱敏缺口、嵌套父仓库误识别、无本地提交预览警告，并增加 5000 文件扫描上限提示；`cargo test` 108 项与开发版全量 E2E 123/123 通过。
+- M5.2-A 完成 Gitee OAuth、GitHub App、仓库 API、Git HTTPS 与 Client Secret 方案验证；仅新增文档与状态记录，未修改产品代码与 M5 同步逻辑。
 - 仍需用户使用真实 Gitee 私有仓库完成 Token、网络、权限与多设备人工验收；自动化测试仅使用临时本地 bare remote。
 
 - 正式工程代码位于仓库根目录。
@@ -75,6 +76,11 @@
 43. 仅当工作区根目录等于 Git 仓库根目录（`rev-parse --show-toplevel`）时才视为笔记仓库；嵌套在父仓库中的笔记目录会独立初始化，避免误操作父仓库。
 44. 日志与错误 DTO 脱敏覆盖 `Authorization: Basic <base64>`；Token 只经子进程环境变量注入。
 45. 首次同步扫描超过 5000 个文件时在预览中明确提示；本地仓库无提交且远端有内容时禁止自动同步并提示改用克隆。
+46. 云端账户采用 Provider 抽象：Git Sync Engine 只依赖 `GitAuth`，不直接依赖 Gitee/GitHub OAuth 实现。
+47. GitHub 使用 App Device Flow（EXE 不含 Client Secret）；Gitee 使用 OAuth Broker 持有 Client Secret；PAT 永久保留。
+48. 多账号使用 UUID；Token 只存 Windows Credential Manager，JSON 仅保存账号元数据与 Credential Reference。
+49. 一个工作区只绑定一个远端仓库；绑定固定 accountId，不随 UI 当前账号切换。
+50. M5.2-A 仅做验证与设计；未修改产品代码、M5 同步逻辑或 Git 历史。
 
 ## 技术验证摘要
 
@@ -242,6 +248,27 @@
 | `npm run tauri build` | 通过；NSIS 安装包 3.77 MiB |
 | 发布版 M5 E2E | 通过：22/22（CDP 9227、`tauri.localhost`） |
 
+## M5.2-A 交付
+
+- 可行性报告：Gitee OAuth 授权码/刷新/撤销、GitHub App Device Flow/Refresh、Git HTTPS、仓库 API、Client Secret 方案对比。
+- Provider 架构：AccountProvider、RepositoryProvider、GitCredentialProvider、ProviderRegistry、AccountService、CredentialVault、RepositoryService。
+- 多账号数据模型：CloudAccount、CloudCredential、RepositoryInfo、WorkspaceRemoteBinding；UUID + Credential Reference；一个工作区一个绑定。
+- 安全设计：Gitee Broker 持有 Secret、GitHub Device Flow 无 Secret、state/PKCE、刷新单飞与原子写入、Token 不入日志/argv/URL/JSON。
+- 开发计划：M5.2-B GitHub 先行、M5.2-C Gitee Broker、M5.2-D 多账号 UI、M5.2-E 兼容与审计。
+- API 矩阵：Gitee/GitHub 端点、权限、Token 生命周期、Git HTTPS 与待实测项。
+- 文档：
+  `docs/M5_2_OAUTH_FEASIBILITY.md`、`docs/M5_2_PROVIDER_ARCHITECTURE.md`、`docs/M5_2_ACCOUNT_DATA_MODEL.md`、`docs/M5_2_SECURITY_DESIGN.md`、`docs/M5_2_DEVELOPMENT_PLAN.md`、`docs/M5_2_API_MATRIX.md`。
+
+## M5.2-A 验证结果
+
+| 检查 | 结果 |
+|---|---|
+| Gitee OAuth Token 端点假凭据探测 | `401 invalid_client`（Doorkeeper），端点可达 |
+| GitHub Device Code 端点假凭据探测 | `404 Not Found`，端点可达 |
+| 真实 OAuth 授权 / Token / Git HTTPS | **未执行，待用户提供独立测试应用后实测** |
+| 正式产品代码与 M5 同步逻辑 | 未修改 |
+| 真实笔记仓库 / 真实 Token | 未连接、未读取、未索取 |
+
 ## 已知风险与限制
 
 1. 搜索索引在 AppData 保存正文派生副本；不是正文来源，可删除后重建。
@@ -279,6 +306,12 @@
 33. 冲突“保留本地”不额外备份远端文件到 AppData；远端内容依赖 `origin/<branch>` 与合并提交的 Git 历史恢复。
 34. Token 通过 Git 子进程环境变量注入；同一 Windows 用户下的其他进程理论上可读取子进程环境块，M6 可评估 credential helper。
 35. 同步执行期间未全局暂停编辑；原子写入保证不损坏文件，但本次同步计数可能滞后于最新保存。
+36. Gitee OAuth Access Token 是否可用于 Git HTTPS 尚未实测；未确认前 Git 同步继续使用 PAT。
+37. Gitee 需要 OAuth Broker 持有 Client Secret；Broker 部署与运维依赖尚未落地。
+38. Gitee Refresh Token 有效期、轮换语义与撤销接口未文档化，需实测。
+39. GitHub App 授权与安装分离；私有仓库访问需要安装 App，UI 必须引导。
+40. GitHub Device Flow 桌面端无法程序化撤销授权（撤销 API 需要 Client Secret），只能引导用户到 GitHub 设置。
+41. M5.2-A 的所有“待实测”项在实现前必须用独立测试应用验证，不能把文档推断当作实测结论。
 
 ## 下一步（M6）
 
@@ -304,3 +337,4 @@
 | 2026-11-20 | M4 | 快速记录与系统托盘完成；快速窗口、全局快捷键、托盘、隐藏与退出协调、多窗口 revision 一致性、24 项 M4 E2E 与全量回归通过 |
 | 2026-11-20 | M5 | Gitee 手动双向同步完成；配置/Token 安全存储、同步预览/执行/取消、冲突中心、删除传播、历史、22 项 M5 E2E、105 项 Rust 测试与 123/123 全量回归通过 |
 | 2026-11-21 | M5.1 | 同步安全复核完成；Basic 认证头脱敏、嵌套父仓库隔离、无提交/扫描上限预览提示；108 项 Rust 测试、开发版 123/123 与发布版 M5 22/22 通过；输出验收计划、安全复核与用户指南 |
+| 2026-11-21 | M5.2-A | 云端账户 OAuth 技术验证与架构设计完成；Gitee Broker、GitHub Device Flow、统一 Provider、多账号模型、安全设计与 API 矩阵；未修改产品代码，真实授权待实测 |
