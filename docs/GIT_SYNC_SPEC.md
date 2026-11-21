@@ -223,3 +223,6 @@ interface SyncPreview {
 - 同步前保存：主窗口 flush 后调用 `system_flush_quick_window`，快速窗口回报 `system_sync_flush_ready`。
 - 自动化测试：Rust 使用临时本地 bare remote 覆盖初始化、克隆、增删改、双向合并、冲突、二进制、未跟踪/敏感文件、未完成 merge、无共同历史、取消与网络失败；真实 Tauri E2E 覆盖配置、Token 存储、预览、执行、冲突中心、删除、克隆、快速窗口 flush 与历史。
 - Windows：所有 Git 子进程使用 `CREATE_NO_WINDOW` 创建标志，避免发布版（GUI 子系统、无控制台）下 Git for Windows 偶发 `0xC000013A`（`STATUS_CONTROL_C_EXIT`）导致同步随机失败。
+- M5.1 仓库边界：仅当 `git rev-parse --show-toplevel` 与工作区根目录一致时才视为笔记仓库；笔记目录嵌套在其他仓库中时独立初始化，绝不操作父仓库。
+- M5.1 预览提示：本地仓库无提交且远端有内容时禁止自动同步并提示改用克隆；首次扫描超过 5000 个文件时明确提示预览截断，不静默跳过。
+- M5.1 脱敏：日志与错误 DTO 覆盖 `Authorization: Basic <base64>`。

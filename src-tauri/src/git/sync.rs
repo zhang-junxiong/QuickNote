@@ -178,8 +178,33 @@ fn git_show_bytes(
     Ok(Some(output.stdout))
 }
 
+fn same_directory(left: &Path, right: &Path) -> bool {
+    fn normalized(path: &Path) -> Option<String> {
+        let canonical = path.canonicalize().ok()?;
+        Some(
+            display_path(&canonical)
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_lowercase(),
+        )
+    }
+    match (normalized(left), normalized(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// 仅当工作区根目录本身就是 Git 仓库根目录时返回 true。
+/// 若笔记目录位于其他仓库的子目录中，不能把父仓库当作笔记仓库操作，
+/// 否则可能把父仓库的远端与提交历史纳入同步。
 pub fn is_repository(root: &Path) -> bool {
-    git_best_effort(root, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true")
+    let Some(toplevel) = git_best_effort(root, &["rev-parse", "--show-toplevel"]) else {
+        return false;
+    };
+    if toplevel.is_empty() {
+        return false;
+    }
+    same_directory(Path::new(&toplevel), root)
 }
 
 pub fn current_branch(root: &Path) -> Option<String> {
@@ -855,6 +880,8 @@ pub fn preview(
     } else {
         scan_untracked_files(root)?
     };
+    // 首次同步前的扫描有 5000 个文件上限；明确提示，避免用户误以为预览已列出全部文件。
+    let scan_truncated = !repo_initialized && worktree.len() >= 5000;
     let mut blocked = Vec::new();
     let mut local_map: BTreeMap<String, SyncChange> = BTreeMap::new();
     for change in worktree {
@@ -872,6 +899,12 @@ pub fn preview(
     }
     blocked.sort();
     blocked.dedup();
+    if scan_truncated {
+        preview.warnings.push(
+            "本地文件超过 5000 个，预览仅列出前 5000 个；同步执行时会处理全部允许同步的文件"
+                .to_string(),
+        );
+    }
 
     if repo_initialized {
         if let Ok(remote_info) = remote_info(&options.remote_url, auth) {
@@ -898,6 +931,10 @@ pub fn preview(
                 .push("本地与远端没有共同历史，不能自动合并".to_string());
             preview.remote_changes = remote_all_files(root, &options.branch)?;
         } else if !preview.remote_empty && !has_head(root) {
+            preview.warnings.push(
+                "本地仓库尚无提交，远端已有内容；不能自动合并，请改用克隆方式或先手工处理"
+                    .to_string(),
+            );
             preview.remote_changes = remote_all_files(root, &options.branch)?;
         }
     } else {
@@ -1709,6 +1746,55 @@ mod tests {
         assert!(do_sync(&root, &remote, &Resolutions::new()).is_err());
         assert!(root.join("local.md").exists());
         assert_eq!(bare_file(&remote, "remote.md").as_deref(), Some("remote\n"));
+    }
+
+    #[test]
+    fn ignores_parent_repository_as_workspace() {
+        if !test_git() {
+            return;
+        }
+        let temp = tempfile::tempdir().expect("临时目录");
+        let parent = temp.path().join("parent");
+        init_repo(&parent);
+        let notes = parent.join("notes");
+        fs::create_dir_all(&notes).expect("创建笔记目录");
+        assert!(is_repository(&parent));
+        // 笔记目录位于其他仓库内时，不能把父仓库当作笔记仓库操作。
+        assert!(!is_repository(&notes));
+    }
+
+    #[test]
+    fn preview_blocks_local_repo_without_commits_when_remote_has_content() {
+        if !test_git() {
+            return;
+        }
+        let temp = tempfile::tempdir().expect("临时目录");
+        let remote = temp.path().join("remote.git");
+        let work = temp.path().join("work");
+        let root = temp.path().join("local");
+        init_bare(&remote);
+        init_repo(&work);
+        write(&work.join("Inbox/remote.md"), "remote\n");
+        commit_all(&work, "remote base");
+        run(&work, &["remote", "add", "origin", &display_path(&remote)]);
+        push_main(&work);
+
+        init_repo(&root);
+        write(&root.join("Inbox/local.md"), "local\n");
+        let preview = do_preview(&root, &remote);
+        assert!(!preview.can_auto_sync);
+        assert!(preview
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("不能自动合并")));
+        assert!(preview
+            .remote_changes
+            .iter()
+            .any(|change| change.path == "Inbox/remote.md"));
+
+        let error = do_sync(&root, &remote, &Resolutions::new()).expect_err("必须阻止同步");
+        assert_eq!(error.code, ErrorCode::GitMergeConflict);
+        assert!(root.join("Inbox/local.md").exists());
     }
 
     #[test]

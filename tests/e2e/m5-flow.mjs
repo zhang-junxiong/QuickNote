@@ -144,8 +144,9 @@ await invoke("note_create", {
   content: "# E2E 本地笔记\n\n本地内容 v1\n",
 });
 await page.getByRole("button", { name: "同步预览" }).click();
-await page.waitForSelector(".sync-preview");
-await page.waitForTimeout(1200);
+await page.waitForSelector('.sync-change-item[data-path="Inbox/E2E 本地笔记.md"]', {
+  timeout: 20000,
+});
 const previewText = await page.locator(".sync-preview").innerText();
 record(
   "首次预览列出本地新增并提示初始化",
@@ -185,7 +186,9 @@ git(workDir, ["commit", "-m", "remote add", "--no-verify"]);
 git(workDir, ["push", "origin", "main"]);
 
 await page.getByRole("button", { name: "同步预览" }).click();
-await page.waitForTimeout(1400);
+await page.waitForSelector('.sync-change-item[data-path="Inbox/E2E 远端笔记.md"]', {
+  timeout: 20000,
+});
 const pullPreview = await page.locator(".sync-preview").innerText();
 record("预览列出远端新增", pullPreview.includes("E2E 远端笔记"), {
   snippet: pullPreview.slice(0, 160),
@@ -250,7 +253,10 @@ record("按本地版本解决冲突后推送", resolutionPushed, {
 // 5. 本地删除传播
 fs.unlinkSync(path.join(workspaceDir, "Inbox", "E2E 远端笔记.md"));
 await page.getByRole("button", { name: "同步预览" }).click();
-await page.waitForTimeout(1200);
+await page.waitForSelector(
+  '.change-group.kind-deleted .sync-change-item[data-path="Inbox/E2E 远端笔记.md"]',
+  { timeout: 20000 },
+);
 const deletePreview = await page.locator(".sync-preview").innerText();
 record(
   "预览单独列出本地删除",
@@ -294,7 +300,9 @@ await invoke("note_create", {
   content: "# B\n\nB v1\n",
 });
 await page.getByRole("button", { name: "同步预览" }).click();
-await page.waitForTimeout(1200);
+await page.waitForSelector('.sync-change-item[data-path="Inbox/E2E 冲突A.md"]', {
+  timeout: 20000,
+});
 await page.getByRole("button", { name: "开始同步" }).click();
 await page.waitForSelector(".sync-confirm-bar");
 await page.getByRole("button", { name: "确认执行" }).click();
@@ -327,9 +335,12 @@ git(conflictWork, ["commit", "-m", "two conflicts", "--no-verify"]);
 git(conflictWork, ["push", "origin", "main"]);
 
 await page.getByRole("button", { name: "同步预览" }).click();
-await page.waitForTimeout(1200);
+const twoConflicts = await waitFor(
+  async () => (await page.locator(".sync-conflict-item").count()) === 2,
+  { timeout: 20000, label: "两个文件同时冲突" },
+);
 const conflictCount = await page.locator(".sync-conflict-item").count();
-record("两个文件同时冲突", conflictCount === 2, { conflictCount });
+record("两个文件同时冲突", twoConflicts && conflictCount === 2, { conflictCount });
 
 await page
   .locator(".sync-conflict-item", { hasText: conflictAName })
