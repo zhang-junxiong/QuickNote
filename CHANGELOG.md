@@ -36,14 +36,21 @@
 ### Fixed
 
 - 同步引擎远端 URL 校验原先只允许 Gitee，导致 GitHub 绑定后无法预览/同步；新增 `validate_sync_remote_url` 支持 Gitee/GitHub HTTPS，`preview`、`execute`、`remote_info` 使用。
+- `AccountStatus` 序列化由 `needsreauth` 修正为 `needs_reauth`，与前端和设计一致。
+- Vault 写入失败时标记 `needs_reauth`，不再继续使用未安全保存的 Token。
 
 ### Tests
 
-- `cargo test`：121 项通过（108 + 12 云端 + 1 项 GitHub 远端校验）。
+- `cargo test`：126 项通过（108 + 12 云端 + 1 项 GitHub 远端校验 + 5 项 Token 生命周期）。
 - `npm run test:e2e:m5.2b`：13/13 通过（Mock GitHub + 本地 bare remote）。
 - `npm run test:e2e`：M1 10、M2 19、M3 48、M5 22、M4 24，合计 123/123。
 - 真实 GitHub（M5.2-B.1）：Device Flow、用户资料、安装检测、仓库列表、个人私有仓库创建、Git Clone/Fetch/Push、Token 刷新与 App 内同步通过；自然过期/撤销/多账号/组织仓库/只读仓库待验证。
 - 发布版 M5 E2E：22/22。
+
+### Documentation
+
+- 新增 `docs/M5_2_B2_REPORT.md`、`docs/M5_2_PROVIDER_MIGRATION_PLAN.md`。
+- 修正 M5.2-B 报告旧结论，更新真实/Mock 分栏与测试数字。
 
 ### Not implemented
 

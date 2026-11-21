@@ -234,8 +234,10 @@ await page.screenshot({ path: ".screenshots/m5-conflict-dialog.png" });
 await page.getByRole("button", { name: "保留本地版本" }).click();
 await page.waitForSelector(".sync-confirm-bar.danger");
 await page.getByRole("button", { name: "确认执行" }).click();
-await page.waitForTimeout(1600);
-const conflictGone = (await page.locator(".sync-conflict-item").count()) === 0;
+const conflictGone = await waitFor(
+  async () => (await page.locator(".sync-conflict-item").count()) === 0,
+  { timeout: 15000, label: "冲突解决" },
+);
 record("冲突解决方式需二次确认并生效", conflictGone, { conflictGone });
 
 await page.getByRole("button", { name: "开始同步" }).click();
@@ -360,8 +362,10 @@ await page.waitForSelector(".conflict-dialog");
 await page.getByRole("button", { name: "另存为两个文件" }).click();
 await page.waitForSelector(".sync-confirm-bar.danger");
 await page.getByRole("button", { name: "确认执行" }).click();
-await page.waitForTimeout(1600);
-const conflictsCleared = (await page.locator(".sync-conflict-item").count()) === 0;
+const conflictsCleared = await waitFor(
+  async () => (await page.locator(".sync-conflict-item").count()) === 0,
+  { timeout: 15000, label: "保留远端与另存副本解决冲突" },
+);
 record("保留远端与另存副本解决冲突", conflictsCleared, { conflictsCleared });
 
 await page.getByRole("button", { name: "开始同步" }).click();

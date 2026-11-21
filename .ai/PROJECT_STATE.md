@@ -15,16 +15,16 @@
 
 ## 当前阶段
 
-**M5.2-B.1 真实 GitHub 授权、仓库 API 与 Git HTTPS 验收已完成；等待用户审核。尚未进入 M5.2-C。**
+**M5.2-B.2 GitHub 阶段收尾与 Provider 迁移准备已完成；等待用户审核。尚未进入 M5.2-C。**
 
 - Gitee 配置、Token 安全存储、连接测试、克隆/初始化、同步预览、执行、取消、冲突中心、同步历史已实现。
 - M5 真实 Tauri E2E 22/22 通过；全量 E2E（M1/M2/M3/M5/M4）合计 123/123 通过。
-- M5.1 完成同步安全复核：修复 Basic 认证头脱敏缺口、嵌套父仓库误识别、无本地提交预览警告，并增加 5000 文件扫描上限提示；`cargo test` 108 项与开发版全量 E2E 123/123 通过。
+- M5.1 完成同步安全复核：修复 Basic 认证头脱敏缺口、嵌套父仓库误识别、无本地提交预览警告，并增加 5000 文件扫描上限提示。
 - M5.2-A 完成 Gitee OAuth、GitHub App、仓库 API、Git HTTPS 与 Client Secret 方案验证。
-- M5.2-B 完成 GitHub Device Flow、多账号、安装检测、仓库列表/创建、工作区绑定与 M5 Git 认证接入；Mock E2E 13/13、M1–M5 回归 123/123。
-- M5.2-B.1 使用真实 GitHub App 完成 Device Flow、用户资料、安装检测、私有仓库列表/创建、工作区绑定、App 内真实同步；User Access Token 完成真实 Clone/Fetch/Push 与刷新后 Push。
-- 真实测试中发现并修复 M5 远端 URL 校验只允许 Gitee 的问题；修复后发布版真实 GitHub 同步通过。
-- 仍未真实验证：自然等待 8 小时过期、撤销授权、第二个真实账号隔离、组织仓库创建、只读仓库/403。
+- M5.2-B 完成 GitHub Device Flow、多账号、安装检测、仓库列表/创建、工作区绑定与 M5 Git 认证接入。
+- M5.2-B.1 使用真实 GitHub App 完成 Device Flow、API、私有仓库创建、Git Clone/Fetch/Push、Token 轮换与 App 内同步。
+- M5.2-B.2 完成文档统一、Token 生命周期补测（网络异常/invalid_grant/Vault 失败/并发刷新）与 Provider 迁移计划；修复 `needs_reauth` 序列化与 Vault 失败状态。
+- 真实第二账号、只读仓库、App 未安装、撤销授权、自然 8 小时过期仍为 NOT_TESTED。
 
 - 正式工程代码位于仓库根目录。
 - 远程仓库：`https://github.com/zhang-junxiong/QuickNote`（私有），M1/M2 已推送。
@@ -90,6 +90,8 @@
 54. M5 同步引擎保持只依赖 `GitAuth`；`CloudService::resolve_sync_context` 负责 OAuth/PAT 凭据解析。
 55. M5.2-B 仅实现 GitHub；Gitee OAuth 与 Provider Trait 抽象留到 M5.2-C。
 56. 同步引擎远端校验允许 Gitee/GitHub HTTPS（`validate_sync_remote_url`）；Gitee 配置页仍只允许 Gitee。
+57. `AccountStatus` 使用 `snake_case` 序列化（`needs_reauth`），与前端和设计一致。
+58. M5.2-B.2 只输出 Provider 迁移计划，不重构已通过的 GitHub 功能；M5.2-C 前再执行 Trait 拆分。
 
 ## 技术验证摘要
 
@@ -295,10 +297,10 @@
 | 检查 | 结果 |
 |---|---|
 | `cargo fmt` / `cargo clippy --all-targets -- -D warnings` | 通过 |
-| `cargo test` | 通过：121 个 Rust 测试（108 + 12 云端 + 1 项 GitHub 远端校验） |
+| `cargo test` | 通过：126 个 Rust 测试（108 + 12 云端 + 1 项 GitHub 远端校验 + 5 项 Token 生命周期） |
 | `npm run test:e2e:m5.2b`（Mock GitHub + 本地 bare remote） | 通过：13/13 |
 | `npm run test:e2e`（开发版） | 通过：M1 10/10、M2 19/19、M3 48/48、M5 22/22、M4 24/24（123/123） |
-| 真实 GitHub 授权 / 仓库 / Git HTTPS | **未执行：缺 `GITHUB_APP_CLIENT_ID`** |
+| 真实 GitHub 授权 / 仓库 / Git HTTPS | 通过（M5.2-B.1 真实验收；自然过期/撤销/多账号/组织仓库待验证） |
 | `npm run tauri build` | 通过；NSIS 安装包 5.11 MiB |
 | 发布版 M5 E2E | 通过：22/22（云端未配置时仅提示，不影响 PAT） |
 | 截图 | `.screenshots/m5_2b-device-login.png`、`m5_2b-account.png`、`m5_2b-repositories.png`、`m5_2b-create-repository.png`、`m5_2b-bind-preview.png`、`m5_2b-binding.png`、`m5_2b-sync-result.png`、`m5_2b-release-provider-disabled.png` |
@@ -332,6 +334,24 @@
 | 自然 8 小时过期 / 撤销授权 / 真实多账号 / 组织仓库 / 只读仓库 | NOT_TESTED |
 | Mock E2E / 全量 E2E / 发布版 M5 E2E | 13/13 / 123/123 / 22/22 |
 | 发布版构建 | 通过；NSIS 5.11 MiB |
+
+## M5.2-B.2 收尾与迁移准备
+
+- 文档统一：M5_2_B 旧结论、真实/Mock 分栏、B.1 真实结果、`validate_sync_remote_url` 修复均已记录。
+- Token 生命周期补测：
+  - 网络异常：旧 Refresh 保留，账号保持 active。
+  - `invalid_grant`：标记 `needs_reauth`。
+  - Vault 写入失败：标记 `needs_reauth`，不使用未保存 Token。
+  - 并发刷新：账号级 single-flight，只产生一个新 Token。
+  - 自然 8 小时过期、崩溃恢复：NOT_TESTED。
+- 修复 `AccountStatus` 序列化为 `needsreauth` 的问题；改为 `needs_reauth` 并加测试。
+- Provider 迁移计划：`docs/M5_2_PROVIDER_MIGRATION_PLAN.md`；本阶段不改代码。
+- 真实第二账号、只读仓库、App 未安装、授权范围移除、撤销授权：NOT_TESTED（缺少独立账号/仓库，撤销会中断现有验收）。
+- 验证结果：
+  - `cargo test` 126/126。
+  - Mock E2E 13/13。
+  - 全量 E2E 123/123。
+  - `npm run tauri build` 通过，NSIS 5.11 MiB。
 
 ## 已知风险与限制
 
@@ -383,16 +403,20 @@
 46. 绑定流程当前只支持已选本地工作区，不包含从 GitHub 克隆到新目录的云端克隆 UI。
 47. 仓库列表每类 API 最多 1000 条；极大账号后续需要增量分页。
 48. 发布版 GitHub 功能依赖构建时或运行时 `GITHUB_APP_CLIENT_ID`；未配置时功能禁用并提示，不影响 M5 PAT。
+49. 真实第二 GitHub 账号、只读仓库、App 未安装、授权范围移除与撤销授权未验证；不得用 Mock 结果替代。
+50. `AccountStatus` 旧数据若已写入 `needsreauth`，读取可能失败；当前未发现旧数据，后续可加兼容迁移。
+51. Provider Trait/Registry 尚未落地；M5.2-C 前必须先迁移，否则 Gitee 可能复制 GitHub 逻辑。
 
-## 下一步（M6）
+## 下一步（M5.2-C / M6）
 
-1. 使用真实 Gitee 私有仓库完成 Token、网络、权限与多设备人工验收。
-2. 文件系统 watcher 与 3 秒轮询并用评估。
-3. Git LFS / 大仓库性能评估。
-4. 同步冲突差异视图增强（逐行 diff、三方合并）。
-5. 物理中文输入法与真实 OS 拖拽人工回归。
-6. 安装/升级/卸载数据保护测试与用户手册（M6）。
-7. 评估搜索索引迁移到 SQLite FTS5 的收益。
+1. M5.2-C 前执行 Provider 迁移计划步骤 1–3（Trait、GitHub 适配器、CredentialService/RepositoryService 拆分）。
+2. 实现 Gitee OAuth Broker 与 Gitee Provider；Gitee OAuth Token 不可用于 Git 时保留 PAT 回退。
+3. 补测真实 GitHub 第二账号、只读仓库、App 未安装、撤销授权与自然 8 小时过期。
+4. 文件系统 watcher 与 3 秒轮询并用评估。
+5. Git LFS / 大仓库性能评估。
+6. 同步冲突差异视图增强（逐行 diff、三方合并）。
+7. 物理中文输入法与真实 OS 拖拽人工回归。
+8. 安装/升级/卸载数据保护测试与用户手册（M6）。
 
 ## 更新记录
 
@@ -409,5 +433,6 @@
 | 2026-11-20 | M5 | Gitee 手动双向同步完成；配置/Token 安全存储、同步预览/执行/取消、冲突中心、删除传播、历史、22 项 M5 E2E、105 项 Rust 测试与 123/123 全量回归通过 |
 | 2026-11-21 | M5.1 | 同步安全复核完成；Basic 认证头脱敏、嵌套父仓库隔离、无提交/扫描上限预览提示；108 项 Rust 测试、开发版 123/123 与发布版 M5 22/22 通过；输出验收计划、安全复核与用户指南 |
 | 2026-11-21 | M5.2-A | 云端账户 OAuth 技术验证与架构设计完成；Gitee Broker、GitHub Device Flow、统一 Provider、多账号模型、安全设计与 API 矩阵；未修改产品代码，真实授权待实测 |
-| 2026-11-21 | M5.2-B | GitHub App Device Flow、多账号、安装检测、仓库列表/创建、工作区绑定与 M5 Git 认证接入完成；120 项 Rust 测试、Mock E2E 13/13、M1–M5 回归 123/123；真实 GitHub 测试待 Client ID |
+| 2026-11-21 | M5.2-B | GitHub App Device Flow、多账号、安装检测、仓库列表/创建、工作区绑定与 M5 Git 认证接入完成；126 项 Rust 测试、Mock E2E 13/13、M1–M5 回归 123/123 |
 | 2026-11-21 | M5.2-B.1 | 真实 GitHub Device Flow、API、个人私有仓库创建、Git Clone/Fetch/Push、Token 刷新与 App 内同步通过；修复 GitHub 远端 URL 校验；发布版重建，M5 回归 22/22 |
+| 2026-11-21 | M5.2-B.2 | 文档统一、Token 生命周期补测、Provider 迁移计划；修复 `needs_reauth` 序列化与 Vault 失败状态；126 项 Rust 测试、Mock 13/13、全量 123/123、发布版 5.11 MiB；真实多账号/权限边界 NOT_TESTED |

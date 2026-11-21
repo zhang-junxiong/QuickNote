@@ -285,10 +285,11 @@ Desktop（一次 ticket 或 Token）
 | Token 存储 | `QuickNote.Cloud / <uuid>:access`、`:refresh` | 单元测试：JSON 不含 Token |
 | Token 不返回前端 | `CloudAccountDto` 只含元数据 | 前端类型与 E2E |
 | Token 不写日志 | 日志统一脱敏；GitHub 请求只记录状态 | E2E 断言日志不含假 Token |
-| Git HTTPS | `x-access-token` + `GitAuth` + M5 `http.extraHeader` | Mock E2E 完成本地 bare remote Push；真实 GitHub 待验证 |
-| Refresh 轮换 | 先 Refresh 后 Access；账号级 single-flight | 单元测试验证新 Token 写入 Vault |
-| 网络失败 | 保留旧 Token，返回可重试错误 | 代码路径；Mock 未覆盖网络超时 |
-| invalid_grant | 标记 `needs_reauth` | 代码路径；Mock 未覆盖 |
+| Git HTTPS | `x-access-token` + `GitAuth` + M5 `http.extraHeader` | Mock E2E + 真实 GitHub Clone/Fetch/Push 通过（B.1） |
+| Refresh 轮换 | 先 Refresh 后 Access；账号级 single-flight | 单元测试：并发刷新只产生一个新 Token |
+| 网络失败 | 保留旧 Token，返回可重试错误 | 单元测试：旧 Refresh 保留、状态 active |
+| invalid_grant | 标记 `needs_reauth` | 单元测试 |
+| Vault 写入失败 | 标记 `needs_reauth`，不使用未保存 Token | 单元测试 |
 | 多账号隔离 | UUID + 独立 Vault 条目 + 刷新锁 | 单元测试两账号 + 重复登录 |
 | 账号删除保护 | 有绑定时返回 `CLOUD_ACCOUNT_HAS_BINDINGS` | 单元测试 |
 | 程序化撤销 | 未实现（需要 Client Secret） | 引导 GitHub 设置 |

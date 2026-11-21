@@ -199,6 +199,21 @@
 - [ ] M5.2-B1-09 自然 8 小时过期 / 撤销授权 / 第二真实账号 / 组织仓库 / 只读仓库验证
 - [x] M5.2-B1-10 输出 `docs/M5_2_B1_REAL_GITHUB_ACCEPTANCE.md`
 
+### M5.2-B.2 收尾、架构整理与多账号补测（已完成，等待审核）
+
+- [x] M5.2-B2-01 统一 M5.2-B/B.1 文档，修正旧结论
+- [x] M5.2-B2-02 真实/Mock 测试分栏，记录 126 项 Rust、13/13 Mock、123/123 E2E
+- [x] M5.2-B2-03 Token 网络异常测试（保留旧 Refresh）
+- [x] M5.2-B2-04 Token invalid_grant 测试（needs_reauth）
+- [x] M5.2-B2-05 Vault 写入失败测试（needs_reauth）
+- [x] M5.2-B2-06 并发刷新 single-flight 测试
+- [x] M5.2-B2-07 修复 AccountStatus `needs_reauth` 序列化
+- [x] M5.2-B2-08 Provider 迁移计划 `docs/M5_2_PROVIDER_MIGRATION_PLAN.md`
+- [x] M5.2-B2-09 输出 `docs/M5_2_B2_REPORT.md`
+- [ ] M5.2-B2-10 真实第二 GitHub 账号多账号补测（NOT_TESTED，缺第二账号）
+- [ ] M5.2-B2-11 只读仓库/无写入权限/App 未安装/授权移除/撤销授权（NOT_TESTED）
+- [ ] M5.2-B2-12 自然 8 小时过期与刷新崩溃恢复（NOT_TESTED）
+
 ### M5.2-C Gitee OAuth Broker（未开始）
 
 - [ ] M5.2-C-00 补齐 AccountProvider / RepositoryProvider Trait 与 ProviderRegistry，并重构 GitHub 适配器

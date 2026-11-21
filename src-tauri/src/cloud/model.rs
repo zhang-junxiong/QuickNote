@@ -4,7 +4,7 @@ pub const CLOUD_SCHEMA_VERSION: u32 = 1;
 pub const PROVIDER_GITHUB: &str = "github";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum AccountStatus {
     #[default]
     Active,

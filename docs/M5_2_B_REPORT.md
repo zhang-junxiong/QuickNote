@@ -4,7 +4,7 @@
 - 阶段：M5.2-B
 - 基线：M5.2-A commit `49be3ae`
 - 范围：GitHub App Device Flow、账号管理、安装检测、仓库列表/创建、工作区绑定、Git HTTPS 认证接入 M5
-- 结论：**功能与 Mock/自动化验证完成；真实 GitHub 授权与 Git 操作因缺少 `GITHUB_APP_CLIENT_ID` 尚未执行，标记为待验证。**
+- 结论：**功能、Mock/自动化验证与真实 GitHub 核心验收均已完成；自然过期、撤销授权、真实多账号、组织仓库等剩余项待补充验证。**
 - 未修改 M5 的 fetch/merge/push/冲突/删除/历史算法；未删除 Gitee PAT。
 
 ## 1. 本次完成内容
@@ -100,7 +100,7 @@
 
 - `cargo fmt --all`：通过。
 - `cargo clippy --all-targets -- -D warnings`：通过。
-- `cargo test`：**121 通过**（108 项既有 + 12 项云端 + 1 项 GitHub 远端校验）。
+- `cargo test`：**126 通过**（108 项既有 + 12 项云端 + 1 项 GitHub 远端校验 + 5 项 Token 生命周期）。
 - 新增覆盖：
   - Device Flow 登录 Mock（设备码、Token、用户、仓库）。
   - Token 只进 Vault，不进 `accounts.json`。

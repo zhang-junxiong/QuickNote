@@ -554,15 +554,21 @@ impl CloudService {
         };
         // 先保存新的 Refresh Token，再保存 Access Token，降低轮换后崩溃导致凭据丢失的风险。
         if let Some(refresh_token) = &new_refresh {
-            self.vault.set(
+            if let Err(error) = self.vault.set(
                 &account.refresh_credential_ref,
                 &SecretString::new(refresh_token.clone()),
-            )?;
+            ) {
+                let _ = self.mark_needs_reauth(account_id);
+                return Err(error);
+            }
         }
-        self.vault.set(
+        if let Err(error) = self.vault.set(
             &account.access_credential_ref,
             &SecretString::new(access_token.clone()),
-        )?;
+        ) {
+            let _ = self.mark_needs_reauth(account_id);
+            return Err(error);
+        }
         let mut accounts = self.accounts_snapshot();
         if let Some(index) = accounts.iter().position(|item| item.id == account_id) {
             accounts[index].token_expires_at = expires_at;
@@ -1334,6 +1340,164 @@ mod tests {
             .get(&format!("{}:access", second.id))
             .expect("读取")
             .is_some());
+    }
+
+    fn expired_account(id: &str) -> CloudAccount {
+        let mut account = active_account(id);
+        account.token_expires_at = Some("2020-01-01T00:00:00Z".to_string());
+        account
+    }
+
+    struct FailingVault {
+        refresh: String,
+    }
+
+    impl SecretVault for FailingVault {
+        fn set(&self, _account: &str, _secret: &SecretString) -> Result<(), AppError> {
+            Err(AppError::internal("模拟 Vault 写入失败"))
+        }
+
+        fn get(&self, account: &str) -> Result<Option<SecretString>, AppError> {
+            if account.ends_with(":refresh") {
+                Ok(Some(SecretString::new(self.refresh.clone())))
+            } else {
+                Ok(None)
+            }
+        }
+
+        fn delete(&self, _account: &str) -> Result<(), AppError> {
+            Ok(())
+        }
+    }
+
+    fn saved_account_status(temp: &tempfile::TempDir) -> String {
+        let text =
+            std::fs::read_to_string(temp.path().join("cloud/accounts.json")).expect("账号文件");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        value["accounts"][0]["status"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[test]
+    fn account_status_uses_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&AccountStatus::NeedsReauth).expect("序列化"),
+            "\"needs_reauth\""
+        );
+    }
+
+    #[test]
+    fn refresh_network_error_preserves_old_credentials() {
+        let temp = tempfile::tempdir().expect("临时目录");
+        let store = CloudStore::new(temp.path()).expect("存储");
+        store
+            .save_accounts(&[expired_account("uuid-network")])
+            .expect("账号");
+        let vault = Arc::new(MemoryVault::default());
+        vault
+            .set("uuid-network:refresh", &SecretString::new("ghr_keep_me"))
+            .expect("Refresh");
+        let client = GitHubClient::new(GitHubConfig {
+            client_id: "test".to_string(),
+            app_slug: "quicknote-test".to_string(),
+            api_base: "http://127.0.0.1:1".to_string(),
+            web_base: "http://127.0.0.1:1".to_string(),
+        })
+        .expect("客户端");
+        let service =
+            CloudService::with_parts(temp.path(), vault.clone(), Some(client), None).expect("服务");
+        let error = tauri::async_runtime::block_on(service.ensure_access_token("uuid-network"))
+            .expect_err("网络失败必须返回错误");
+        assert_eq!(error.code, ErrorCode::CloudNetworkError);
+        assert_eq!(saved_account_status(&temp), "active");
+        assert_eq!(
+            vault
+                .get("uuid-network:refresh")
+                .expect("读取")
+                .map(|value| value.expose().to_string()),
+            Some("ghr_keep_me".to_string())
+        );
+    }
+
+    #[test]
+    fn refresh_invalid_grant_marks_needs_reauth() {
+        let temp = tempfile::tempdir().expect("临时目录");
+        let store = CloudStore::new(temp.path()).expect("存储");
+        store
+            .save_accounts(&[expired_account("uuid-invalid")])
+            .expect("账号");
+        let vault = Arc::new(MemoryVault::default());
+        vault
+            .set("uuid-invalid:refresh", &SecretString::new("ghr_invalid"))
+            .expect("Refresh");
+        let server = MockServer::start(vec![r#"{"error":"invalid_grant"}"#.to_string()]);
+        let service =
+            CloudService::with_parts(temp.path(), vault, Some(github_client(&server.base)), None)
+                .expect("服务");
+        let error = tauri::async_runtime::block_on(service.ensure_access_token("uuid-invalid"))
+            .expect_err("invalid_grant 必须失败");
+        assert_eq!(error.code, ErrorCode::CloudAuthRequired);
+        assert_eq!(saved_account_status(&temp), "needs_reauth");
+    }
+
+    #[test]
+    fn vault_write_failure_marks_needs_reauth() {
+        let temp = tempfile::tempdir().expect("临时目录");
+        let store = CloudStore::new(temp.path()).expect("存储");
+        store
+            .save_accounts(&[expired_account("uuid-vault")])
+            .expect("账号");
+        let vault = Arc::new(FailingVault {
+            refresh: "ghr_old".to_string(),
+        });
+        let server = MockServer::start(vec![
+            r#"{"access_token":"ghu_new","refresh_token":"ghr_new","expires_in":28800,"refresh_token_expires_in":15897600,"token_type":"bearer","scope":""}"#.to_string(),
+        ]);
+        let service =
+            CloudService::with_parts(temp.path(), vault, Some(github_client(&server.base)), None)
+                .expect("服务");
+        let error = tauri::async_runtime::block_on(service.ensure_access_token("uuid-vault"))
+            .expect_err("Vault 写入失败必须报错");
+        assert_eq!(error.code, ErrorCode::InternalError);
+        assert_eq!(saved_account_status(&temp), "needs_reauth");
+    }
+
+    #[test]
+    fn concurrent_refresh_is_single_flight() {
+        let temp = tempfile::tempdir().expect("临时目录");
+        let store = CloudStore::new(temp.path()).expect("存储");
+        store
+            .save_accounts(&[expired_account("uuid-concurrent")])
+            .expect("账号");
+        let vault = Arc::new(MemoryVault::default());
+        vault
+            .set("uuid-concurrent:refresh", &SecretString::new("ghr_old"))
+            .expect("Refresh");
+        let server = MockServer::start(vec![
+            r#"{"access_token":"ghu_single","refresh_token":"ghr_single","expires_in":28800,"refresh_token_expires_in":15897600,"token_type":"bearer","scope":""}"#.to_string(),
+        ]);
+        let service = Arc::new(
+            CloudService::with_parts(temp.path(), vault, Some(github_client(&server.base)), None)
+                .expect("服务"),
+        );
+        let (first, second) = std::thread::scope(|scope| {
+            let service_a = service.clone();
+            let service_b = service.clone();
+            let first = scope.spawn(move || {
+                tauri::async_runtime::block_on(service_a.ensure_access_token("uuid-concurrent"))
+            });
+            let second = scope.spawn(move || {
+                tauri::async_runtime::block_on(service_b.ensure_access_token("uuid-concurrent"))
+            });
+            (
+                first.join().expect("线程 A"),
+                second.join().expect("线程 B"),
+            )
+        });
+        assert_eq!(first.expect("A").expose(), "ghu_single");
+        assert_eq!(second.expect("B").expose(), "ghu_single");
     }
 
     #[test]

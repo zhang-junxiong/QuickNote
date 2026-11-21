@@ -480,3 +480,5 @@ pub enum CloudErrorCode {
 - Token 不出 Rust；Git 子进程认证仍走 M5 的 `http.extraHeader`。
 
 **已知架构差距：** 尚未建立独立 `AccountProvider` / `RepositoryProvider` Trait 与 `ProviderRegistry`。这是为单 Provider 阶段避免过度抽象；M5.2-C 引入 Gitee 时必须先补齐 Trait，再实现 Gitee Broker，避免复制 GitHub 逻辑。该差距已记录在 `.ai/PROJECT_STATE.md` 的风险与 M5.2-C 任务中。
+
+迁移步骤、接口签名、兼容性与回滚方案见 `docs/M5_2_PROVIDER_MIGRATION_PLAN.md`。M5.2-B.2 只输出计划，未重构代码。
