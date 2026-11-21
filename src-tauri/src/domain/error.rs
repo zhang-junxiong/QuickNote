@@ -35,6 +35,15 @@ pub enum ErrorCode {
     AssetNotFound,
     ShortcutConflict,
     SyncNotConfigured,
+    CloudProviderNotConfigured,
+    CloudAuthRequired,
+    CloudAuthStateMismatch,
+    CloudRepoPermissionDenied,
+    CloudRepoCreateFailed,
+    CloudRateLimited,
+    CloudNetworkError,
+    CloudUnsupported,
+    CloudAccountHasBindings,
     OperationCancelled,
     IoError,
     InternalError,
@@ -69,6 +78,15 @@ impl ErrorCode {
             ErrorCode::AssetNotFound => "ASSET_NOT_FOUND",
             ErrorCode::ShortcutConflict => "SHORTCUT_CONFLICT",
             ErrorCode::SyncNotConfigured => "SYNC_NOT_CONFIGURED",
+            ErrorCode::CloudProviderNotConfigured => "CLOUD_PROVIDER_NOT_CONFIGURED",
+            ErrorCode::CloudAuthRequired => "CLOUD_AUTH_REQUIRED",
+            ErrorCode::CloudAuthStateMismatch => "CLOUD_AUTH_STATE_MISMATCH",
+            ErrorCode::CloudRepoPermissionDenied => "CLOUD_REPO_PERMISSION_DENIED",
+            ErrorCode::CloudRepoCreateFailed => "CLOUD_REPO_CREATE_FAILED",
+            ErrorCode::CloudRateLimited => "CLOUD_RATE_LIMITED",
+            ErrorCode::CloudNetworkError => "CLOUD_NETWORK_ERROR",
+            ErrorCode::CloudUnsupported => "CLOUD_UNSUPPORTED",
+            ErrorCode::CloudAccountHasBindings => "CLOUD_ACCOUNT_HAS_BINDINGS",
             ErrorCode::OperationCancelled => "OPERATION_CANCELLED",
             ErrorCode::IoError => "IO_ERROR",
             ErrorCode::InternalError => "INTERNAL_ERROR",
@@ -78,7 +96,11 @@ impl ErrorCode {
     pub fn retryable(self) -> bool {
         matches!(
             self,
-            ErrorCode::GitNetworkError | ErrorCode::GitTimeout | ErrorCode::GitRepositoryBusy
+            ErrorCode::GitNetworkError
+                | ErrorCode::GitTimeout
+                | ErrorCode::GitRepositoryBusy
+                | ErrorCode::CloudNetworkError
+                | ErrorCode::CloudRateLimited
         )
     }
 }

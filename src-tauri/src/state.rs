@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
+use crate::cloud::CloudService;
 use crate::domain::dto::AppConfig;
 use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::locks::NoteWriteRegistry;
@@ -173,6 +174,7 @@ pub struct AppState {
     pub sync_cancel: Arc<AtomicBool>,
     pub repo_locks: Arc<RepoLockRegistry>,
     pub note_locks: NoteWriteRegistry,
+    pub cloud: Arc<CloudService>,
 }
 
 impl AppState {
@@ -181,6 +183,7 @@ impl AppState {
         std::fs::create_dir_all(&data_dir)?;
         let config_path = data_dir.join("config.json");
         let config = config_service::load(&config_path);
+        let cloud = Arc::new(CloudService::new(&data_dir)?);
         Ok(Self {
             config_path,
             log_dir: data_dir.join("logs"),
@@ -192,6 +195,7 @@ impl AppState {
             sync_cancel: Arc::new(AtomicBool::new(false)),
             repo_locks: Arc::new(RepoLockRegistry::default()),
             note_locks: NoteWriteRegistry::default(),
+            cloud,
         })
     }
 

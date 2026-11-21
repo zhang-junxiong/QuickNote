@@ -215,6 +215,19 @@ QuickNote/
 - 历史：`%APPDATA%\QuickNote\sync\<hash>-history.json`，不写入笔记仓库。
 - 失败：任何错误保留本地数据；推送被拒绝返回 `GIT_MERGE_CONFLICT`，不 force、不自动选择一方。
 
+### 6.5 云端账户（M5.2-B GitHub）
+
+- 新增 `src-tauri/src/cloud/`：账号存储、Credential Vault、GitHub Device Flow、仓库 API、工作区绑定。
+- GitHub App Device Flow：EXE 只配置公开 Client ID；`GITHUB_APP_CLIENT_ID` 可由运行时环境或构建时注入。
+- Token：Windows Credential Manager（`QuickNote.Cloud` / `<uuid>:access`、`<uuid>:refresh`）；JSON 只保存元数据与引用。
+- 账号：`(provider, providerUserId)` 唯一；UUID 主键；多账号独立刷新锁。
+- 安装与授权分离：`/user/installations` 检测安装；无安装或未选仓库时 UI 引导。
+- 仓库：安装仓库 + 用户仓库合并；支持私有/只读标记、默认分支、创建个人/组织私有仓库。
+- 绑定：`%APPDATA%\QuickNote\cloud\bindings\<workspace-hash>.json`；一个工作区一个远端。
+- 同步：`CloudService::resolve_sync_context` 返回 `GitAuth { x-access-token, token }`；`git/sync.rs` 不感知 OAuth。
+- Gitee PAT：无绑定时继续走 M5 配置与 `gitee:default` 凭据，行为不变。
+- 未实现：Gitee OAuth、Provider Trait 抽象、程序化撤销、Private Key/Installation Token。
+
 ## 7. 文件系统安全
 
 - 所有用户路径先规范化。

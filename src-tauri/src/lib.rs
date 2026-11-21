@@ -1,3 +1,4 @@
+mod cloud;
 mod commands;
 mod domain;
 mod filesystem;
@@ -132,6 +133,19 @@ pub fn run() {
             commands::assets::asset_import_file,
             commands::assets::asset_save_clipboard_image,
             commands::assets::asset_stat,
+            commands::cloud::cloud_list_providers,
+            commands::cloud::cloud_begin_github_login,
+            commands::cloud::cloud_poll_github_login,
+            commands::cloud::cloud_cancel_github_login,
+            commands::cloud::cloud_list_accounts,
+            commands::cloud::cloud_logout_account,
+            commands::cloud::cloud_list_repositories,
+            commands::cloud::cloud_list_organizations,
+            commands::cloud::cloud_create_repository,
+            commands::cloud::cloud_bind_workspace,
+            commands::cloud::cloud_get_binding,
+            commands::cloud::cloud_binding_status,
+            commands::cloud::cloud_unbind_workspace,
             commands::config::config_get,
             commands::config::config_update,
             commands::workspace::workspace_get_status,

@@ -178,6 +178,10 @@ interface SyncStatus {
   isRepo: boolean;
   currentBranch: string | null;
   lastSyncAt: string | null;
+  cloudProvider: string | null;
+  cloudAccountLogin: string | null;
+  cloudRepository: string | null;
+  bindingMode: "oauth" | "pat" | null;
 }
 
 type SyncChangeKind = "added" | "modified" | "deleted" | "renamed" | "conflict";
@@ -494,3 +498,110 @@ invokeCommand<NoteDocument>("note_read", { relativePath: "Inbox/hello.md" });
 - `save-both` 将远端版本另存为 `<原名> (远端副本).md`，本地原文件保留。
 - 解决方案持久化到 `sync/<hash>-resolutions.json`；全部冲突解决后下一次同步才允许推送；成功同步后清除。
 - 二进制冲突禁止文本合并，只能保留一方或另存副本。
+
+## 10. M5.2-B 云端账户（GitHub App）
+
+### 10.1 DTO
+
+```ts
+interface CloudProviderInfo {
+  id: string; // github
+  name: string;
+  configured: boolean;
+  deviceFlow: boolean;
+  createPersonalRepo: boolean;
+  createOrgRepo: boolean;
+  installUrl: string | null;
+  message: string | null;
+}
+
+interface CloudAccount {
+  id: string;
+  provider: string;
+  providerUserId: string;
+  login: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  status: "active" | "needs_reauth" | "revoked";
+  tokenExpiresAt: string | null;
+  refreshExpiresAt: string | null;
+  bindingCount: number;
+  lastUsedAt: string | null;
+}
+
+interface CloudLoginStart {
+  sessionId: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
+interface CloudLoginPoll {
+  status: "pending" | "success" | "expired" | "denied" | "error";
+  account: CloudAccount | null;
+  message: string | null;
+  interval: number | null;
+}
+
+interface CloudRepository {
+  provider: string;
+  providerRepoId: string;
+  owner: string;
+  name: string;
+  fullName: string;
+  description: string | null;
+  cloneUrlHttps: string;
+  htmlUrl: string;
+  private: boolean;
+  visibility: string;
+  defaultBranch: string;
+  ownerType: "user" | "organization";
+  permissions: { admin: boolean; push: boolean; pull: boolean } | null;
+  isEmpty: boolean | null;
+  updatedAt: string | null;
+}
+
+interface CloudBinding {
+  workspaceHash: string;
+  mode: "pat" | "oauth";
+  provider: string;
+  accountId: string | null;
+  accountLogin: string | null;
+  repository: CloudRepository | null;
+  remoteUrl: string;
+  branch: string;
+  lastSyncAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+```
+
+Token、device_code、OAuth code 均不出现在 DTO 中。
+
+### 10.2 命令
+
+| 命令 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `cloud_list_providers` | — | `CloudProviderInfo[]` | 读取 Provider 配置状态 |
+| `cloud_begin_github_login` | — | `CloudLoginStart` | 启动 Device Flow |
+| `cloud_poll_github_login` | `sessionId` | `CloudLoginPoll` | 按 interval 轮询 |
+| `cloud_cancel_github_login` | `sessionId` | `void` | 取消授权 |
+| `cloud_list_accounts` | — | `CloudAccount[]` | 多账号列表 |
+| `cloud_logout_account` | `accountId` | `void` | 有绑定时拒绝 |
+| `cloud_list_repositories` | `accountId, page?, perPage?, search?` | `CloudRepositoryPage` | 安装仓库 + 用户仓库 |
+| `cloud_list_organizations` | `accountId` | `CloudOrganization[]` | 组织列表 |
+| `cloud_create_repository` | `accountId, request` | `CloudRepository` | 创建私有仓库 |
+| `cloud_bind_workspace` | `accountId, owner, repo, branch, overwrite?` | `CloudBindingResult` | 绑定当前工作区 |
+| `cloud_get_binding` | — | `CloudBinding \| null` | 当前工作区绑定 |
+| `cloud_binding_status` | — | `CloudSyncStatus` | 同步中心摘要 |
+| `cloud_unbind_workspace` | — | `boolean` | 只删除绑定 |
+
+### 10.3 与 M5 同步命令的兼容
+
+- `sync_preview` / `sync_execute` 优先使用 `cloud/bindings/<hash>.json`：
+  - `mode=oauth`：刷新 GitHub Token，返回 `GitAuth { username: "x-access-token" }`。
+  - `mode=pat`：沿用 Gitee PAT。
+- 无绑定时行为与 M5 完全相同。
+- `sync_get_status` 新增云端字段，旧字段保持兼容。
+- `sync_get_history`、冲突与删除逻辑不变。

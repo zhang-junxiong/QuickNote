@@ -85,6 +85,10 @@ const workspace = useWorkspaceStore();
     </div>
 
     <div class="sidebar-footer">
+      <RouterLink class="nav-item" to="/cloud" title="云端账户">
+        <AppIcon name="panel" />
+        <span class="nav-label">云端账户</span>
+      </RouterLink>
       <RouterLink class="nav-item" to="/sync" title="同步中心">
         <AppIcon name="sync" />
         <span class="nav-label">同步中心</span>

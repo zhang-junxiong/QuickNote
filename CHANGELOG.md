@@ -2,6 +2,53 @@
 
 本项目从 M1 起记录用户可见变化与里程碑交付。技术验证阶段（Phase 0 / 0.5 / 0.6）的详细证据见 `docs/TECH_SPIKE_REPORT.md`、`docs/TECH_SPIKE_PHASE_05_REPORT.md`、`docs/TECH_SPIKE_PHASE_06_REPORT.md`。
 
+## [M5.2-B] - 2026-11-21
+
+### Added
+
+- GitHub App Device Flow 登录：授权码、复制、打开 GitHub、倒计时、取消。
+- 多 GitHub 账号：UUID、重复登录更新、账号状态、Token 过期、绑定数量、退出保护。
+- GitHub App 安装检测：`/user/installations`、安装仓库与用户仓库合并。
+- GitHub 仓库列表：搜索、私有/只读、默认分支、更新时间、分页。
+- 软件内创建个人/组织私有仓库。
+- 工作区绑定：`cloud/bindings/<workspace-hash>.json`、权限/分支/远端检查、`origin` 设置、解绑。
+- 云端账户页面 `/cloud` 与侧栏入口；同步中心显示云端账号/仓库/凭据模式。
+- Token 自动刷新与轮换；Windows Credential Manager `QuickNote.Cloud`。
+- 错误码：`CLOUD_PROVIDER_NOT_CONFIGURED`、`CLOUD_AUTH_REQUIRED`、`CLOUD_AUTH_STATE_MISMATCH`、`CLOUD_REPO_PERMISSION_DENIED`、`CLOUD_REPO_CREATE_FAILED`、`CLOUD_RATE_LIMITED`、`CLOUD_NETWORK_ERROR`、`CLOUD_UNSUPPORTED`、`CLOUD_ACCOUNT_HAS_BINDINGS`。
+- `GITHUB_APP_CLIENT_ID` / `GITHUB_APP_SLUG` 配置读取（公开 Client ID，无 Secret/Private Key）。
+- Mock GitHub E2E 13 项；Rust 云端测试 12 项；截图 7 张。
+
+### Changed
+
+- `sync_preview` / `sync_execute` 从 `CloudService::resolve_sync_context` 获取 `GitAuth`；M5 同步算法不变。
+- `sync_get_status` 增加云端 Provider、账号、仓库与绑定模式字段。
+- 同步中心“仓库名称/地址/分支/凭据”优先使用云端绑定。
+- M5 Gitee PAT 保留，无绑定时行为不变。
+
+### Security
+
+- Client Secret、Private Key、Installation Token 不进入 EXE；Device Flow 不需要。
+- Access/Refresh Token 只存 Credential Manager；JSON 只存引用与过期时间。
+- 测试断言 `accounts.json` 与日志不含 Token。
+- Refresh 先写 Refresh 再写 Access；网络失败保留旧凭据；`invalid_grant` 标记重新授权。
+- 有绑定时禁止删除账号。
+
+### Tests
+
+- `cargo test`：120 项通过（108 + 12 云端）。
+- `npm run test:e2e:m5.2b`：13/13 通过（Mock GitHub + 本地 bare remote）。
+- `npm run test:e2e`：M1 10、M2 19、M3 48、M5 22、M4 24，合计 123/123。
+- 真实 GitHub 授权：**未执行**（缺 `GITHUB_APP_CLIENT_ID`），待用户配置后验证。
+
+### Not implemented
+
+- Gitee OAuth / Broker（M5.2-C）。
+- Provider Trait 抽象与 Registry（M5.2-C 前置）。
+- 真实 GitHub 授权、真实 Git HTTPS、真实 Token 刷新与权限不足验证。
+- 程序化撤销 GitHub 授权（需要 Client Secret）。
+- 从 GitHub 克隆到新目录的云端克隆 UI。
+- GitHub 组织仓库真实创建验证。
+
 ## [M5] - 2026-11-20
 
 ### Added

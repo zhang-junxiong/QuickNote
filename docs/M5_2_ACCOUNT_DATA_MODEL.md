@@ -347,3 +347,25 @@ ensure_access_token(accountId)
 - 同步历史可增加 `provider` 与 `accountId`，但不含 Token、邮箱或隐私资料。
 - `avatarUrl` 仅用于 UI；不下载缓存到笔记仓库。
 - 日志只记录账号 UUID 后 6 位或脱敏登录名，避免完整敏感信息。
+
+## 13. M5.2-B 实际实现
+
+实现路径：
+
+- 账号：`%APPDATA%\QuickNote\cloud\accounts.json`。
+- 凭据元数据：`%APPDATA%\QuickNote\cloud\credentials.json`。
+- 绑定：`%APPDATA%\QuickNote\cloud\bindings\<workspace-hash>.json`。
+- Vault：Windows Credential Manager，service `QuickNote.Cloud`，account `<uuid>:access` / `<uuid>:refresh`。
+
+与设计一致：
+
+- `CloudAccount` 保存 `id`、`provider`、`providerUserId`、`login`、`displayName`、`avatarUrl`、`status`、`accessCredentialRef`、`refreshCredentialRef`、过期时间。
+- `CloudCredential` 只保存引用与过期元数据；Access/Refresh 各一条，`id` 分别为 `<uuid>:access` / `<uuid>:refresh`。
+- `RepositoryInfo` 缓存仓库元数据，不缓存文件内容。
+- `WorkspaceRemoteBinding` 一个工作区一个文件；`mode=oauth` 时固定 `accountId`。
+
+实现差异：
+
+- `CloudSyncStatus` 是同步中心读取绑定摘要的轻量 DTO，不是持久化实体。
+- Gitee PAT 目前仍使用 M5 的 `config.json` + `gitee:default`，尚未自动生成 `mode=pat` 绑定文件；无绑定时同步走原 PAT 路径。M5.2-C 再补迁移文件。
+- `credentials.json` 不保存 `scope`；scope 存在 `accounts.json` 的 `scopes` 中。

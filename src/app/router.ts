@@ -19,6 +19,11 @@ export const router = createRouter({
       component: () => import("@/features/sync/SyncCenter.vue"),
     },
     {
+      path: "/cloud",
+      name: "cloud",
+      component: () => import("@/features/cloud/CloudAccounts.vue"),
+    },
+    {
       path: "/editor-lab",
       name: "editor-lab",
       component: () => import("@/features/editor/EditorLab.vue"),

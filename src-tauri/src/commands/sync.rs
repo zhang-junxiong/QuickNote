@@ -23,8 +23,19 @@ fn record_id() -> String {
 #[tauri::command]
 pub async fn sync_get_status(state: State<'_, AppState>) -> Result<SyncStatus, AppError> {
     let config = state.current_config();
-    let token_configured = sync_service::token_configured()?;
     let root = state.workspace_root().ok();
+    let cloud = root
+        .as_ref()
+        .map(|root| state.cloud.binding_summary(root))
+        .unwrap_or_else(|| crate::cloud::model::CloudSyncStatus {
+            binding_mode: None,
+            account_login: None,
+            repository_full_name: None,
+            provider: None,
+            remote_url: None,
+            branch: None,
+        });
+    let token_configured = cloud.account_login.is_some() || sync_service::token_configured()?;
     let (is_repo, current_branch) = if let Some(root) = root {
         let path = root.path().to_path_buf();
         run_blocking("sync_get_status", move || {
@@ -37,15 +48,20 @@ pub async fn sync_get_status(state: State<'_, AppState>) -> Result<SyncStatus, A
     } else {
         (false, None)
     };
+    let configured = config.gitee_remote_url.is_some() || cloud.binding_mode.is_some();
     Ok(SyncStatus {
-        configured: config.gitee_remote_url.is_some(),
-        remote_url: config.gitee_remote_url,
-        branch: config.gitee_branch,
+        configured,
+        remote_url: cloud.remote_url.clone().or(config.gitee_remote_url),
+        branch: cloud.branch.clone().unwrap_or(config.gitee_branch),
         device_name: config.device_name,
         token_configured,
         is_repo,
         current_branch,
         last_sync_at: config.last_sync_at,
+        cloud_provider: cloud.provider,
+        cloud_account_login: cloud.account_login,
+        cloud_repository: cloud.repository_full_name,
+        binding_mode: cloud.binding_mode,
     })
 }
 
@@ -53,9 +69,8 @@ pub async fn sync_get_status(state: State<'_, AppState>) -> Result<SyncStatus, A
 #[tauri::command]
 pub async fn sync_preview(state: State<'_, AppState>) -> Result<SyncPreview, AppError> {
     let config = state.current_config();
-    let options = sync_service::options_from_config(&config)?;
-    let auth = sync_service::load_auth(&config)?;
     let root = state.workspace_root()?;
+    let (options, auth) = state.cloud.resolve_sync_context(&root, &config).await?;
     let data_dir = state.data_dir.clone();
     let locks = state.repo_locks.clone();
     let resolutions = sync_service::load_resolutions(&data_dir, &root);
@@ -76,9 +91,8 @@ pub async fn sync_preview(state: State<'_, AppState>) -> Result<SyncPreview, App
 #[tauri::command]
 pub async fn sync_execute(state: State<'_, AppState>) -> Result<SyncResult, AppError> {
     let config = state.current_config();
-    let options = sync_service::options_from_config(&config)?;
-    let auth = sync_service::load_auth(&config)?;
     let root = state.workspace_root()?;
+    let (options, auth) = state.cloud.resolve_sync_context(&root, &config).await?;
     let data_dir = state.data_dir.clone();
     let locks = state.repo_locks.clone();
     let cancel = state.sync_cancel.clone();
@@ -87,6 +101,7 @@ pub async fn sync_execute(state: State<'_, AppState>) -> Result<SyncResult, AppE
     let device = config.device_name.clone();
     let history_data_dir = data_dir.clone();
     let history_root = root.clone();
+    let binding_root = root.clone();
 
     let result = run_blocking("sync_execute", move || {
         let _guard = locks.try_acquire(root.path())?;
@@ -124,6 +139,9 @@ pub async fn sync_execute(state: State<'_, AppState>) -> Result<SyncResult, AppE
             if let Err(error) = sync_service::clear_resolutions(&history_data_dir, &history_root) {
                 log::warn!("清理冲突解决方案失败：{error}");
             }
+            state
+                .cloud
+                .touch_binding_sync_time(&binding_root, &finished_at);
             let mut latest = state.current_config();
             latest.last_sync_at = Some(finished_at);
             if let Err(error) = crate::services::config::save(&state.config_path, &latest) {

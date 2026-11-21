@@ -56,7 +56,8 @@ const form = reactive({
 
 const configured = computed(() => Boolean(status.value?.configured));
 const repoName = computed(() => {
-  const url = form.remoteUrl.trim().replace(/\.git$/i, "");
+  if (status.value?.cloudRepository) return status.value.cloudRepository;
+  const url = (status.value?.remoteUrl ?? form.remoteUrl).trim().replace(/\.git$/i, "");
   if (!url) return "未配置";
   return url.split("/").filter(Boolean).pop() ?? url;
 });
@@ -532,7 +533,7 @@ onMounted(async () => {
           <dt>仓库名称</dt>
           <dd>{{ repoName }}</dd>
           <dt>仓库地址</dt>
-          <dd class="mono wrap">{{ form.remoteUrl || "未配置" }}</dd>
+          <dd class="mono wrap">{{ status?.remoteUrl ?? form.remoteUrl ?? "未配置" }}</dd>
           <dt>当前分支</dt>
           <dd>{{ status?.currentBranch ?? status?.branch ?? form.branch }}</dd>
           <dt>连接状态</dt>
@@ -541,8 +542,19 @@ onMounted(async () => {
               {{ configured ? "已配置" : "未配置" }}
             </span>
             <span class="pill" :class="{ ok: tokenConfigured }">
-              {{ tokenConfigured ? "Token 已保存" : "Token 未保存" }}
+              {{ tokenConfigured ? "凭据已保存" : "凭据未保存" }}
             </span>
+          </dd>
+          <dt>云端账号</dt>
+          <dd>
+            <template v-if="status?.cloudProvider">
+              {{ status.cloudProvider }}
+              ·
+              {{ status.cloudAccountLogin ?? "账号" }}
+              <span class="pill">{{ status.bindingMode === "oauth" ? "OAuth" : "PAT" }}</span>
+            </template>
+            <span v-else class="muted">未绑定云端账号</span>
+            <RouterLink class="btn btn-ghost small" to="/cloud">管理云端账户</RouterLink>
           </dd>
           <dt>当前设备</dt>
           <dd>{{ status?.deviceName ?? form.deviceName }}</dd>
@@ -570,7 +582,7 @@ onMounted(async () => {
         <div class="row wrap">
           <button
             class="btn"
-            :disabled="busy !== null || !workspace.configured"
+            :disabled="busy !== null || !workspace.configured || !configured"
             @click="previewSync"
           >
             {{ busy === "preview" ? "预览中…" : "同步预览" }}

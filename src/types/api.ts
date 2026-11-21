@@ -25,6 +25,15 @@ export const ERROR_CODES = [
   "ASSET_NOT_FOUND",
   "SHORTCUT_CONFLICT",
   "SYNC_NOT_CONFIGURED",
+  "CLOUD_PROVIDER_NOT_CONFIGURED",
+  "CLOUD_AUTH_REQUIRED",
+  "CLOUD_AUTH_STATE_MISMATCH",
+  "CLOUD_REPO_PERMISSION_DENIED",
+  "CLOUD_REPO_CREATE_FAILED",
+  "CLOUD_RATE_LIMITED",
+  "CLOUD_NETWORK_ERROR",
+  "CLOUD_UNSUPPORTED",
+  "CLOUD_ACCOUNT_HAS_BINDINGS",
   "OPERATION_CANCELLED",
   "IO_ERROR",
   "INTERNAL_ERROR",
@@ -213,6 +222,129 @@ export interface SyncStatus {
   isRepo: boolean;
   currentBranch: string | null;
   lastSyncAt: string | null;
+  cloudProvider: string | null;
+  cloudAccountLogin: string | null;
+  cloudRepository: string | null;
+  bindingMode: string | null;
+}
+
+export interface CloudProviderInfo {
+  id: string;
+  name: string;
+  configured: boolean;
+  deviceFlow: boolean;
+  createPersonalRepo: boolean;
+  createOrgRepo: boolean;
+  installUrl: string | null;
+  message: string | null;
+}
+
+export interface CloudAccount {
+  id: string;
+  provider: string;
+  providerUserId: string;
+  login: string;
+  displayName: string | null;
+  avatarUrl: string | null;
+  status: "active" | "needs_reauth" | "revoked";
+  tokenExpiresAt: string | null;
+  refreshExpiresAt: string | null;
+  bindingCount: number;
+  lastUsedAt: string | null;
+}
+
+export interface CloudLoginStart {
+  sessionId: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export interface CloudLoginPoll {
+  status: "pending" | "success" | "expired" | "denied" | "error";
+  account: CloudAccount | null;
+  message: string | null;
+  interval: number | null;
+}
+
+export interface RepositoryPermissions {
+  admin: boolean;
+  push: boolean;
+  pull: boolean;
+}
+
+export interface CloudRepository {
+  provider: string;
+  providerRepoId: string;
+  owner: string;
+  name: string;
+  fullName: string;
+  description: string | null;
+  cloneUrlHttps: string;
+  htmlUrl: string;
+  private: boolean;
+  visibility: string;
+  defaultBranch: string;
+  ownerType: string;
+  permissions: RepositoryPermissions | null;
+  isEmpty: boolean | null;
+  updatedAt: string | null;
+}
+
+export interface CloudRepositoryPage {
+  items: CloudRepository[];
+  page: number;
+  perPage: number;
+  total: number | null;
+  hasMore: boolean;
+  warnings: string[];
+}
+
+export interface CloudOrganization {
+  login: string;
+  name: string | null;
+  avatarUrl: string | null;
+}
+
+export interface CreateCloudRepositoryRequest {
+  ownerType: "user" | "organization";
+  organization?: string | null;
+  name: string;
+  description?: string | null;
+  private?: boolean;
+  defaultBranch?: string | null;
+}
+
+export interface CloudBinding {
+  workspaceHash: string;
+  mode: "pat" | "oauth";
+  provider: string;
+  accountId: string | null;
+  accountLogin: string | null;
+  repository: CloudRepository | null;
+  remoteUrl: string;
+  branch: string;
+  lastSyncAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CloudBindingResult {
+  binding: CloudBinding;
+  warnings: string[];
+  remoteEmpty: boolean;
+  isRepo: boolean;
+  hasHead: boolean;
+}
+
+export interface CloudSyncStatus {
+  bindingMode: string | null;
+  accountLogin: string | null;
+  repositoryFullName: string | null;
+  provider: string | null;
+  remoteUrl: string | null;
+  branch: string | null;
 }
 
 export interface SyncChange {

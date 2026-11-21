@@ -263,6 +263,10 @@ pub struct SyncStatus {
     pub is_repo: bool,
     pub current_branch: Option<String>,
     pub last_sync_at: Option<String>,
+    pub cloud_provider: Option<String>,
+    pub cloud_account_login: Option<String>,
+    pub cloud_repository: Option<String>,
+    pub binding_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -15,13 +15,14 @@
 
 ## 当前阶段
 
-**M5.2-A 云端账户 OAuth 技术验证与架构设计已完成，等待用户审核。尚未进入 M6，未修改正式产品代码。**
+**M5.2-B GitHub App 授权、账号与仓库管理已完成自动化与 Mock 验证；真实 GitHub 授权待配置 Client ID。等待用户验收，尚未进入 M5.2-C。**
 
 - Gitee 配置、Token 安全存储、连接测试、克隆/初始化、同步预览、执行、取消、冲突中心、同步历史已实现。
 - M5 真实 Tauri E2E 22/22 通过；全量 E2E（M1/M2/M3/M5/M4）合计 123/123 通过。
 - M5.1 完成同步安全复核：修复 Basic 认证头脱敏缺口、嵌套父仓库误识别、无本地提交预览警告，并增加 5000 文件扫描上限提示；`cargo test` 108 项与开发版全量 E2E 123/123 通过。
 - M5.2-A 完成 Gitee OAuth、GitHub App、仓库 API、Git HTTPS 与 Client Secret 方案验证；仅新增文档与状态记录，未修改产品代码与 M5 同步逻辑。
-- 仍需用户使用真实 Gitee 私有仓库完成 Token、网络、权限与多设备人工验收；自动化测试仅使用临时本地 bare remote。
+- M5.2-B 完成 GitHub Device Flow、多账号、安装检测、仓库列表/创建、工作区绑定与 M5 Git 认证接入；Mock E2E 13/13、M1–M5 回归 123/123 通过。
+- 真实 GitHub 授权、仓库 API 与 Git HTTPS 尚未执行：当前环境未设置 `GITHUB_APP_CLIENT_ID`；该值只是公开 Client ID，不是 Secret。
 
 - 正式工程代码位于仓库根目录。
 - 远程仓库：`https://github.com/zhang-junxiong/QuickNote`（私有），M1/M2 已推送。
@@ -81,6 +82,11 @@
 48. 多账号使用 UUID；Token 只存 Windows Credential Manager，JSON 仅保存账号元数据与 Credential Reference。
 49. 一个工作区只绑定一个远端仓库；绑定固定 accountId，不随 UI 当前账号切换。
 50. M5.2-A 仅做验证与设计；未修改产品代码、M5 同步逻辑或 Git 历史。
+51. GitHub 使用 App Device Flow；EXE 只配置公开 Client ID（`GITHUB_APP_CLIENT_ID`），不使用 Client Secret、Private Key 或 Installation Token。
+52. 云端 Token 存 Windows Credential Manager（`QuickNote.Cloud` / `<uuid>:access`、`:refresh`）；JSON 只保存元数据与引用。
+53. 账号以 `(provider, providerUserId)` 唯一；UUID 为主键；一个工作区一个远端绑定；绑定固定 accountId。
+54. M5 同步引擎保持只依赖 `GitAuth`；`CloudService::resolve_sync_context` 负责 OAuth/PAT 凭据解析。
+55. M5.2-B 仅实现 GitHub；Gitee OAuth 与 Provider Trait 抽象留到 M5.2-C。
 
 ## 技术验证摘要
 
@@ -269,6 +275,31 @@
 | 正式产品代码与 M5 同步逻辑 | 未修改 |
 | 真实笔记仓库 / 真实 Token | 未连接、未读取、未索取 |
 
+## M5.2-B 交付
+
+- GitHub App Device Flow：授权码、轮询、取消、过期/拒绝/降频处理。
+- 多账号：UUID、`(provider, providerUserId)` 唯一、重复登录更新、独立 Refresh Token 与刷新锁。
+- 安装检测：`/user/installations`、安装仓库、用户仓库合并；未安装/未选仓库引导。
+- 仓库：私有/只读标记、默认分支、搜索、分页；创建个人/组织私有仓库。
+- 绑定：`cloud/bindings/<workspace-hash>.json`；检查权限/分支/本地 Git/远端空仓库；设置 origin；解绑保留 `.git` 与笔记。
+- 同步接入：`resolve_sync_context` 返回 GitHub `GitAuth`（`x-access-token`）；M5 同步算法不变；Gitee PAT 兼容。
+- 前端：`/cloud` 云端账户页、Device Flow 对话框、仓库列表、创建仓库、绑定面板、同步中心联动。
+- Token：Windows Credential Manager；JSON 不含 Token；日志脱敏。
+- 文档：`docs/M5_2_B_REPORT.md`、`docs/GITHUB_APP_USER_GUIDE.md`、`docs/CLOUD_ACCOUNT_UI.md`。
+
+## M5.2-B 验证结果
+
+| 检查 | 结果 |
+|---|---|
+| `cargo fmt` / `cargo clippy --all-targets -- -D warnings` | 通过 |
+| `cargo test` | 通过：120 个 Rust 测试（108 + 12 云端） |
+| `npm run test:e2e:m5.2b`（Mock GitHub + 本地 bare remote） | 通过：13/13 |
+| `npm run test:e2e`（开发版） | 通过：M1 10/10、M2 19/19、M3 48/48、M5 22/22、M4 24/24（123/123） |
+| 真实 GitHub 授权 / 仓库 / Git HTTPS | **未执行：缺 `GITHUB_APP_CLIENT_ID`** |
+| `npm run tauri build` | 通过；NSIS 安装包 5.11 MiB |
+| 发布版 M5 E2E | 通过：22/22（云端未配置时仅提示，不影响 PAT） |
+| 截图 | `.screenshots/m5_2b-device-login.png`、`m5_2b-account.png`、`m5_2b-repositories.png`、`m5_2b-create-repository.png`、`m5_2b-bind-preview.png`、`m5_2b-binding.png`、`m5_2b-sync-result.png`、`m5_2b-release-provider-disabled.png` |
+
 ## 已知风险与限制
 
 1. 搜索索引在 AppData 保存正文派生副本；不是正文来源，可删除后重建。
@@ -312,6 +343,13 @@
 39. GitHub App 授权与安装分离；私有仓库访问需要安装 App，UI 必须引导。
 40. GitHub Device Flow 桌面端无法程序化撤销授权（撤销 API 需要 Client Secret），只能引导用户到 GitHub 设置。
 41. M5.2-A 的所有“待实测”项在实现前必须用独立测试应用验证，不能把文档推断当作实测结论。
+42. 真实 GitHub App 授权、仓库 API、Git HTTPS 与 Token 刷新尚未执行；需要用户设置公开的 `GITHUB_APP_CLIENT_ID`。
+43. M5.2-B 尚未抽出 `AccountProvider` / `RepositoryProvider` Trait 与 `ProviderRegistry`；M5.2-C 引入 Gitee 前必须先补齐，避免复制 GitHub 逻辑。
+44. 真实 GitHub 测试需要用户手工完成一次 Device Flow 授权并安装 App；自动化 Mock 不能替代。
+45. GitHub App 授权与安装分离；未安装或未选择仓库时私有仓库不可见。
+46. 绑定流程当前只支持已选本地工作区，不包含从 GitHub 克隆到新目录的云端克隆 UI。
+47. 仓库列表每类 API 最多 1000 条；极大账号后续需要增量分页。
+48. 发布版 GitHub 功能依赖构建时或运行时 `GITHUB_APP_CLIENT_ID`；未配置时功能禁用并提示，不影响 M5 PAT。
 
 ## 下一步（M6）
 
@@ -338,3 +376,4 @@
 | 2026-11-20 | M5 | Gitee 手动双向同步完成；配置/Token 安全存储、同步预览/执行/取消、冲突中心、删除传播、历史、22 项 M5 E2E、105 项 Rust 测试与 123/123 全量回归通过 |
 | 2026-11-21 | M5.1 | 同步安全复核完成；Basic 认证头脱敏、嵌套父仓库隔离、无提交/扫描上限预览提示；108 项 Rust 测试、开发版 123/123 与发布版 M5 22/22 通过；输出验收计划、安全复核与用户指南 |
 | 2026-11-21 | M5.2-A | 云端账户 OAuth 技术验证与架构设计完成；Gitee Broker、GitHub Device Flow、统一 Provider、多账号模型、安全设计与 API 矩阵；未修改产品代码，真实授权待实测 |
+| 2026-11-21 | M5.2-B | GitHub App Device Flow、多账号、安装检测、仓库列表/创建、工作区绑定与 M5 Git 认证接入完成；120 项 Rust 测试、Mock E2E 13/13、M1–M5 回归 123/123；真实 GitHub 测试待 Client ID |

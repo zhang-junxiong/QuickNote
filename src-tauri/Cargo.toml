@@ -29,6 +29,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 percent-encoding = "2"
 url = "2"
 open = "5"
+reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
 tempfile = "3"

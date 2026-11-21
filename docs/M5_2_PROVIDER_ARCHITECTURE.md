@@ -458,3 +458,25 @@ pub enum CloudErrorCode {
 - 不把 Token 返回前端。
 - 不支持 SSH（继续 HTTPS）。
 - 不实现企业版、GitLab、Bitbucket。
+
+## 11. M5.2-B 实现状态
+
+本阶段只实现 GitHub，未引入 Gitee Provider。为避免为单一 Provider 提前增加抽象层，M5.2-B 采用如下映射：
+
+| 设计模块 | 当前实现 | 说明 |
+|---|---|---|
+| `AccountProvider` | `cloud::github::GitHubClient` + `CloudService` | Device Flow、用户资料、Refresh |
+| `RepositoryProvider` | `cloud::github::GitHubClient` | 安装、仓库列表/详情/创建 |
+| `GitCredentialProvider` | `CloudService::resolve_sync_context` | 返回 `GitAuth { x-access-token, token }` |
+| `ProviderRegistry` | `CloudService::provider_info` | 仅 GitHub；未引入动态注册表 |
+| `AccountService` | `cloud::service::CloudService` | 登录会话、账号、刷新、删除 |
+| `CredentialVault` | `cloud::vault::SecretVault` | Windows Credential Manager + 内存测试实现 |
+| `RepositoryService` | `repository_dto` / `bind_workspace` / `resolve_sync_context` | 仓库映射、绑定、同步凭据 |
+
+保持不变的关键边界：
+
+- `git/sync.rs` 不引用 `cloud::*`；只接收 `SyncOptions` 与 `GitAuth`。
+- `commands/sync.rs` 通过 `CloudService::resolve_sync_context` 获取凭据。
+- Token 不出 Rust；Git 子进程认证仍走 M5 的 `http.extraHeader`。
+
+**已知架构差距：** 尚未建立独立 `AccountProvider` / `RepositoryProvider` Trait 与 `ProviderRegistry`。这是为单 Provider 阶段避免过度抽象；M5.2-C 引入 Gitee 时必须先补齐 Trait，再实现 Gitee Broker，避免复制 GitHub 逻辑。该差距已记录在 `.ai/PROJECT_STATE.md` 的风险与 M5.2-C 任务中。

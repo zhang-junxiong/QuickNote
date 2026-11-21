@@ -1,4 +1,5 @@
 pub mod assets;
+pub mod cloud;
 pub mod config;
 pub mod git;
 pub mod notes;

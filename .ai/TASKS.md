@@ -166,20 +166,29 @@
 - [ ] M5.2-A-13 用户审核六份文档并确认架构
 - [ ] M5.2-A-14 用户创建独立测试 OAuth App/GitHub App 与测试仓库（不提供 Token）
 
-### M5.2-B GitHub App 落地（未开始）
+### M5.2-B GitHub App 落地（已完成自动化/Mock，真实 GitHub 待验证）
 
-- [ ] M5.2-B-01 CredentialVault（Windows Credential Manager）
-- [ ] M5.2-B-02 Provider Trait、Registry、错误模型
-- [ ] M5.2-B-03 GitHub Device Flow 登录与轮询
-- [ ] M5.2-B-04 GitHub 账号资料、安装检测、仓库列表
-- [ ] M5.2-B-05 创建个人/组织私有仓库
-- [ ] M5.2-B-06 Git HTTPS 凭据（x-access-token）
-- [ ] M5.2-B-07 Token 刷新、轮换与单飞
-- [ ] M5.2-B-08 工作区绑定与同步命令接入
-- [ ] M5.2-B-09 单元/Mock/真实沙箱测试
+- [x] M5.2-B-01 CredentialVault（Windows Credential Manager）
+- [x] M5.2-B-02 GitHub Device Flow、账号模型、错误模型
+- [x] M5.2-B-03 GitHub Device Flow 登录与轮询
+- [x] M5.2-B-04 GitHub 账号资料、安装检测、仓库列表
+- [x] M5.2-B-05 创建个人/组织私有仓库
+- [x] M5.2-B-06 Git HTTPS 凭据（x-access-token）
+- [x] M5.2-B-07 Token 刷新、轮换与单飞
+- [x] M5.2-B-08 工作区绑定与同步命令接入
+- [x] M5.2-B-09 云端账户、仓库选择、创建仓库、绑定 UI
+- [x] M5.2-B-10 单元/Mock 测试（12 项云端 + Mock E2E 13/13）
+- [x] M5.2-B-11 M1–M5 全量回归 123/123
+- [x] M5.2-B-12 文档：M5_2_B_REPORT、GITHUB_APP_USER_GUIDE、CLOUD_ACCOUNT_UI
+- [ ] M5.2-B-13 用户设置 `GITHUB_APP_CLIENT_ID` 并完成真实 Device Flow 授权
+- [ ] M5.2-B-14 真实仓库列表、安装检测与私有仓库创建
+- [ ] M5.2-B-15 真实 GitHub Clone/Fetch/Push 与 Token 刷新
+- [ ] M5.2-B-16 真实权限不足/撤销授权验证
+- [ ] M5.2-B-17 发布版构建与运行验证（含 Client ID 配置）
 
 ### M5.2-C Gitee OAuth Broker（未开始）
 
+- [ ] M5.2-C-00 补齐 AccountProvider / RepositoryProvider Trait 与 ProviderRegistry，并重构 GitHub 适配器
 - [ ] M5.2-C-01 Broker 协议与部署
 - [ ] M5.2-C-02 Gitee OAuth 登录与刷新
 - [ ] M5.2-C-03 Gitee 仓库列表与创建私有仓库
