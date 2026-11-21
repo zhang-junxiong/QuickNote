@@ -1,4 +1,4 @@
-# QuickNote 项目状态
+﻿# QuickNote 项目状态
 
 ## 项目基线
 
@@ -15,14 +15,16 @@
 
 ## 当前阶段
 
-**M5.2-B GitHub App 授权、账号与仓库管理已完成自动化与 Mock 验证；真实 GitHub 授权待配置 Client ID。等待用户验收，尚未进入 M5.2-C。**
+**M5.2-B.1 真实 GitHub 授权、仓库 API 与 Git HTTPS 验收已完成；等待用户审核。尚未进入 M5.2-C。**
 
 - Gitee 配置、Token 安全存储、连接测试、克隆/初始化、同步预览、执行、取消、冲突中心、同步历史已实现。
 - M5 真实 Tauri E2E 22/22 通过；全量 E2E（M1/M2/M3/M5/M4）合计 123/123 通过。
 - M5.1 完成同步安全复核：修复 Basic 认证头脱敏缺口、嵌套父仓库误识别、无本地提交预览警告，并增加 5000 文件扫描上限提示；`cargo test` 108 项与开发版全量 E2E 123/123 通过。
-- M5.2-A 完成 Gitee OAuth、GitHub App、仓库 API、Git HTTPS 与 Client Secret 方案验证；仅新增文档与状态记录，未修改产品代码与 M5 同步逻辑。
-- M5.2-B 完成 GitHub Device Flow、多账号、安装检测、仓库列表/创建、工作区绑定与 M5 Git 认证接入；Mock E2E 13/13、M1–M5 回归 123/123 通过。
-- 真实 GitHub 授权、仓库 API 与 Git HTTPS 尚未执行：当前环境未设置 `GITHUB_APP_CLIENT_ID`；该值只是公开 Client ID，不是 Secret。
+- M5.2-A 完成 Gitee OAuth、GitHub App、仓库 API、Git HTTPS 与 Client Secret 方案验证。
+- M5.2-B 完成 GitHub Device Flow、多账号、安装检测、仓库列表/创建、工作区绑定与 M5 Git 认证接入；Mock E2E 13/13、M1–M5 回归 123/123。
+- M5.2-B.1 使用真实 GitHub App 完成 Device Flow、用户资料、安装检测、私有仓库列表/创建、工作区绑定、App 内真实同步；User Access Token 完成真实 Clone/Fetch/Push 与刷新后 Push。
+- 真实测试中发现并修复 M5 远端 URL 校验只允许 Gitee 的问题；修复后发布版真实 GitHub 同步通过。
+- 仍未真实验证：自然等待 8 小时过期、撤销授权、第二个真实账号隔离、组织仓库创建、只读仓库/403。
 
 - 正式工程代码位于仓库根目录。
 - 远程仓库：`https://github.com/zhang-junxiong/QuickNote`（私有），M1/M2 已推送。
@@ -87,6 +89,7 @@
 53. 账号以 `(provider, providerUserId)` 唯一；UUID 为主键；一个工作区一个远端绑定；绑定固定 accountId。
 54. M5 同步引擎保持只依赖 `GitAuth`；`CloudService::resolve_sync_context` 负责 OAuth/PAT 凭据解析。
 55. M5.2-B 仅实现 GitHub；Gitee OAuth 与 Provider Trait 抽象留到 M5.2-C。
+56. 同步引擎远端校验允许 Gitee/GitHub HTTPS（`validate_sync_remote_url`）；Gitee 配置页仍只允许 Gitee。
 
 ## 技术验证摘要
 
@@ -292,13 +295,43 @@
 | 检查 | 结果 |
 |---|---|
 | `cargo fmt` / `cargo clippy --all-targets -- -D warnings` | 通过 |
-| `cargo test` | 通过：120 个 Rust 测试（108 + 12 云端） |
+| `cargo test` | 通过：121 个 Rust 测试（108 + 12 云端 + 1 项 GitHub 远端校验） |
 | `npm run test:e2e:m5.2b`（Mock GitHub + 本地 bare remote） | 通过：13/13 |
 | `npm run test:e2e`（开发版） | 通过：M1 10/10、M2 19/19、M3 48/48、M5 22/22、M4 24/24（123/123） |
 | 真实 GitHub 授权 / 仓库 / Git HTTPS | **未执行：缺 `GITHUB_APP_CLIENT_ID`** |
 | `npm run tauri build` | 通过；NSIS 安装包 5.11 MiB |
 | 发布版 M5 E2E | 通过：22/22（云端未配置时仅提示，不影响 PAT） |
 | 截图 | `.screenshots/m5_2b-device-login.png`、`m5_2b-account.png`、`m5_2b-repositories.png`、`m5_2b-create-repository.png`、`m5_2b-bind-preview.png`、`m5_2b-binding.png`、`m5_2b-sync-result.png`、`m5_2b-release-provider-disabled.png` |
+
+## M5.2-B.1 真实 GitHub 验收
+
+- 真实 Device Flow：独立脚本 + 发布版 QuickNote App 均授权成功，账号 `zhang-junxiong`。
+- 真实 API：`/user`、安装、安装仓库、用户仓库、仓库详情、创建个人私有仓库全部成功。
+- 真实 Git HTTPS：User Access Token + `x-access-token` 完成 Clone/Fetch/Push；刷新后再次 Push 成功。
+- 真实 Token 刷新：Access 8 小时 / Refresh 约 6 个月；立即轮换成功，旧 Access 返回 401，新 Access API 与 Git 均可用。
+- App 内真实同步：绑定 `zhang-junxiong/quicknote-m5-2b1-app-1795246790361`，预览/首次同步/同步后预览全部通过。
+- 修复：M5 远端 URL 校验只允许 Gitee；新增 `validate_sync_remote_url` 支持 GitHub HTTPS，`preview`/`execute`/`remote_info` 使用；发布版重建后复测通过。
+- 安全检查：`accounts.json`、绑定 JSON、日志不含 Token；Credential Manager 存在 `QuickNote.Cloud` 条目；未使用 Private Key。
+- 真实测试仓库保留（不删除）：
+  - `zhang-junxiong/quicknote-m5-2b1-1795246628713`
+  - `zhang-junxiong/quicknote-m5-2b1-app-1795246790361`
+- 详细报告：`docs/M5_2_B1_REAL_GITHUB_ACCEPTANCE.md`。
+
+## M5.2-B.1 验证结果
+
+| 检查 | 结果 |
+|---|---|
+| 真实 Device Flow（脚本 + App） | PASS |
+| 真实用户资料 / 安装检测 / 仓库列表 | PASS |
+| 真实个人私有仓库创建 | PASS |
+| 真实 Git Clone / Fetch / Push（User Access Token） | PASS |
+| 真实 Token 刷新轮换 + 刷新后 Git Push | PASS |
+| App 内真实同步预览 / 执行 / 复预览 | PASS |
+| Token 不进入 JSON/绑定/日志 | PASS |
+| Credential Manager 条目 | PASS |
+| 自然 8 小时过期 / 撤销授权 / 真实多账号 / 组织仓库 / 只读仓库 | NOT_TESTED |
+| Mock E2E / 全量 E2E / 发布版 M5 E2E | 13/13 / 123/123 / 22/22 |
+| 发布版构建 | 通过；NSIS 5.11 MiB |
 
 ## 已知风险与限制
 
@@ -343,7 +376,7 @@
 39. GitHub App 授权与安装分离；私有仓库访问需要安装 App，UI 必须引导。
 40. GitHub Device Flow 桌面端无法程序化撤销授权（撤销 API 需要 Client Secret），只能引导用户到 GitHub 设置。
 41. M5.2-A 的所有“待实测”项在实现前必须用独立测试应用验证，不能把文档推断当作实测结论。
-42. 真实 GitHub App 授权、仓库 API、Git HTTPS 与 Token 刷新尚未执行；需要用户设置公开的 `GITHUB_APP_CLIENT_ID`。
+42. 真实 GitHub 核心验收已通过；自然 8 小时过期、撤销授权、第二个真实账号隔离、组织仓库、只读仓库/403 仍待验证。
 43. M5.2-B 尚未抽出 `AccountProvider` / `RepositoryProvider` Trait 与 `ProviderRegistry`；M5.2-C 引入 Gitee 前必须先补齐，避免复制 GitHub 逻辑。
 44. 真实 GitHub 测试需要用户手工完成一次 Device Flow 授权并安装 App；自动化 Mock 不能替代。
 45. GitHub App 授权与安装分离；未安装或未选择仓库时私有仓库不可见。
@@ -377,3 +410,4 @@
 | 2026-11-21 | M5.1 | 同步安全复核完成；Basic 认证头脱敏、嵌套父仓库隔离、无提交/扫描上限预览提示；108 项 Rust 测试、开发版 123/123 与发布版 M5 22/22 通过；输出验收计划、安全复核与用户指南 |
 | 2026-11-21 | M5.2-A | 云端账户 OAuth 技术验证与架构设计完成；Gitee Broker、GitHub Device Flow、统一 Provider、多账号模型、安全设计与 API 矩阵；未修改产品代码，真实授权待实测 |
 | 2026-11-21 | M5.2-B | GitHub App Device Flow、多账号、安装检测、仓库列表/创建、工作区绑定与 M5 Git 认证接入完成；120 项 Rust 测试、Mock E2E 13/13、M1–M5 回归 123/123；真实 GitHub 测试待 Client ID |
+| 2026-11-21 | M5.2-B.1 | 真实 GitHub Device Flow、API、个人私有仓库创建、Git Clone/Fetch/Push、Token 刷新与 App 内同步通过；修复 GitHub 远端 URL 校验；发布版重建，M5 回归 22/22 |

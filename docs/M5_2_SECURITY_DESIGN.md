@@ -295,4 +295,4 @@ Desktop（一次 ticket 或 Token）
 | Private Key | 未使用 | Device Flow 不需要 |
 | Installation Token | 未使用 | 当前用 User Access Token |
 
-**未验证：** 真实 GitHub 授权、真实 Git HTTPS、真实 Token 过期刷新、真实权限不足与组织仓库创建。原因：当前环境没有 `GITHUB_APP_CLIENT_ID`。
+**未验证：** 自然 8 小时过期、撤销授权、第二个真实 GitHub 账号隔离、组织仓库创建、只读仓库/403。M5.2-B.1 已真实验证 Device Flow、API、个人私有仓库创建、Git Clone/Fetch/Push、Token 轮换与 App 内同步。

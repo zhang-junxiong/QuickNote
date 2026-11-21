@@ -88,6 +88,37 @@ pub fn validate_remote_url(url: &str) -> Result<(), AppError> {
     ))
 }
 
+/// 同步引擎允许的远端：Gitee/GitHub HTTPS，或调试构建的本地测试远端。
+/// 配置页仍使用更严格的 `validate_remote_url`（只允许 Gitee）。
+pub fn validate_sync_remote_url(url: &str) -> Result<(), AppError> {
+    if validate_remote_url(url).is_ok() {
+        return Ok(());
+    }
+    let trimmed = url.trim();
+    if trimmed.starts_with("https://") {
+        let parsed = url::Url::parse(trimmed).map_err(|error| {
+            AppError::invalid_argument("远端仓库地址格式无效").with_details(error.to_string())
+        })?;
+        if parsed.host_str() == Some("github.com")
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
+        {
+            let segments: Vec<_> = parsed
+                .path_segments()
+                .map(|segments| segments.filter(|segment| !segment.is_empty()).collect())
+                .unwrap_or_default();
+            if segments.len() >= 2 {
+                return Ok(());
+            }
+        }
+    }
+    Err(AppError::invalid_argument(
+        "只支持 Gitee/GitHub HTTPS 或调试本地的仓库地址",
+    ))
+}
+
 pub fn validate_branch(branch: &str) -> Result<(), AppError> {
     let trimmed = branch.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
@@ -345,11 +376,11 @@ pub fn fetch(root: &Path, url: &str, auth: Option<&GitAuth>) -> Result<(), AppEr
 }
 
 pub fn remote_info(url: &str, auth: Option<&GitAuth>) -> Result<RemoteInfo, AppError> {
-    validate_remote_url(url)?;
+    validate_sync_remote_url(url)?;
     let cwd = std::env::temp_dir();
     let heads = git(&cwd, &["ls-remote", "--heads", url], NETWORK_TIMEOUT, auth)?;
     if !heads.success {
-        return Err(git_error("无法连接 Gitee 仓库", &heads));
+        return Err(git_error("无法连接远端仓库", &heads));
     }
     let mut branches = Vec::new();
     for line in heads.stdout.lines() {
@@ -841,7 +872,7 @@ pub fn preview(
     auth: Option<&GitAuth>,
     last_sync_at: Option<String>,
 ) -> Result<SyncPreview, AppError> {
-    validate_remote_url(&options.remote_url)?;
+    validate_sync_remote_url(&options.remote_url)?;
     validate_branch(&options.branch)?;
     let mut preview = empty_preview(options);
     preview.configured = true;
@@ -1094,7 +1125,7 @@ pub fn execute(
     cancel: &AtomicBool,
     auth: Option<&GitAuth>,
 ) -> Result<SyncResult, AppError> {
-    validate_remote_url(&options.remote_url)?;
+    validate_sync_remote_url(&options.remote_url)?;
     validate_branch(&options.branch)?;
     check_cancel(cancel)?;
     let mut warnings = Vec::new();
@@ -1322,6 +1353,16 @@ mod tests {
         assert!(validate_remote_url("https://github.com/owner/notes").is_err());
         assert!(validate_remote_url("https://gitee.com/owner").is_err());
         assert!(validate_remote_url("ssh://git@gitee.com/owner/notes").is_err());
+    }
+
+    #[test]
+    fn validates_sync_remote_urls() {
+        assert!(validate_sync_remote_url("https://gitee.com/owner/notes").is_ok());
+        assert!(validate_sync_remote_url("https://github.com/owner/notes.git").is_ok());
+        assert!(validate_sync_remote_url("https://token@github.com/owner/notes").is_err());
+        assert!(validate_sync_remote_url("https://github.com/owner").is_err());
+        assert!(validate_sync_remote_url("http://github.com/owner/notes").is_err());
+        assert!(validate_sync_remote_url("https://example.com/owner/notes").is_err());
     }
 
     #[test]

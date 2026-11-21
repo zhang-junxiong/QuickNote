@@ -1,4 +1,4 @@
-# Changelog
+﻿# Changelog
 
 本项目从 M1 起记录用户可见变化与里程碑交付。技术验证阶段（Phase 0 / 0.5 / 0.6）的详细证据见 `docs/TECH_SPIKE_REPORT.md`、`docs/TECH_SPIKE_PHASE_05_REPORT.md`、`docs/TECH_SPIKE_PHASE_06_REPORT.md`。
 
@@ -33,12 +33,17 @@
 - Refresh 先写 Refresh 再写 Access；网络失败保留旧凭据；`invalid_grant` 标记重新授权。
 - 有绑定时禁止删除账号。
 
+### Fixed
+
+- 同步引擎远端 URL 校验原先只允许 Gitee，导致 GitHub 绑定后无法预览/同步；新增 `validate_sync_remote_url` 支持 Gitee/GitHub HTTPS，`preview`、`execute`、`remote_info` 使用。
+
 ### Tests
 
-- `cargo test`：120 项通过（108 + 12 云端）。
+- `cargo test`：121 项通过（108 + 12 云端 + 1 项 GitHub 远端校验）。
 - `npm run test:e2e:m5.2b`：13/13 通过（Mock GitHub + 本地 bare remote）。
 - `npm run test:e2e`：M1 10、M2 19、M3 48、M5 22、M4 24，合计 123/123。
-- 真实 GitHub 授权：**未执行**（缺 `GITHUB_APP_CLIENT_ID`），待用户配置后验证。
+- 真实 GitHub（M5.2-B.1）：Device Flow、用户资料、安装检测、仓库列表、个人私有仓库创建、Git Clone/Fetch/Push、Token 刷新与 App 内同步通过；自然过期/撤销/多账号/组织仓库/只读仓库待验证。
+- 发布版 M5 E2E：22/22。
 
 ### Not implemented
 

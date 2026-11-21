@@ -1,4 +1,4 @@
-# QuickNote M5.2-B 报告 — GitHub App 授权与仓库管理
+﻿# QuickNote M5.2-B 报告 — GitHub App 授权与仓库管理
 
 - 日期：2026-11-21
 - 阶段：M5.2-B
@@ -100,7 +100,7 @@
 
 - `cargo fmt --all`：通过。
 - `cargo clippy --all-targets -- -D warnings`：通过。
-- `cargo test`：**120 通过**（108 项既有 + 12 项云端）。
+- `cargo test`：**121 通过**（108 项既有 + 12 项云端 + 1 项 GitHub 远端校验）。
 - 新增覆盖：
   - Device Flow 登录 Mock（设备码、Token、用户、仓库）。
   - Token 只进 Vault，不进 `accounts.json`。
@@ -138,28 +138,34 @@
 `npm run test:e2e`：**123/123 通过**（M1 10、M2 19、M3 48、M5 22、M4 24）。
 Gitee PAT 路径保持可用（M5 E2E 包含 Gitee 本地 bare remote 同步、冲突、删除、历史）。
 
-### 3.4 真实 GitHub 测试（待验证）
+### 3.4 真实 GitHub 测试
 
-当前环境未设置 `GITHUB_APP_CLIENT_ID`，因此**未执行**真实 GitHub 授权。以下验收项标记为待验证：
+详细证据见 `docs/M5_2_B1_REAL_GITHUB_ACCEPTANCE.md`。真实测试已使用 `GITHUB_APP_CLIENT_ID`、`QuickNote-Test` 和真实私有测试仓库完成。
 
-| 编号 | 项目 | 状态 |
+| 编号 | 项目 | 真实结果 |
 |---|---|---|
-| B001 | GitHub Device Flow 真实授权 | 待验证（缺 Client ID） |
-| B002 | 真实用户资料 | 待验证 |
-| B003 | 多账号基础（真实账号） | 待验证（Mock 已验证逻辑） |
-| B004 | 真实仓库列表 | 待验证 |
-| B005 | 真实安装检测 | 待验证 |
-| B006 | 真实仓库权限 | 待验证 |
-| B007 | 真实私有仓库创建 | 待验证 |
-| B008 | 真实仓库绑定 | 待验证（Mock + 本地 Git 已验证链路） |
-| B009 | 真实 GitHub Clone | 待验证 |
-| B010 | 真实 GitHub Fetch | 待验证 |
-| B011 | 真实 GitHub Push | 待验证 |
-| B012 | 真实 Token 刷新 | 待验证（Mock 已验证轮换） |
-| B013 | 刷新后真实同步 | 待验证 |
-| B014 | 真实账号隔离 | 待验证（Mock 已验证逻辑） |
+| B001 | GitHub Device Flow 真实授权 | **PASS** |
+| B002 | 真实用户资料 | **PASS** |
+| B003 | 多账号基础（真实账号） | **NOT_TESTED**（真实仅一个账号；Mock 已验证） |
+| B004 | 真实仓库列表 | **PASS** |
+| B005 | 真实安装检测 | **PASS** |
+| B006 | 真实仓库权限 | **PASS**（admin/push/pull） |
+| B007 | 真实私有仓库创建 | **PASS**（个人；组织 NOT_TESTED） |
+| B008 | 真实仓库绑定 | **PASS** |
+| B009 | 真实 GitHub Clone | **PASS** |
+| B010 | 真实 GitHub Fetch | **PASS** |
+| B011 | 真实 GitHub Push | **PASS** |
+| B012 | 真实 Token 刷新 | **PASS（立即轮换）**；自然到期 NOT_TESTED |
+| B013 | 刷新后真实同步 | **PASS** |
+| B014 | 真实账号隔离 | **NOT_TESTED**（真实仅一个账号；Mock 已验证） |
+| B015 | 旧 Gitee PAT | **PASS** |
+| B016 | 安全检查 | **PASS** |
+| B017 | M1–M5 回归 | **PASS** |
+| B018 | Windows Release | **PASS** |
 
-**没有把 Mock 成功写成真实 GitHub 成功。**
+真实测试期间发现并修复：M5 的远端 URL 校验只允许 Gitee，导致 GitHub 绑定后同步预览失败。`git/sync.rs` 新增 `validate_sync_remote_url`，允许 Gitee/GitHub HTTPS；`preview`、`execute`、`remote_info` 改用该函数。修复后真实 GitHub 同步预览、首次同步、同步后预览全部通过。
+
+**仍未真实验证：** 自然等待 8 小时 Token 过期、GitHub 撤销授权、第二个真实 GitHub 账号隔离、组织仓库创建、只读仓库拒绝、403 权限不足。
 
 ### 3.5 发布版
 
@@ -210,12 +216,12 @@ Gitee PAT 路径保持可用（M5 E2E 包含 Gitee 本地 bare remote 同步、�
 
 ## 7. 未完成事项
 
-1. 真实 GitHub App 授权与仓库/Git 测试：需要用户设置公开的 `GITHUB_APP_CLIENT_ID` 后执行。
-2. 真实安装检测与组织仓库创建：需要已安装 App 的测试账号/组织。
-3. 真实 Token 过期与刷新：需要等待 8 小时或使用 GitHub App 的可过期 Token 配置；当前仅 Mock 验证。
-4. 程序化撤销授权：Device Flow 桌面端无 Client Secret，按设计只能引导用户到 GitHub 设置。
-5. 绑定流程当前针对已选本地工作区，不包含“从 GitHub 克隆到新目录”的云端克隆 UI；Gitee 克隆仍保留。
-6. 组织仓库创建 UI 需要账号具备组织创建权限；未做真实组织验证。
+1. 自然等待 Access Token 8 小时过期后的自动刷新（已通过立即轮换验证代码路径）。
+2. GitHub 撤销授权后的 `needs_reauth` 真实状态。
+3. 第二个真实 GitHub 账号的多账号隔离（Mock 已验证）。
+4. 组织仓库真实创建与只读仓库/403 权限不足验证。
+5. 程序化撤销授权：Device Flow 桌面端无 Client Secret，按设计只能引导用户到 GitHub 设置。
+6. 绑定流程当前针对已选本地工作区，不包含“从 GitHub 克隆到新目录”的云端克隆 UI。
 7. 仓库列表每类 API 最多 1000 条；极大账号需要后续优化。
 
 ## 8. 已知风险
@@ -223,14 +229,15 @@ Gitee PAT 路径保持可用（M5 E2E 包含 Gitee 本地 bare remote 同步、�
 - 未配置 `GITHUB_APP_CLIENT_ID` 时 GitHub 功能不可用；这是显式配置错误，不会伪造成功。
 - GitHub App 安装与用户授权分离；未安装时只能看到有限资源。
 - 私有仓库访问依赖 App 安装范围；用户可能授权了账号但未选择目标仓库。
-- 真实 Git HTTPS 使用 User Access Token 的结论来自官方文档；真实测试仍未执行。
+- 真实 Git HTTPS 已用 User Access Token 验证；Installation Token/Private Key 未使用。
 - Token 刷新轮换存在极端崩溃窗口；已采用“先 Refresh 后 Access”降低风险。
 - 绑定使用仓库 `clone_url`；若 GitHub 返回非 HTTPS 或异常 URL，绑定会拒绝。
 - 本地测试使用绝对路径 remote 仅限调试构建，发布版默认拒绝。
+- 真实多账号隔离、自然过期与撤销授权仍待验证。
 
 ## 9. 下一步（M5.2-C / 验收）
 
-1. 用户提供 QuickNote-Test 的公开 Client ID（只设置环境变量，不发送 Secret/Private Key）。
-2. 重启 QuickNote，完成 B001–B014 真实测试并记录结果。
-3. 真实测试通过后更新本报告第 3.4 节与 `PROJECT_STATE`。
-4. 再进入 M5.2-C Gitee OAuth Broker。
+1. 保留 `GITHUB_APP_CLIENT_ID` 配置；真实测试已通过，不需要 Client Secret/Private Key。
+2. 补测自然过期、撤销授权、第二真实账号、组织仓库与只读仓库。
+3. 进入 M5.2-C 前先补齐 Provider Trait/Registry，再实现 Gitee OAuth Broker。
+4. 保留两个真实测试仓库；如用户要求删除，另行确认后手动清理。

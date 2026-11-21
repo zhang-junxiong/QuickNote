@@ -180,11 +180,24 @@
 - [x] M5.2-B-10 单元/Mock 测试（12 项云端 + Mock E2E 13/13）
 - [x] M5.2-B-11 M1–M5 全量回归 123/123
 - [x] M5.2-B-12 文档：M5_2_B_REPORT、GITHUB_APP_USER_GUIDE、CLOUD_ACCOUNT_UI
-- [ ] M5.2-B-13 用户设置 `GITHUB_APP_CLIENT_ID` 并完成真实 Device Flow 授权
-- [ ] M5.2-B-14 真实仓库列表、安装检测与私有仓库创建
-- [ ] M5.2-B-15 真实 GitHub Clone/Fetch/Push 与 Token 刷新
-- [ ] M5.2-B-16 真实权限不足/撤销授权验证
-- [ ] M5.2-B-17 发布版构建与运行验证（含 Client ID 配置）
+- [x] M5.2-B-13 用户设置 `GITHUB_APP_CLIENT_ID` 并完成真实 Device Flow 授权
+- [x] M5.2-B-14 真实仓库列表、安装检测与个人私有仓库创建
+- [x] M5.2-B-15 真实 GitHub Clone/Fetch/Push 与 Token 刷新
+- [ ] M5.2-B-16 真实权限不足、撤销授权、自然过期、第二真实账号、组织仓库验证
+- [x] M5.2-B-17 发布版构建与运行验证（含 Client ID 配置）
+
+### M5.2-B.1 真实 GitHub 验收（已完成核心，等待用户审核）
+
+- [x] M5.2-B1-01 真实 Device Flow（独立脚本 + 发布版 App）
+- [x] M5.2-B1-02 真实用户资料、安装检测、仓库列表
+- [x] M5.2-B1-03 真实个人私有仓库创建（脚本 + App）
+- [x] M5.2-B1-04 真实 Git HTTPS Clone/Fetch/Push（User Access Token）
+- [x] M5.2-B1-05 真实 Token 刷新轮换 + 刷新后 API/Git
+- [x] M5.2-B1-06 App 内真实绑定与同步
+- [x] M5.2-B1-07 安全检查：JSON/绑定/日志无 Token、Credential Manager 条目
+- [x] M5.2-B1-08 修复 GitHub 远端 URL 校验并重建发布版
+- [ ] M5.2-B1-09 自然 8 小时过期 / 撤销授权 / 第二真实账号 / 组织仓库 / 只读仓库验证
+- [x] M5.2-B1-10 输出 `docs/M5_2_B1_REAL_GITHUB_ACCEPTANCE.md`
 
 ### M5.2-C Gitee OAuth Broker（未开始）
 
