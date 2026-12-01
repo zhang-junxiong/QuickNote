@@ -9,7 +9,7 @@ import { frontMatterSource } from "./front-matter";
 import { linkReferenceKey, linkReferences, linkUrlFromNode } from "./link-utils";
 import { quicknoteMarkdownParser } from "./markdown-extensions";
 import { previewSources } from "./structured-preview";
-import { tableInlineMathContains } from "./table-inline";
+import { tableInlineMathContains, type TableLinkReferences } from "./table-inline";
 
 export interface EditorLinkRequest {
   text: string;
@@ -45,21 +45,27 @@ function findExistingLink(
   tree: Tree,
   range: SelectionRange,
   purpose: "edit" | "open" = "edit",
+  tableCell = false,
 ): SyntaxNode | null {
   for (const side of [1, -1] as const) {
     let node: SyntaxNode | null = tree.resolveInner(range.from, side);
+    let bareUrl: SyntaxNode | null = null;
     while (node) {
       const name = node.name;
       if (literalNodes.has(name) && !(purpose === "open" && name === "InlineCode")) break;
+      if (name === "Paragraph" && bareUrl) return bareUrl;
       if (
-        (name === "Link" ||
-          name === "Autolink" ||
-          (name === "URL" && node.parent?.name === "Paragraph")) &&
         node.from <= range.from &&
         range.to <= node.to &&
         (!range.empty || range.from < node.to || (purpose === "edit" && side === -1))
-      )
-        return node;
+      ) {
+        if (name === "Link" || name === "Autolink") return node;
+        if (name === "URL") {
+          if (node.parent?.name === "Paragraph") return node;
+          // A formatted cell URL is bare only if no enclosing link or literal owns it.
+          if (tableCell) bareUrl = node;
+        }
+      }
       node = node.parent;
     }
   }
@@ -111,12 +117,12 @@ function prepareLinkChange(
   state: EditorState,
   tree: Tree,
   notePath: string,
-  documentReferences?: ReadonlyMap<string, string>,
+  tableReferences?: TableLinkReferences,
 ) {
   const selected = state.selection.main;
   if (!canEditRange(state, tree, selected)) return null;
 
-  const existing = findExistingLink(tree, selected);
+  const existing = findExistingLink(tree, selected, "edit", Boolean(tableReferences));
   // A selection containing part of a link cannot be wrapped; the result would nest links.
   if (!existing && !selected.empty) {
     let intersectsLink = false;
@@ -150,11 +156,14 @@ function prepareLinkChange(
   const direct = startDestination &&
     close && { from: tag?.from ?? startDestination.to, to: tag?.to ?? startDestination.to };
   const references =
-    existing?.name === "Link" && !startDestination
-      ? (documentReferences ??
-        linkReferences(state, quicknoteMarkdownParser.parse(state.doc.toString())))
+    !tableReferences && existing?.name === "Link" && !startDestination
+      ? linkReferences(state, quicknoteMarkdownParser.parse(state.doc.toString()))
       : undefined;
-  const href = existing ? (linkUrlFromNode(state, existing, references) ?? "") : "";
+  const href = existing
+    ? ((tableReferences
+        ? tableSourceHref(state, existing, tableReferences)
+        : linkUrlFromNode(state, existing, references)) ?? "")
+    : "";
   const referenceLabel = existing?.getChild("LinkLabel");
   const explicitReference = referenceLabel && referenceLabel.to - referenceLabel.from > 2;
   const rawLabel =
@@ -312,13 +321,13 @@ function tableLinkSelectionState(value: string, selection: NativeCellSelection) 
 function selectedTableLink(
   value: string,
   selection: NativeCellSelection,
-  references: ReadonlyMap<string, string>,
+  references: TableLinkReferences,
 ) {
   const selectedLine = tableLinkSelectionState(value, selection);
   if (!selectedLine) return null;
   const { state, line } = selectedLine;
   const tree = quicknoteMarkdownParser.parse(state.doc.toString());
-  const link = findExistingLink(tree, state.selection.main, "open");
+  const link = findExistingLink(tree, state.selection.main, "open", true);
   if (!link || tableInlineMathContains(line, link.from - cellInlinePrefix.length, references))
     return null;
   return { state, link };
@@ -328,19 +337,30 @@ function selectedTableLink(
 export function tableLinkAtSelection(
   value: string,
   selection: NativeCellSelection,
-  references: ReadonlyMap<string, string>,
+  references: TableLinkReferences,
 ): string | null {
   const target = selectedTableLink(value, selection, references);
   if (!target) return null;
   return tableLinkHref(target.state, target.link, references);
 }
 
-function tableLinkHref(
-  state: EditorState,
-  link: SyntaxNode,
-  references: ReadonlyMap<string, string>,
-) {
-  const href = linkUrlFromNode(state, link, references);
+function tableReferenceLabel(state: EditorState, link: SyntaxNode) {
+  return link.name === "Link"
+    ? linkReferenceKey(
+        link,
+        (from, to) => state.sliceDoc(from, to),
+        markdown.utils.normalizeReference,
+      )
+    : null;
+}
+
+function tableSourceHref(state: EditorState, link: SyntaxNode, references: TableLinkReferences) {
+  const label = tableReferenceLabel(state, link);
+  return label ? (references[label]?.href ?? null) : linkUrlFromNode(state, link);
+}
+
+function tableLinkHref(state: EditorState, link: SyntaxNode, references: TableLinkReferences) {
+  const href = tableSourceHref(state, link, references);
   if (!href || /\p{Cc}/u.test(href)) return null;
   // Bare www addresses have no explicit scheme in the source token.
   return markdown.normalizeLink(
@@ -352,25 +372,33 @@ function tableLinkHref(
 export function tablePreviewLinkCaret(
   value: string,
   href: string,
+  referenceLabel: string | null,
   occurrence: number,
   count: number,
-  references: ReadonlyMap<string, string>,
+  references: TableLinkReferences,
 ): number | null {
-  const matches: number[] = [];
+  const matches: (number | null)[] = [];
   let lineStart = 0;
   for (const line of value.split("\n")) {
     const source = cellInlinePrefix + line;
     const state = EditorState.create({ doc: source });
-    quicknoteMarkdownParser.parse(source).iterate({
+    const tree = quicknoteMarkdownParser.parse(source);
+    tree.iterate({
       enter({ node }) {
         if (literalNodes.has(node.name)) return false;
         if (!["Link", "Autolink", "URL"].includes(node.name)) return;
         const offset = node.from - cellInlinePrefix.length;
         if (
+          tableReferenceLabel(state, node) === referenceLabel &&
           tableLinkHref(state, node, references) === href &&
           !tableInlineMathContains(line, offset, references)
-        )
-          matches.push(lineStart + offset);
+        ) {
+          const editable = findExistingLink(tree, EditorSelection.cursor(node.from), "edit", true);
+          // Keep the occurrence in order even if the picker cannot edit this exact source range.
+          matches.push(
+            editable?.from === node.from && editable.to === node.to ? lineStart + offset : null,
+          );
+        }
         return false;
       },
     });
@@ -384,19 +412,11 @@ export function tablePreviewLinkCaret(
 export function tableLinkReferenceKeyAtSelection(
   value: string,
   selection: NativeCellSelection,
-  references: ReadonlyMap<string, string>,
+  references: TableLinkReferences,
 ): string | null {
   const target = selectedTableLink(value, selection, references);
-  if (!target || target.link.name !== "Link") return null;
-  const { state, link } = target;
-  const slice = (from: number, to: number) => state.sliceDoc(from, to);
-  const key = linkReferenceKey(link, slice);
-  if (!key || !references.has(key)) return null;
-  const label = link.getChild("LinkLabel");
-  const [open, close] = link.getChildren("LinkMark");
-  if (!open || !close) return null;
-  const explicit = label ? slice(label.from + 1, label.to - 1) : "";
-  return markdown.utils.normalizeReference(explicit || slice(open.to, close.from));
+  const label = target && tableReferenceLabel(target.state, target.link);
+  return label && references[label] ? label : null;
 }
 
 /** Plan against the cell draft, keeping document-wide link definitions read-only. */
@@ -404,7 +424,7 @@ export function prepareTableLinkEdit(
   value: string,
   selection: NativeCellSelection,
   notePath: string,
-  references: ReadonlyMap<string, string>,
+  references: TableLinkReferences,
 ) {
   const selectedLine = tableLinkSelectionState(value, selection);
   if (!selectedLine) return null;

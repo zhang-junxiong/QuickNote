@@ -248,14 +248,16 @@ export function tableCellPreviewCaret(view: EditorView, target: EventTarget | nu
   )
     return null;
   const occurrences = [...preview.querySelectorAll<HTMLElement>("[data-href]")].filter(
-    (other) => other.dataset.href === href,
+    (other) =>
+      other.dataset.href === href && other.dataset.referenceKey === link.dataset.referenceKey,
   );
   return tablePreviewLinkCaret(
     cell.value,
     href,
+    link.dataset.referenceKey ?? null,
     occurrences.indexOf(link),
     occurrences.length,
-    tableLinkDestinations(view.state.doc),
+    tableLinkReferences(view.state.doc),
   );
 }
 
@@ -612,7 +614,11 @@ function styleScopeInCell(
     draft.includes("[") || draft.includes("$") ? tableLinkDestinations(document) : null;
   if (
     linkDestinations &&
-    tableInlineMathContains(syntax.encoded, syntax.from - cellSourcePrefix.length, linkDestinations)
+    tableInlineMathContains(
+      syntax.encoded,
+      syntax.from - cellSourcePrefix.length,
+      tableLinkReferences(document),
+    )
   )
     return null;
   const resolve = deleting ? styleDeletionScopeAt : styleScopeAt;
@@ -1304,7 +1310,7 @@ export class TableWidget extends WidgetType {
             tableInlineMathContains(
               syntax.encoded,
               syntax.from - cellSourcePrefix.length,
-              tableLinkDestinations(document),
+              tableLinkReferences(document),
             );
           const envelope = formula
             ? { before: "", after: "" }
@@ -2518,11 +2524,11 @@ export class TableWidget extends WidgetType {
       function readLink(): string | null {
         const selection = readLinkSelection();
         if (!selection) return null;
-        const references = tableLinkDestinations(view.state.doc);
-        const key = tableLinkReferenceKeyAtSelection(selection.draft, selection, references);
-        const href = key
-          ? tableLinkReferences(view.state.doc)[key]?.href
-          : tableLinkAtSelection(selection.draft, selection, references);
+        const href = tableLinkAtSelection(
+          selection.draft,
+          selection,
+          tableLinkReferences(view.state.doc),
+        );
         return href && isAllowedTableLink(href, notePath, true) ? href : null;
       }
 
@@ -2533,7 +2539,7 @@ export class TableWidget extends WidgetType {
           tableLinkReferenceKeyAtSelection(
             selection.draft,
             selection,
-            tableLinkDestinations(view.state.doc),
+            tableLinkReferences(view.state.doc),
           )
         );
       }
@@ -2558,7 +2564,7 @@ export class TableWidget extends WidgetType {
         const originalCell = findCell();
         if (originalCell && originalCell.value !== value) return null;
         originalCell?.setSelectionRange(range.start, range.end, range.direction);
-        const references = tableLinkDestinations(document);
+        const references = tableLinkReferences(document);
         const edit = prepareTableLinkEdit(value, range, notePath, references);
         if (!edit) return null;
         let restoredDocument = document;

@@ -18,21 +18,21 @@ import { portableClipboardImageHtml } from "./rich-clipboard";
 import { decodeTablePipes, tableCellBreakSpans } from "./table-model";
 import { useMarkdownTypography } from "./typographic-syntax";
 
-type References = Record<string, { href: string; title: string }>;
+export type TableLinkReferences = Record<string, { href: string; title: string }>;
 
 const markdown = new MarkdownIt({ html: false, linkify: true });
 useMarkdownFrontMatter(markdown);
 useMarkdownMath(markdown);
 useMarkdownTypography(markdown);
 useMarkdownTableBreaks(markdown, tableCellBreakSpans, true);
-const referencesByDocument = new WeakMap<Text, References>();
+const referencesByDocument = new WeakMap<Text, TableLinkReferences>();
 const inlineSyntax = /[\r\n\u005c&$*_~`[<:@=^]|\bwww\./i;
 
-export function tableLinkReferences(doc: Text): References {
+export function tableLinkReferences(doc: Text): TableLinkReferences {
   const cached = referencesByDocument.get(doc);
   if (cached) return cached;
   const source = doc.toString();
-  const environment: { references: References } = { references: Object.create(null) };
+  const environment: { references: TableLinkReferences } = { references: Object.create(null) };
   if (source.includes("]:")) markdown.parse(source, environment);
   referencesByDocument.set(doc, environment.references);
   return environment.references;
@@ -63,22 +63,18 @@ export function isAllowedTableLink(
   return !href.startsWith("/") && !href.includes(":") && /\.(?:md|markdown)(?:#.*)?$/i.test(href);
 }
 
-function inlineTokens(source: string, references: References) {
+function inlineTokens(source: string, references: TableLinkReferences) {
   return markdown.parseInline(source, { references })[0]?.children ?? [];
 }
 
 export function tableInlineMathContains(
   rawSource: string,
   position: number,
-  linkDestinations: ReadonlyMap<string, string>,
+  references: TableLinkReferences,
 ): boolean {
   if (!rawSource.includes("$")) return false;
   const source = decodeTablePipes(rawSource);
   const offset = decodeTablePipes(rawSource.slice(0, position)).length;
-  const references: References = Object.create(null);
-  for (const [label, href] of linkDestinations) {
-    references[label.toUpperCase()] = { href, title: "" };
-  }
   return inlineTokens(source, references).some((token) => {
     if (token.type !== inlineMathToken) return false;
     const { from, to } = token.meta as { from: number; to: number };
@@ -104,7 +100,7 @@ function tokenText(token: Token): string {
   }
 }
 
-export function tableInlinePlainText(rawSource: string, references: References): string {
+export function tableInlinePlainText(rawSource: string, references: TableLinkReferences): string {
   const source = decodeTablePipes(rawSource);
   return inlineSyntax.test(source)
     ? inlineTokens(source, references).map(tokenText).join("")
@@ -114,7 +110,7 @@ export function tableInlinePlainText(rawSource: string, references: References):
 export function renderTableInline(
   doc: Document,
   rawSource: string,
-  references: References,
+  references: TableLinkReferences,
   clipboard = false,
   notePath = "",
   clipboardOrigin: ClipboardDocument | null = null,

@@ -284,12 +284,13 @@ export function referenceKey(label: string) {
 export function linkReferenceKey(
   node: SyntaxNode,
   slice: (from: number, to: number) => string,
+  normalize = referenceKey,
 ): string | null {
   const label = node.getChild("LinkLabel");
   const [open, close, direct] = node.getChildren("LinkMark");
   if (direct || !open || !close) return null;
   const explicit = label ? slice(label.from + 1, label.to - 1) : "";
-  return referenceKey(explicit || slice(open.to, close.from));
+  return normalize(explicit || slice(open.to, close.from));
 }
 
 function extractDestination(state: EditorState, node: SyntaxNode): string {

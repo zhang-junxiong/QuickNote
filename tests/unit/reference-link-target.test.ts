@@ -5,7 +5,7 @@ import {
   tableLinkAtSelection,
   tableLinkReferenceKeyAtSelection,
 } from "@/features/editor/markdown/link-picker-edit";
-import { findLinkAt, referenceKey } from "@/features/editor/markdown/link-utils";
+import { findLinkAt } from "@/features/editor/markdown/link-utils";
 import {
   referenceDefinitionByTableKey,
   referenceDefinitionForLink,
@@ -100,7 +100,7 @@ it("selects exact raw table labels even where body key escapes converge, and bin
 
 it("reads a table-draft reference key only for a selected complete link, not a matching direct href", () => {
   const value = "第一行\n[直接](same.md) [查看][a&copy;b] [缺失] 后文";
-  const references = new Map([[referenceKey("A©B"), "same.md"]]);
+  const references = { "A&COPY;B": { href: "same.md", title: "" } };
   const inside = value.indexOf("查看");
   const exact = { start: inside, end: inside + 2, direction: "backward" } as const;
   expect(tableLinkReferenceKeyAtSelection(value, exact, references)).toBe("A&COPY;B");

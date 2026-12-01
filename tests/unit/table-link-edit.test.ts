@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { TableLinkReferences } from "@/features/editor/markdown/table-inline";
 import {
   prepareTableLinkEdit,
   tableLinkAtSelection,
@@ -16,7 +17,7 @@ function prepare(
   start: number,
   end = start,
   direction: HTMLTextAreaElement["selectionDirection"] = "forward",
-  references = new Map<string, string>(),
+  references: TableLinkReferences = {},
 ) {
   return prepareTableLinkEdit(value, { start, end, direction }, notePath, references);
 }
@@ -62,7 +63,7 @@ describe("detached table links", () => {
   });
 
   it("looks up shared references and updates only the instance if the address changes", () => {
-    const references = new Map([["guide", "../资料/指南.md#验证"]]);
+    const references = { GUIDE: { href: "../资料/指南.md#验证", title: "" } };
     const value = "前 [**旧名**][Guide] 后";
     const caret = value.indexOf("旧名");
     const edit = prepare(value, caret, caret, "none", references);
@@ -76,7 +77,7 @@ describe("detached table links", () => {
     });
     expect(edit?.apply("新名", "../资料/指南.md#验证")?.value).toBe("前 [新名][Guide] 后");
     expect(edit?.apply("旧名", "#新章节")?.value).toBe("前 [**旧名**](#新章节) 后");
-    expect(references.get("guide")).toBe("../资料/指南.md#验证");
+    expect(references.GUIDE.href).toBe("../资料/指南.md#验证");
   });
 
   it("treats a cell's initial list or heading marker like literal inline text", () => {
@@ -110,9 +111,7 @@ describe("detached table links", () => {
     const value = "第一行\n[说明](#旧标题)\n下一行";
     const start = value.indexOf("说明");
     const selection = { start, end: start + 2, direction: "backward" } as const;
-    expect(tableLinkAtSelection(value, selection, new Map())).toBe(
-      `#${encodeURIComponent("旧标题")}`,
-    );
+    expect(tableLinkAtSelection(value, selection, {})).toBe(`#${encodeURIComponent("旧标题")}`);
     const edit = prepare(value, selection.start, selection.end, selection.direction);
     expect(edit?.apply("说明", "#新标题")).toEqual({
       value: "第一行\n[说明](#新标题)\n下一行",
@@ -136,7 +135,7 @@ describe("opening a link from a table cell draft", () => {
       tableLinkAtSelection(
         value,
         { start, end: start + selected.length, direction: "backward" },
-        new Map([["guide", "../Docs/Guide One.md#one"]]),
+        { GUIDE: { href: "../Docs/Guide One.md#one", title: "" } },
       ),
     ).toBe(href);
   });
@@ -145,19 +144,13 @@ describe("opening a link from a table cell draft", () => {
     const value = "[A](#a) [B](#b)";
     const atEnd = "[A](#a)".length;
     expect(
-      tableLinkAtSelection(value, { start: atEnd, end: atEnd, direction: "none" }, new Map()),
+      tableLinkAtSelection(value, { start: atEnd, end: atEnd, direction: "none" }, {}),
     ).toBeNull();
     expect(
-      tableLinkAtSelection(
-        value,
-        { start: 1, end: value.length, direction: "backward" },
-        new Map(),
-      ),
+      tableLinkAtSelection(value, { start: 1, end: value.length, direction: "backward" }, {}),
     ).toBeNull();
     for (const literal of ["`[A](#a)`", "$[A](#a)$"]) {
-      expect(
-        tableLinkAtSelection(literal, { start: 3, end: 3, direction: "none" }, new Map()),
-      ).toBeNull();
+      expect(tableLinkAtSelection(literal, { start: 3, end: 3, direction: "none" }, {})).toBeNull();
     }
   });
 });

@@ -1883,6 +1883,93 @@ it.each(["#二", "#一"])("右键单元格第二个预览链接只编辑被点�
   expect(model.value).toBe(source);
 });
 
+it.each([
+  {
+    kind: "转义引用",
+    cell: "[甲][ab\\!] [乙][cd\\!]",
+    definitions: ["[ab\\!]: #原章", "[ab!]: #新章", "[cd\\!]: #新章", "[cd!]: #原章"],
+    clicked: "乙",
+    href: "#新章",
+    next: "#附录",
+    edited: "[甲][ab\\!] [乙](#附录)",
+  },
+  {
+    kind: "粗体内裸网址",
+    cell: "[甲](https://example.org/path) **https://example.org/path**",
+    definitions: [],
+    clicked: "https://example.org/path",
+    href: "https://example.org/path",
+    next: "#新章",
+    edited: "[甲](https://example.org/path) **[https://example.org/path](#新章)**",
+  },
+])("按实际渲染链接编辑$kind，保留同格草稿且可单步撤销", async (sample) => {
+  const source = [
+    "# 标题",
+    "",
+    "| 内容 | 备注 |",
+    "| --- | --- |",
+    `| 前 ${sample.cell} 后 | 原备注 |`,
+    "",
+    "## 原章",
+    "",
+    "## 新章",
+    "",
+    "## 附录",
+    "",
+    ...sample.definitions,
+    "",
+    "尾行保留两个空格  ",
+    "",
+  ].join("\r\n");
+  const { view, model, linkPicker } = open(source, false, true);
+  linkPicker.value = { notes: [] };
+  const input = await vi.waitFor(() => {
+    const input = view.dom.querySelector<HTMLTextAreaElement>(
+      '.cm-table-cell[data-row="1"][data-col="0"]',
+    );
+    expect(input).not.toBeNull();
+    return input!;
+  });
+  input.focus();
+  input.value += "加上草稿";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.blur();
+  const draft = source.replace(" 后 |", " 后加上草稿 |");
+  await vi.waitFor(() => expect(model.value).toBe(draft));
+  const clicked = await vi.waitFor(() => {
+    const link = [
+      ...view.dom.querySelectorAll<HTMLElement>(".cm-table-cell-preview [data-href]"),
+    ].find((link) => link.textContent === sample.clicked);
+    expect(link).toBeDefined();
+    expect(decodeURIComponent(link!.dataset.href!)).toBe(sample.href);
+    return link!;
+  });
+  expect(context(clicked)).toBe(true);
+  await nextTick();
+  item("插入或编辑链接").click();
+  const dialog = await vi.waitFor(() => {
+    const dialog = document.querySelector<HTMLDialogElement>(".link-picker[open]");
+    expect(dialog).not.toBeNull();
+    return dialog!;
+  });
+  expect(dialog.getAttribute("aria-label")).toBe("编辑链接");
+  expect(dialog.querySelector<HTMLInputElement>("label input")?.value).toBe(sample.clicked);
+  const addressMode = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => button.textContent.trim() === "输入链接",
+  );
+  addressMode!.click();
+  await nextTick();
+  const address = dialog.querySelector<HTMLInputElement>("input[aria-invalid]")!;
+  expect(decodeURIComponent(address.value)).toBe(sample.href);
+  address.value = sample.next;
+  address.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(model.value).toBe(draft.replace(sample.cell, sample.edited)));
+  expect(undo(view)).toBe(true);
+  expect(model.value).toBe(draft);
+});
+
 it("取消单元格右键链接选择后回到原草稿和反向选区", async () => {
   const { view, model, linkPicker } = open(
     "# 正文\n\n| 甲 | 乙 |\n| --- | --- |\n| 原文 | 值 |\n",
