@@ -1,0 +1,1243 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { useRouter } from "vue-router";
+import { normalizeApiError } from "@/services/ipc";
+import { systemService } from "@/services/system.service";
+import { windowQuitGeneration } from "@/services/window-quit";
+import { useAppStore } from "@/stores/app";
+import { useNoteSessionStore } from "@/stores/note-session";
+import { useOpenFilesStore } from "@/stores/open-files";
+import { useWorkspaceStore } from "@/stores/workspace";
+import { useToastStore } from "@/stores/toast";
+import AppIcon from "@/components/ui/AppIcon.vue";
+import EditorPane from "@/features/editor/EditorPane.vue";
+import WritingStatisticsButton from "@/features/editor/WritingStatisticsButton.vue";
+import type { WritingStatisticsSnapshot } from "@/features/editor/writing-statistics";
+import WindowZoomIndicator from "@/features/settings/WindowZoomIndicator.vue";
+import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
+import type { SearchHit } from "@/types/api";
+import NoteListPane from "./NoteListPane.vue";
+import QuickOpenDialog from "./QuickOpenDialog.vue";
+import SidebarNav from "./SidebarNav.vue";
+import {
+  describeDocumentHeadings,
+  documentHeadingAt,
+  documentHeadings,
+  parseDocumentOutline,
+  type QuickOpenHeading,
+} from "./document-outline";
+import { outlineSectionSiblings, type OutlineSectionMove } from "./outline-section-move";
+import type { CreatedFromTemplate } from "./note-templates";
+
+const app = useAppStore();
+const workspace = useWorkspaceStore();
+const session = useNoteSessionStore();
+const openFiles = useOpenFilesStore();
+const toast = useToastStore();
+const router = useRouter();
+const noteList = ref<InstanceType<typeof NoteListPane> | null>(null);
+const sidebar = ref<InstanceType<typeof SidebarNav> | null>(null);
+const editorPane = ref<InstanceType<typeof EditorPane> | null>(null);
+const unlisteners: Array<() => void> = [];
+const defaultAppsPrompt = ref(false);
+const dismissedWorkspaceError = shallowRef<typeof workspace.error>(null);
+const visibleWorkspaceError = computed(() =>
+  workspace.error === dismissedWorkspaceError.value ? null : workspace.error,
+);
+const quickOpenTarget = ref<{ workspaceId: string; root: string } | null>(null);
+const quickHeadingNavigation =
+  shallowRef<ReturnType<InstanceType<typeof EditorPane>["prepareHeadingNavigation"]>>(null);
+const quickOpening = ref(false);
+const recentVisits = ref(new Map<string, string>());
+let quickOpenFocus: HTMLElement | null = null;
+const quickOpenNotes = computed(() => {
+  if (!quickOpenTarget.value) return [];
+  return workspace.notes.map((note) => {
+    const opened = recentVisits.value.get(note.relativePath);
+    return opened ? { ...note, lastOpenedAt: opened } : note;
+  });
+});
+const quickOpenHeadings = computed(() => {
+  const navigation = quickHeadingNavigation.value;
+  return navigation ? describeDocumentHeadings(documentHeadings(navigation.markdown)) : undefined;
+});
+const outlineOpen = ref(false);
+const revealOutline = computed(() => outlineOpen.value && !!session.path);
+const compactMedia =
+  typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 700px)") : null;
+const compactLayout = ref(compactMedia?.matches ?? false);
+const compactPane = ref<"navigation" | "notes" | "editor">("editor");
+const visibleCompactPane = computed(() =>
+  compactPane.value === "editor" && !session.path ? "notes" : compactPane.value,
+);
+watch(
+  () => openFiles.pendingNoteAnchor,
+  (target) => {
+    if (compactLayout.value && target?.documentKey === session.editorDocumentKey) {
+      compactPane.value = "editor";
+    }
+  },
+  { immediate: true },
+);
+watch(
+  () => !compactLayout.value || visibleCompactPane.value === "editor",
+  (visible) => {
+    if (!visible) editorPane.value?.rememberVisiblePosition();
+  },
+  { flush: "sync" },
+);
+const sidebarCollapsed = computed(
+  () => app.sidebarCollapsed && !revealOutline.value && !compactLayout.value,
+);
+const outlineDocumentKey = computed(() =>
+  session.path && !session.loading
+    ? JSON.stringify([session.workspaceId, session.workspaceRoot, session.path])
+    : null,
+);
+const writingStatistics = shallowRef<WritingStatisticsSnapshot | null>(null);
+watch(
+  outlineDocumentKey,
+  () => {
+    writingStatistics.value = null;
+  },
+  { flush: "sync" },
+);
+
+function updateWritingStatistics(snapshot: WritingStatisticsSnapshot, documentKey: string) {
+  if (documentKey === outlineDocumentKey.value) writingStatistics.value = snapshot;
+}
+const outlineIndex = computed(() =>
+  revealOutline.value && outlineDocumentKey.value ? parseDocumentOutline(session.content) : null,
+);
+const outline = computed(() => outlineIndex.value?.headings ?? null);
+const outlineSiblings = computed(() =>
+  outlineIndex.value?.headings.length && !session.exitLocked && !session.moveLocked
+    ? outlineSectionSiblings(session.content, outlineIndex.value)
+    : undefined,
+);
+const outlineOffset = ref<number | null>(null);
+const activeOutlinePosition = computed(() => {
+  if (!outline.value || outlineOffset.value === null) return null;
+  return documentHeadingAt(outline.value, outlineOffset.value)?.position ?? null;
+});
+
+watch(
+  outlineDocumentKey,
+  () => {
+    outlineOffset.value = null;
+  },
+  { flush: "sync" },
+);
+let refreshTimer: number | null = null;
+
+watch([() => workspace.currentWorkspaceId, () => workspace.root], () => {
+  quickOpenTarget.value = null;
+  quickHeadingNavigation.value = null;
+  quickOpenFocus = null;
+  recentVisits.value = new Map();
+});
+
+watch(
+  [() => session.path, () => session.workspaceId],
+  ([path, workspaceId]) => {
+    if (path && workspaceId === workspace.currentWorkspaceId) {
+      recentVisits.value.set(path, new Date().toISOString());
+      if (compactLayout.value) compactPane.value = "editor";
+    }
+  },
+  { immediate: true },
+);
+
+async function openDefaultApps() {
+  try {
+    await systemService.openDefaultApps();
+  } catch (error) {
+    toast.error(`无法打开系统设置：${normalizeApiError(error).message}`);
+  }
+}
+
+async function dismissDefaultApps() {
+  try {
+    await systemService.dismissDefaultAppsPrompt();
+    defaultAppsPrompt.value = false;
+  } catch {
+    defaultAppsPrompt.value = false;
+  }
+}
+
+const openingFolder = ref(false);
+const switchingWorkspace = ref(false);
+
+function finishTableEdit(): boolean {
+  if (flushActiveTableEdit()) return true;
+  toast.error("表格单元格仍有未提交的编辑，请完成输入后重试。");
+  return false;
+}
+
+async function onWorkspaceChange(event: Event) {
+  const target = event.target as HTMLSelectElement;
+  const id = target.value;
+  if (!id || id === workspace.currentWorkspaceId || switchingWorkspace.value) return;
+  if (!finishTableEdit()) {
+    target.value = workspace.currentWorkspaceId ?? "";
+    return;
+  }
+  switchingWorkspace.value = true;
+  try {
+    const switched = await workspace.switchWorkspace(id);
+    if (!switched) {
+      target.value = workspace.currentWorkspaceId ?? "";
+      toast.error(workspace.error?.message ?? "切换工作区失败");
+    }
+  } finally {
+    switchingWorkspace.value = false;
+  }
+}
+
+async function openFolder() {
+  if (openingFolder.value || switchingWorkspace.value || !finishTableEdit()) return;
+  openingFolder.value = true;
+  try {
+    const selected = await workspace.chooseRoot();
+    if (!selected && workspace.error) toast.error(workspace.error.message);
+  } finally {
+    openingFolder.value = false;
+  }
+}
+
+const saveLabel = computed(() => {
+  switch (session.saveState) {
+    case "dirty":
+      return "未保存";
+    case "saving":
+      return "正在保存";
+    case "saved":
+      return "已保存";
+    case "error":
+      return "保存失败";
+    case "conflict":
+      return "保存暂停";
+    default:
+      return "空闲";
+  }
+});
+
+function scheduleWorkspaceRefresh() {
+  if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+  refreshTimer = window.setTimeout(() => {
+    refreshTimer = null;
+    void workspace.refreshNotes();
+    void workspace.refreshScan();
+  }, 250);
+}
+
+onMounted(async () => {
+  compactMedia?.addEventListener("change", onCompactLayout);
+  void workspace.refreshAll();
+  void app.refreshShortcutStatus();
+  try {
+    defaultAppsPrompt.value = await systemService.defaultAppsPrompt();
+  } catch {
+    defaultAppsPrompt.value = false;
+  }
+
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    unlisteners.push(
+      await listen("quicknote-workspace-changed", () => {
+        scheduleWorkspaceRefresh();
+      }),
+    );
+    unlisteners.push(
+      await listen("quicknote-workspace-switched", () => {
+        void workspace.refreshAll();
+      }),
+    );
+    unlisteners.push(
+      await listen<string>("quicknote-window-error", (event) => {
+        toast.error(event.payload);
+      }),
+    );
+    unlisteners.push(
+      await listen("quicknote-open-sync", () => {
+        if (finishTableEdit()) void router.push("/sync");
+      }),
+    );
+    unlisteners.push(
+      await listen<string>("quicknote-sync-flush-failed", (event) => {
+        toast.error(event.payload);
+      }),
+    );
+  } catch {
+    // 浏览器预览环境没有 Tauri 窗口 API。
+  }
+
+  window.addEventListener("keydown", onKeydown, true);
+});
+
+onBeforeUnmount(() => {
+  compactMedia?.removeEventListener("change", onCompactLayout);
+  for (const unlisten of unlisteners) unlisten();
+  unlisteners.length = 0;
+  window.removeEventListener("keydown", onKeydown, true);
+  if (refreshTimer !== null) window.clearTimeout(refreshTimer);
+});
+
+function onKeydown(event: KeyboardEvent) {
+  if (
+    windowQuitGeneration.value !== null ||
+    session.exitLocked ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.altKey ||
+    !(event.ctrlKey || event.metaKey)
+  )
+    return;
+
+  const key = event.key.toLowerCase();
+  if (quickOpenTarget.value && key === "p" && !event.shiftKey) {
+    event.preventDefault();
+    if (!event.repeat) void closeQuickOpen();
+    return;
+  }
+  if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+
+  if (key === "t" && event.shiftKey) {
+    if (document.querySelector('dialog[open], [role="menu"]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) void editorPane.value?.reopenClosedTab();
+    return;
+  }
+  if (key === "l" && event.shiftKey) {
+    event.preventDefault();
+    if (!event.repeat) toggleSidebar();
+  }
+  if (key === "p" && !event.shiftKey && workspace.configured) {
+    event.preventDefault();
+    if (!event.repeat) openQuickOpen();
+  }
+  if (key === "f" && event.shiftKey && workspace.configured) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) void showWorkspaceSearch();
+    return;
+  }
+  if (key === "s" && event.shiftKey && session.path && !session.loading && editorPane.value) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) editorPane.value.openSaveAs();
+    return;
+  }
+  if (
+    (key === "f" || key === "h") &&
+    !event.shiftKey &&
+    !(
+      event.target instanceof Element &&
+      event.target.closest("input, textarea, select, [contenteditable]")
+    ) &&
+    session.path &&
+    !session.loading &&
+    editorPane.value
+  ) {
+    event.preventDefault();
+    if (!event.repeat) void showDocumentSearch(key === "h");
+  }
+  if ((event.code === "Digit1" || key === "1") && event.shiftKey && session.path) {
+    event.preventDefault();
+    if (!event.repeat) toggleOutline();
+  }
+  if (event.shiftKey && workspace.configured) {
+    const articles = event.code === "Digit2" || key === "2";
+    const folders = event.code === "Digit3" || key === "3";
+    if (articles || folders) {
+      if (document.querySelector('dialog[open], [role="menu"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        if (articles) void showArticles();
+        else void showFolders();
+      }
+      return;
+    }
+  }
+  if (key === "n" && !event.shiftKey && workspace.configured) {
+    event.preventDefault();
+    if (!event.repeat) createNote();
+  }
+}
+
+function openQuickOpen() {
+  const workspaceId = workspace.currentWorkspaceId;
+  const root = workspace.root;
+  if (
+    !workspaceId ||
+    !root ||
+    !workspace.configured ||
+    quickOpenTarget.value ||
+    session.exitLocked ||
+    switchingWorkspace.value ||
+    openingFolder.value
+  )
+    return;
+  quickOpenFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  // Capture native table selection before flushing a draft or moving focus into the dialog.
+  const editorHidden = compactLayout.value && visibleCompactPane.value !== "editor";
+  const navigation = editorPane.value?.prepareHeadingNavigation(editorHidden) ?? null;
+  if (!finishTableEdit()) {
+    quickOpenFocus = null;
+    return;
+  }
+  quickHeadingNavigation.value = navigation;
+  quickOpenTarget.value = { workspaceId, root };
+}
+
+async function closeQuickOpen() {
+  if (quickOpening.value) return;
+  const navigation = quickHeadingNavigation.value;
+  quickOpenTarget.value = null;
+  quickHeadingNavigation.value = null;
+  const restoreFocus = quickOpenFocus;
+  quickOpenFocus = null;
+  await nextTick();
+  if (quickOpenTarget.value || navigation?.restoreFocus()) return;
+  if (restoreFocus?.isConnected) restoreFocus.focus({ preventScroll: true });
+  else void editorPane.value?.focus();
+}
+
+async function jumpToQuickHeading(heading: QuickOpenHeading) {
+  const target = quickOpenTarget.value;
+  const navigation = quickHeadingNavigation.value;
+  if (!target || !navigation || quickOpening.value || session.exitLocked) return;
+  if (!quickOpenHeadings.value?.some(({ position }) => position === heading.position)) return;
+  if (compactLayout.value && visibleCompactPane.value !== "editor") {
+    compactPane.value = "editor";
+    await nextTick();
+  }
+  if (quickOpenTarget.value !== target || quickHeadingNavigation.value !== navigation) return;
+  if (!navigation.jump(heading.position)) {
+    toast.info("当前笔记已变化，请重新打开快速定位");
+    void closeQuickOpen();
+    return;
+  }
+  quickOpenTarget.value = null;
+  quickHeadingNavigation.value = null;
+  quickOpenFocus = null;
+}
+
+async function openQuickNote(relativePath: string) {
+  const target = quickOpenTarget.value;
+  const sameWorkspace = () =>
+    target?.workspaceId === workspace.currentWorkspaceId && target.root === workspace.root;
+  if (
+    !target ||
+    !sameWorkspace() ||
+    quickOpening.value ||
+    session.loading ||
+    session.exitLocked ||
+    !workspace.notes.some((note) => note.relativePath === relativePath) ||
+    !finishTableEdit()
+  )
+    return;
+  quickOpening.value = true;
+  try {
+    const opened = await session.open(relativePath, target.workspaceId);
+    if (quickOpenTarget.value !== target || !sameWorkspace()) return;
+    if (!opened) {
+      toast.error(session.saveError?.message ?? "无法打开目标笔记");
+      return;
+    }
+    workspace.selectNote(relativePath);
+    quickOpenTarget.value = null;
+    quickHeadingNavigation.value = null;
+    quickOpenFocus = null;
+    if (compactLayout.value) {
+      compactPane.value = "editor";
+      await nextTick();
+    }
+    await editorPane.value?.focus();
+  } catch (error) {
+    if (quickOpenTarget.value === target && sameWorkspace()) {
+      toast.error(normalizeApiError(error).message);
+    }
+  } finally {
+    quickOpening.value = false;
+  }
+}
+
+function toggleSidebar() {
+  if (compactLayout.value) {
+    if (visibleCompactPane.value === "navigation") {
+      if (session.path) showCompactEditor();
+      else showCompactNotes();
+    } else showCompactNavigation();
+    return;
+  }
+  const showOutline = revealOutline.value;
+  outlineOpen.value = false;
+  if (!showOutline || !app.sidebarCollapsed) void app.toggleSidebar();
+}
+
+function toggleOutline() {
+  if (!session.path || session.exitLocked || !finishTableEdit()) return;
+  if (compactLayout.value) {
+    if (visibleCompactPane.value !== "navigation") {
+      outlineOpen.value = true;
+      showCompactNavigation();
+    } else {
+      outlineOpen.value = !outlineOpen.value;
+      if (!outlineOpen.value) showCompactEditor();
+      else void sidebar.value?.focusOutline();
+    }
+    return;
+  }
+  outlineOpen.value = !outlineOpen.value;
+}
+
+function onCompactLayout(event: MediaQueryListEvent) {
+  compactLayout.value = event.matches;
+  if (event.matches) compactPane.value = "editor";
+}
+
+function selectCompactPane(pane: typeof compactPane.value) {
+  if (visibleCompactPane.value === "editor" && pane !== "editor" && !finishTableEdit())
+    return false;
+  compactPane.value = pane;
+  return true;
+}
+
+function showCompactEditor() {
+  if (compactLayout.value) {
+    compactPane.value = "editor";
+    void nextTick(() => editorPane.value?.focus());
+  }
+}
+
+async function focusCreatedTemplate({
+  path,
+  workspaceId,
+  root,
+  markdown,
+  cursor,
+}: CreatedFromTemplate) {
+  const current = () =>
+    workspace.currentWorkspaceId === workspaceId &&
+    workspace.root === root &&
+    session.workspaceId === workspaceId &&
+    session.workspaceRoot === root &&
+    session.path === path &&
+    !session.loading &&
+    !session.exitLocked;
+  if (!current()) return;
+  compactPane.value = "editor";
+  await nextTick();
+  if (current()) editorPane.value?.focusTemplateCursor(cursor, markdown);
+}
+
+async function focusSearchResult(
+  hit: SearchHit,
+  workspaceId: string,
+  root: string,
+  generation: number,
+) {
+  await nextTick();
+  if (
+    workspace.viewMode !== "search" ||
+    workspace.searchGeneration !== generation ||
+    workspace.currentWorkspaceId !== workspaceId ||
+    workspace.root !== root ||
+    session.workspaceId !== workspaceId ||
+    session.workspaceRoot !== root ||
+    session.path !== hit.relativePath ||
+    session.loading ||
+    session.exitLocked
+  )
+    return;
+  const editor = editorPane.value;
+  if (!editor) return;
+  if (hit.contentMatch) {
+    if (editor.revealSearchMatch(hit.contentMatch)) return;
+    toast.info("正文匹配位置已变化，可按 Ctrl+F 重新定位");
+  }
+  void editor.focus();
+}
+
+function showCompactNavigation() {
+  if (!selectCompactPane("navigation")) return;
+  if (revealOutline.value) void sidebar.value?.focusOutline();
+  else void sidebar.value?.focusFileTree();
+}
+
+function showCompactNotes() {
+  if (compactLayout.value && selectCompactPane("notes")) void noteList.value?.focusArticleList();
+}
+
+async function showWorkspaceSearch() {
+  if (compactLayout.value) {
+    if (!selectCompactPane("notes")) return;
+    await nextTick();
+  }
+  await noteList.value?.focusSearch();
+}
+
+async function showDocumentSearch(replace: boolean) {
+  if (compactLayout.value && visibleCompactPane.value !== "editor") {
+    const key = outlineDocumentKey.value;
+    compactPane.value = "editor";
+    await nextTick();
+    if (key !== outlineDocumentKey.value || session.exitLocked) return;
+  }
+  editorPane.value?.openSearch(replace);
+}
+
+async function showArticles() {
+  if (switchingWorkspace.value || openingFolder.value || !finishTableEdit()) return;
+  outlineOpen.value = false;
+  compactPane.value = "notes";
+  if (workspace.viewMode === "trash" || workspace.viewMode === "recovery") {
+    workspace.selectFolder(workspace.selectedFolder);
+  }
+  await noteList.value?.focusArticleList();
+}
+
+async function showFolders() {
+  if (switchingWorkspace.value || openingFolder.value || !finishTableEdit()) return;
+  outlineOpen.value = false;
+  compactPane.value = "navigation";
+  if (app.sidebarCollapsed && !compactLayout.value) void app.toggleSidebar();
+  await sidebar.value?.focusFileTree();
+}
+
+async function jumpToOutlineHeading(index: number) {
+  if (!session.path || session.loading || session.exitLocked || !finishTableEdit()) return;
+  const heading = outline.value?.[index];
+  const documentKey = outlineDocumentKey.value;
+  if (compactLayout.value) {
+    compactPane.value = "editor";
+    await nextTick();
+    if (documentKey !== outlineDocumentKey.value || session.exitLocked) return;
+  }
+  if (heading) editorPane.value?.jumpToHeading(heading.position);
+}
+
+function moveOutlineSection(request: OutlineSectionMove, markdown: string, documentKey: string) {
+  if (!outline.value || documentKey !== outlineDocumentKey.value || markdown !== session.content) {
+    toast.info("文档内容已变化，请重新选择要移动的章节。");
+    return;
+  }
+  const result = editorPane.value?.moveOutlineSection(request, markdown, documentKey);
+  if (result?.status === "ok") return;
+  if (result?.status === "links-changed") {
+    toast.info("移动会改变现有章节链接的目标，请先区分重名标题或锚点。");
+  } else if (result?.status === "would-change-markdown") {
+    toast.info("移动会改变正文的 Markdown 结构，请检查两个章节边界处的格式。");
+  } else if (!result || result.status === "stale") {
+    toast.info("文档内容已变化或仍在编辑，请完成当前输入后重试。");
+  }
+}
+
+function onOutlinePosition(location: {
+  position: number;
+  path: string;
+  workspaceId: string | null;
+  workspaceRoot: string | null;
+}) {
+  if (
+    outlineDocumentKey.value &&
+    location.path === session.path &&
+    location.workspaceId === session.workspaceId &&
+    location.workspaceRoot === session.workspaceRoot
+  ) {
+    outlineOffset.value = location.position;
+  }
+}
+
+function createNote() {
+  if (switchingWorkspace.value || openingFolder.value) return;
+  noteList.value?.promptCreate();
+}
+
+async function openWorkspaceTool(path: "/wiki" | "/ai") {
+  if (!finishTableEdit()) return;
+  if (!(await session.flushUntilClean())) {
+    toast.error(session.saveError?.message ?? "请先保存当前笔记");
+    return;
+  }
+  await router.push(path);
+}
+</script>
+
+<template>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">Q</span>
+        <span class="brand-name">QuickNote</span>
+      </div>
+
+      <button
+        class="icon-btn"
+        :title="
+          compactLayout
+            ? '切换导航（Ctrl+Shift+L）'
+            : sidebarCollapsed
+              ? '展开侧栏（Ctrl+Shift+L）'
+              : '收起侧栏（Ctrl+Shift+L）'
+        "
+        @click="toggleSidebar"
+      >
+        <AppIcon name="panel" />
+      </button>
+
+      <label v-if="workspace.workspaces.length > 0" class="workspace-picker">
+        <span>工作区</span>
+        <select
+          class="workspace-select"
+          :value="workspace.currentWorkspaceId ?? ''"
+          aria-label="切换工作区"
+          :title="workspace.root ?? '切换工作区'"
+          :disabled="switchingWorkspace || openingFolder"
+          @change="onWorkspaceChange"
+        >
+          <option v-for="item in workspace.workspaces" :key="item.id" :value="item.id">
+            {{ item.name }}{{ item.state === "missing" ? "（目录不可用）" : "" }}
+          </option>
+        </select>
+      </label>
+
+      <button
+        class="btn"
+        title="打开本地文件夹作为工作区"
+        :disabled="openingFolder || switchingWorkspace"
+        @click="openFolder"
+      >
+        <AppIcon name="folder" />
+        打开文件夹
+      </button>
+
+      <div class="topbar-spacer" />
+
+      <button
+        class="icon-btn"
+        type="button"
+        :disabled="!workspace.configured || switchingWorkspace || openingFolder"
+        aria-label="快速打开笔记"
+        title="快速打开笔记（Ctrl+P）"
+        @click="openQuickOpen"
+      >
+        <AppIcon name="search" />
+      </button>
+      <button
+        class="btn"
+        type="button"
+        :disabled="!session.path"
+        :aria-pressed="revealOutline"
+        title="文档大纲（Ctrl+Shift+1）"
+        @mousedown.left.prevent
+        @click="toggleOutline"
+      >
+        大纲
+      </button>
+
+      <button
+        class="btn"
+        :disabled="!workspace.configured || switchingWorkspace || openingFolder"
+        title="新建 Markdown 笔记"
+        @click="createNote"
+      >
+        <AppIcon name="plus" />
+        新建
+      </button>
+      <button class="btn" title="打开 Wiki" @click="openWorkspaceTool('/wiki')">
+        <AppIcon name="file" />
+        Wiki
+      </button>
+      <button class="btn" title="打开 AI" @click="openWorkspaceTool('/ai')">AI</button>
+    </header>
+
+    <div v-if="visibleWorkspaceError" class="app-error">
+      <div class="app-error-message" role="alert">
+        <AppIcon name="alert" />
+        <span>{{ visibleWorkspaceError.message }}</span>
+        <code>{{ visibleWorkspaceError.code }}</code>
+      </div>
+      <div class="app-error-actions">
+        <button
+          v-if="visibleWorkspaceError.retryable"
+          class="btn btn-ghost"
+          type="button"
+          @click="workspace.refreshAll()"
+        >
+          重试
+        </button>
+        <button
+          class="btn btn-ghost"
+          type="button"
+          @click="dismissedWorkspaceError = visibleWorkspaceError"
+        >
+          关闭
+        </button>
+      </div>
+    </div>
+
+    <div v-if="defaultAppsPrompt" class="app-notice">
+      <AppIcon name="alert" />
+      <span>将 QuickNote 设为 .md / .markdown 的打开方式？</span>
+      <button class="btn" @click="openDefaultApps">打开系统设置</button>
+      <button class="btn btn-ghost" @click="dismissDefaultApps">不再提示</button>
+    </div>
+
+    <nav v-if="compactLayout" class="compact-panes" aria-label="窄窗口面板">
+      <button
+        class="btn btn-ghost"
+        type="button"
+        aria-controls="note-navigation"
+        :aria-pressed="visibleCompactPane === 'navigation'"
+        @click="showCompactNavigation"
+      >
+        导航
+      </button>
+      <button
+        class="btn btn-ghost"
+        type="button"
+        aria-controls="note-list"
+        :aria-pressed="visibleCompactPane === 'notes'"
+        @click="showCompactNotes"
+      >
+        笔记
+      </button>
+      <button
+        class="btn btn-ghost"
+        type="button"
+        aria-controls="note-editor"
+        :aria-pressed="visibleCompactPane === 'editor'"
+        :disabled="!session.path"
+        @click="showCompactEditor"
+      >
+        正文
+      </button>
+    </nav>
+    <div
+      class="main-grid"
+      :class="{ 'sidebar-collapsed': sidebarCollapsed, 'compact-layout': compactLayout }"
+      :data-compact-pane="visibleCompactPane"
+    >
+      <SidebarNav
+        id="note-navigation"
+        ref="sidebar"
+        v-model:outline-display-mode="session.outlineDisplayMode"
+        :collapsed="sidebarCollapsed"
+        :outline="outline"
+        :active-outline-position="activeOutlinePosition"
+        :outline-document-key="outlineDocumentKey"
+        :outline-collapsed-by-document="session.outlineCollapsedByDocument"
+        :outline-markdown="outline ? session.content : undefined"
+        :outline-section-siblings="outlineSiblings"
+        @show-folders="showFolders"
+        @show-note-list="showCompactNotes"
+        @jump-to-heading="jumpToOutlineHeading"
+        @outline-focus-origin="editorPane?.rememberOutlineOrigin($event)"
+        @move-outline-section="moveOutlineSection"
+      />
+      <NoteListPane
+        id="note-list"
+        ref="noteList"
+        @opened-note="showCompactEditor"
+        @opened-from-search="focusSearchResult"
+        @created-from-template="focusCreatedTemplate"
+      />
+      <EditorPane
+        id="note-editor"
+        ref="editorPane"
+        :track-outline="
+          outlineDocumentKey !== null &&
+          (compactLayout ? visibleCompactPane === 'editor' : revealOutline)
+        "
+        @outline-position="onOutlinePosition"
+        @statistics="updateWritingStatistics"
+      />
+    </div>
+
+    <footer class="statusbar">
+      <span class="status-item status-workspace">
+        <span class="status-dot" :class="{ ok: workspace.configured }" />
+        {{ workspace.configured ? "工作区已连接" : "未配置工作区" }}
+      </span>
+      <span class="status-item status-note-count">{{ workspace.notes.length }} 篇笔记</span>
+      <span v-if="session.path" class="status-item">
+        <span class="save-dot" :class="session.saveState" />
+        {{ saveLabel }}
+      </span>
+      <WritingStatisticsButton
+        v-if="writingStatistics"
+        :key="outlineDocumentKey ?? undefined"
+        v-model="session.writingStatisticsMetric"
+        :statistics="writingStatistics"
+      />
+      <span v-if="workspace.selectedPath" class="status-item mono status-path">
+        {{ workspace.selectedPath }}
+      </span>
+      <span class="status-spacer" />
+      <span class="status-item status-secondary">GitHub / Gitee 手动同步</span>
+      <span class="status-item status-secondary mono">{{ app.quickCaptureShortcut }}</span>
+      <WindowZoomIndicator />
+      <span class="status-item">v{{ app.version }}</span>
+    </footer>
+    <QuickOpenDialog
+      :open="quickOpenTarget !== null"
+      :busy="quickOpening"
+      :notes="quickOpenNotes"
+      :headings="quickOpenHeadings"
+      @select="openQuickNote"
+      @select-heading="jumpToQuickHeading"
+      @close="closeQuickOpen"
+    />
+  </div>
+</template>
+
+<style scoped>
+.app-shell {
+  display: flex;
+  height: 100vh;
+  flex-direction: column;
+  background: var(--color-bg);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 50px;
+  flex-shrink: 0;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+/* 顶栏按钮不换行、不被压缩，窄窗口下优先隐藏冗余信息。 */
+.topbar .btn,
+.topbar .icon-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px;
+}
+
+.brand-mark {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 7px;
+  background: var(--color-accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.brand-name {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+}
+
+.workspace-picker {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.workspace-select {
+  max-width: 190px;
+  padding: 5px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.topbar-spacer {
+  flex: 1;
+}
+
+.app-error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px var(--space-4);
+  border-bottom: 1px solid var(--color-danger-border);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  font-size: 12px;
+}
+
+.app-error :deep(svg) {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.app-error-message,
+.app-error-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.app-error-message {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.app-error-actions {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.app-error code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 6%);
+  font-size: 11px;
+}
+
+.app-error .btn {
+  color: var(--color-danger);
+}
+
+.app-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px var(--space-4);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.app-notice :deep(svg) {
+  width: 15px;
+  height: 15px;
+}
+
+.app-notice .btn {
+  margin-left: auto;
+}
+
+.app-notice .btn + .btn {
+  margin-left: 0;
+}
+
+.main-grid {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: 208px 286px minmax(0, 1fr);
+}
+
+.main-grid.sidebar-collapsed {
+  grid-template-columns: 64px 286px minmax(0, 1fr);
+}
+
+.compact-panes {
+  display: flex;
+  flex-shrink: 0;
+  gap: var(--space-1);
+  padding: 2px var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.compact-panes .btn {
+  min-height: 26px;
+  padding-block: 2px;
+}
+
+.compact-panes [aria-pressed="true"] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.main-grid.compact-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.compact-layout[data-compact-pane="navigation"] > :not(#note-navigation),
+.compact-layout[data-compact-pane="notes"] > :not(#note-list),
+.compact-layout[data-compact-pane="editor"] > :not(#note-editor) {
+  display: none;
+}
+
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 28px;
+  flex-shrink: 0;
+  padding: 0 var(--space-3);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.status-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.status-path {
+  overflow: hidden;
+  max-width: 360px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+  opacity: 0.5;
+}
+
+.status-dot.ok {
+  background: var(--color-success);
+  opacity: 1;
+}
+
+.save-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+}
+
+.save-dot.saved {
+  background: var(--color-success);
+}
+
+.save-dot.dirty,
+.save-dot.saving {
+  background: var(--color-warning);
+}
+
+.save-dot.error,
+.save-dot.conflict {
+  background: var(--color-danger);
+}
+
+.status-spacer {
+  flex: 1;
+}
+
+@media (max-width: 1024px) {
+  .brand-name {
+    display: none;
+  }
+
+  .workspace-select {
+    max-width: 130px;
+  }
+
+  .main-grid {
+    grid-template-columns: 180px 252px minmax(0, 1fr);
+  }
+
+  .main-grid.sidebar-collapsed {
+    grid-template-columns: 60px 252px minmax(0, 1fr);
+  }
+
+  .status-path {
+    max-width: 220px;
+  }
+}
+
+@media (max-width: 700px) {
+  .topbar {
+    height: 40px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .topbar-spacer {
+    display: none;
+  }
+
+  .statusbar {
+    gap: var(--space-2);
+    white-space: nowrap;
+  }
+
+  .status-secondary,
+  .status-path {
+    display: none;
+  }
+
+  .compact-layout :deep(.sidebar) {
+    overflow-y: auto;
+  }
+
+  .compact-layout :deep(.sidebar-section),
+  .compact-layout :deep(.document-outline) {
+    flex: 1 0 auto;
+  }
+
+  .compact-layout :deep(.editor-toolbar) {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+
+  .compact-layout :deep(.editor-toolbar > *) {
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 700px) and (min-height: 341px) {
+  .topbar {
+    height: auto;
+    min-height: 40px;
+    flex-wrap: wrap;
+    padding-block: var(--space-1);
+  }
+}
+
+@media (max-width: 400px) {
+  .status-workspace,
+  .status-note-count {
+    display: none;
+  }
+}
+
+@media (max-width: 700px) and (max-height: 340px) {
+  .app-notice {
+    display: none;
+  }
+
+  .statusbar {
+    height: 22px;
+  }
+
+  .compact-layout :deep(.editor-header) {
+    padding-block: 4px;
+  }
+
+  .compact-layout :deep(.editor-title-block .mono) {
+    display: none;
+  }
+}
+</style>

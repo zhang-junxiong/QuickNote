@@ -1,0 +1,276 @@
+:root {
+  color-scheme: light;
+  color: #20242d;
+  background: #fff;
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 15px;
+  line-height: 1.75;
+}
+
+body {
+  margin: 0;
+}
+
+.qn-export-document {
+  box-sizing: border-box;
+  max-width: 78ch;
+  margin-inline: auto;
+  padding: 2.5rem clamp(1rem, 5vw, 3rem);
+  overflow-wrap: anywhere;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  line-height: 1.3;
+  margin-block: 1.8em 0.55em;
+  scroll-margin-block-start: 1rem;
+}
+
+h1:first-child,
+h2:first-child {
+  margin-block-start: 0;
+}
+
+.qn-export-heading-number,
+.qn-export-contents-number {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+p {
+  margin-block: 0.65em 1em;
+}
+
+mark {
+  color: #312508;
+  background-color: #f8e6a4;
+  border-radius: 0.15em;
+  print-color-adjust: exact;
+}
+
+a[href] {
+  color: #254da1;
+  text-underline-offset: 0.15em;
+}
+
+blockquote {
+  margin-inline: 0;
+  padding: 0.15em 1em;
+  border-inline-start: 0.25em solid #b4bdcb;
+  color: #485264;
+}
+
+pre,
+code {
+  background: #f2f4f7;
+  font-family: Consolas, "Microsoft YaHei", monospace;
+}
+
+code {
+  padding: 0.1em 0.25em;
+}
+
+pre {
+  padding: 0.8em 1em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 0.35em;
+}
+
+pre code {
+  padding: 0;
+}
+
+hr {
+  margin-block: 2em;
+  border: 0;
+  border-top: 1px solid #b4bdcb;
+}
+
+img {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+.qn-image-missing {
+  color: #4c586a;
+  font-size: 0.92em;
+}
+
+.qn-export-footnotes {
+  margin-block-start: 2em;
+  padding-block-start: 0.75em;
+  border-top: 1px solid #b4bdcb;
+}
+
+.qn-export-footnotes h2 {
+  margin-block-start: 0;
+}
+
+.qn-export-footnote-returns {
+  margin-block: 0.2em 0.6em;
+}
+
+.qn-export-footnote-returns a {
+  padding-inline: 0.2em;
+}
+
+.qn-math-block,
+.qn-export-diagram {
+  margin: 1.2em 0;
+  text-align: center;
+}
+
+.qn-math-block {
+  overflow-x: auto;
+}
+
+:is(ol, ul) ol {
+  list-style-type: lower-alpha;
+}
+
+:is(ol, ul) :is(ol, ul) ol {
+  list-style-type: lower-roman;
+}
+
+:is(ol, ul) ul {
+  list-style-type: circle;
+}
+
+:is(ol, ul) :is(ol, ul) ul {
+  list-style-type: square;
+}
+
+table {
+  width: 100%;
+  margin-block: 1.1em;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  min-width: 2ch;
+  padding: 0.4em 0.6em;
+  border: 1px solid #b4bdcb;
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+th {
+  background: #f2f4f7;
+}
+
+.qn-export-toc {
+  margin-block: 1.2em;
+  padding: 0.6em 1em;
+  border: 1px solid #b4bdcb;
+  border-radius: 0.35em;
+}
+
+.qn-export-toc p {
+  margin-block: 0 0.25em;
+  font-weight: 650;
+}
+
+.qn-export-toc ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.qn-toc-level-1 {
+  padding-inline-start: 1.2em;
+}
+.qn-toc-level-2 {
+  padding-inline-start: 2.4em;
+}
+.qn-toc-level-3 {
+  padding-inline-start: 3.6em;
+}
+.qn-toc-level-4 {
+  padding-inline-start: 4.8em;
+}
+.qn-toc-level-5 {
+  padding-inline-start: 6em;
+}
+
+.qn-export-page-break {
+  display: none;
+}
+
+@media print {
+  .qn-export-document {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    font-size: 11pt;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    break-after: avoid-page;
+  }
+
+  /* Clip displaced headings so Chromium does not collect their text twice for bookmarks. */
+  [data-pdf-bookmarks] :is(h1, h2, h3, h4, h5, h6) {
+    overflow: clip;
+  }
+
+  .qn-export-page-break {
+    display: block;
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .qn-export-heading-page-start {
+    page-break-before: always;
+    break-before: page;
+  }
+
+  .qn-export-anchor-only {
+    display: contents;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr,
+  img,
+  .qn-math-block,
+  .qn-export-diagram {
+    break-inside: avoid-page;
+  }
+
+  .qn-export-diagram img {
+    max-height: 250mm;
+  }
+
+  .qn-math-block {
+    overflow: visible;
+  }
+
+  math mtext {
+    font-family: "Microsoft YaHei", sans-serif;
+  }
+
+  a[href] {
+    color: inherit;
+  }
+
+  p,
+  li {
+    orphans: 2;
+    widows: 2;
+  }
+}

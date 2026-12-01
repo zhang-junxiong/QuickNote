@@ -1,0 +1,31 @@
+# 依赖与构建产物
+node_modules/
+dist/
+target/
+src-tauri/target/
+src-tauri/gen/
+
+# 测试与工具产物
+coverage/
+*.log
+.vite/
+
+# 本地环境
+.env
+.env.local
+.env.*.local
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# 技术验证 PoC 的构建产物（保留源码、报告与 artifacts 证据）
+spike/*/node_modules/
+spike/*/dist/
+spike/*/target/
+spike/*/src-tauri/target/
+spike/*/.vite/
+spike/*/artifacts/*.log

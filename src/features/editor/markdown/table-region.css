@@ -1,0 +1,45 @@
+.cm-table-selection-status {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.cm-table-grid :is(th, td)[data-table-region] {
+  position: relative;
+  background-color: var(--color-accent-soft);
+}
+
+.cm-table-grid :is(th, td)[data-table-region]::after {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  border: 0 solid var(--color-accent);
+  content: "";
+  pointer-events: none;
+}
+
+.cm-table-grid :is(th, td)[data-table-region~="top"]::after {
+  border-top-width: 2px;
+}
+
+.cm-table-grid :is(th, td)[data-table-region~="bottom"]::after {
+  border-bottom-width: 2px;
+}
+
+.cm-table-grid :is(th, td)[data-table-region~="left"]::after {
+  border-left-width: 2px;
+}
+
+.cm-table-grid :is(th, td)[data-table-region~="right"]::after {
+  border-right-width: 2px;
+}
+
+.cm-table-reordering .cm-table-grid [data-table-region]::after {
+  display: none;
+}
+
+@media (forced-colors: active) {
+  .cm-table-grid :is(th, td)[data-table-region]::after {
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
+}

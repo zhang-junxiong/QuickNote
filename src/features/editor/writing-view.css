@@ -1,0 +1,16 @@
+.qn-writing-focus:focus-within:not(:has(.qn-find:focus-within))
+  .cm-content
+  > :is(.cm-line, .cm-table-widget, .qn-document-contents):not(
+    .qn-writing-active-line,
+    :focus-within
+  ),
+.qn-writing-focus:has(:is(.cm-table-widget, .qn-document-contents):focus-within)
+  .cm-content
+  > .cm-line {
+  opacity: 0.42;
+}
+
+.qn-writing-typewriter.cm-editor .cm-content {
+  padding-block-start: max(28px, calc(var(--qn-typewriter-half-height, 0px) - 0.5lh));
+  padding-block-end: max(120px, calc(var(--qn-typewriter-half-height, 0px) - 0.5lh));
+}

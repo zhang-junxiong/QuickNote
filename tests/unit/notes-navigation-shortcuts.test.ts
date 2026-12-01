@@ -1,0 +1,471 @@
+import { invoke } from "@tauri-apps/api/core";
+import { createPinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp, nextTick, type App, type SetupContext } from "vue";
+import { createMemoryHistory, createRouter } from "vue-router";
+import MainWindow from "@/features/notes/MainWindow.vue";
+import { documentHeadings } from "@/features/notes/document-outline";
+import { rankQuickOpenNotes } from "@/features/notes/quick-open";
+import { useAppStore } from "@/stores/app";
+import { useNoteSessionStore } from "@/stores/note-session";
+import { useWorkspaceStore } from "@/stores/workspace";
+import type { NoteSummary, SearchOptions } from "@/types/api";
+
+const editor = vi.hoisted(() => ({
+  focus: vi.fn(),
+  jumpToHeading: vi.fn(),
+  openSearch: vi.fn(),
+  revealSearchMatch: vi.fn(),
+  prepareHeadingNavigation: vi.fn(),
+}));
+const flushTable = vi.hoisted(() => vi.fn(() => true));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@/features/editor/markdown/table-widget", () => ({ flushActiveTableEdit: flushTable }));
+vi.mock("@/features/editor/EditorPane.vue", async () => {
+  const { h } = await import("vue");
+  return {
+    default: {
+      setup(_props: unknown, { expose }: SetupContext) {
+        expose(editor);
+        return () => h("div", { class: "test-editor" });
+      },
+    },
+  };
+});
+
+function note(relativePath: string, lastOpenedAt: string | null = null): NoteSummary {
+  return {
+    relativePath,
+    title: "正文标题",
+    modifiedAt: null,
+    size: 2,
+    pinned: false,
+    lastOpenedAt,
+  };
+}
+
+const first = note("项目/会议安排.md", "2026-11-27T10:00:00+08:00");
+const second = note("资料/API 手册.markdown", "2026-11-25T10:00:00+08:00");
+const documentContent = "# 第一层\r\n正文 😀\r\n### 第二标题 ###\r\n";
+const searchMatch = { from: 6, to: 11, text: "正文 😀" };
+const regexQuery = "正文\\s+.";
+
+it("快速打开按文件名和路径匹配，空搜索按最近打开排序", () => {
+  const notes = [second, first];
+  expect(rankQuickOpenNotes(notes, "")).toEqual([first, second]);
+  expect(rankQuickOpenNotes(notes, "ＡｐＩ")).toEqual([second]);
+  expect(rankQuickOpenNotes(notes, "会安")).toEqual([first]);
+  expect(rankQuickOpenNotes(notes, "资料\\api")).toEqual([second]);
+  expect(rankQuickOpenNotes(notes, "正文标题")).toEqual([]);
+});
+
+it("大纲使用 Markdown 标题，排除代码块内容并正确定位 CRLF 文档", () => {
+  const content = [
+    "简介",
+    "====",
+    "",
+    "~~~markdown",
+    "# 不是标题",
+    "~~~",
+    "",
+    "## 标题 😀 ###",
+  ].join("\r\n");
+  expect(documentHeadings(content)).toEqual([
+    { position: 0, level: 1, text: "简介" },
+    { position: content.replace(/\r\n/g, "\n").indexOf("## 标题"), level: 2, text: "标题 😀" },
+  ]);
+});
+
+function key(target: EventTarget, key: string, options: KeyboardEventInit = {}) {
+  target.dispatchEvent(
+    new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options }),
+  );
+}
+
+function quickOpenInput() {
+  const input = document.querySelector<HTMLInputElement>('[aria-label="按文件名或路径查找笔记"]');
+  if (!input) throw new Error("没有打开快速打开窗口");
+  return input;
+}
+
+describe("工作区导航快捷键", () => {
+  let app: App;
+  let appStore: ReturnType<typeof useAppStore>;
+  let workspace: ReturnType<typeof useWorkspaceStore>;
+  let session: ReturnType<typeof useNoteSessionStore>;
+  let noteReadHold: Promise<void> | undefined;
+
+  beforeEach(async () => {
+    noteReadHold = undefined;
+    flushTable.mockReturnValue(true);
+    editor.revealSearchMatch.mockReset().mockReturnValue(true);
+    editor.prepareHeadingNavigation.mockReset().mockReturnValue(null);
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      switch (command) {
+        case "workspace_get_status":
+          return { configured: true, root: "C:/notes", id: "ws-a", exists: true };
+        case "note_list":
+          return [first, second];
+        case "workspace_list":
+        case "trash_list":
+        case "recovery_list":
+          return [];
+        case "workspace_scan":
+          return {
+            root: "C:/notes",
+            entries: ["项目", "项目/子文件夹", "资料"].map((relativePath) => ({
+              relativePath,
+              name: relativePath.split("/").at(-1),
+              isDir: true,
+              size: 0,
+              modifiedAt: null,
+            })),
+            truncated: false,
+            warnings: [],
+          };
+        case "config_update":
+          return {
+            theme: "light",
+            editorFontSize: 15,
+            sidebarCollapsed: false,
+            quickCaptureShortcut: "Ctrl+Shift+N",
+          };
+        case "search_query":
+          if (
+            args &&
+            "query" in args &&
+            args.query === regexQuery &&
+            (args.options as SearchOptions | undefined)?.regexp
+          ) {
+            return [
+              {
+                ...first,
+                title: "联络 正文 甲",
+                titleMatch: { from: 3, to: 7 },
+                snippet: "前 😀 正文 😀 后",
+                snippetMatch: { from: 5, to: 10 },
+                matchInTitle: true,
+                contentMatch: searchMatch,
+              },
+            ];
+          }
+          return args && "query" in args && args.query === "正文"
+            ? [{ ...first, snippet: "İ 正文 😀", matchInTitle: false, contentMatch: searchMatch }]
+            : [{ ...first, snippet: "会议纪要", matchInTitle: true }];
+        case "note_read":
+          await noteReadHold;
+          return {
+            relativePath: args && "relativePath" in args ? args.relativePath : "",
+            content: documentContent,
+            revision: "rev1",
+            modifiedAt: null,
+          };
+        default:
+          return undefined;
+      }
+    });
+    const pinia = createPinia();
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/", component: MainWindow }],
+    });
+    await router.push("/");
+    const host = document.createElement("div");
+    document.body.append(host);
+    app = createApp(MainWindow).use(pinia).use(router);
+    appStore = useAppStore(pinia);
+    workspace = useWorkspaceStore(pinia);
+    session = useNoteSessionStore(pinia);
+    app.mount(host);
+    await vi.waitFor(() => expect(workspace.notes).toHaveLength(2));
+  });
+
+  afterEach(() => {
+    session.reset();
+    app.unmount();
+    document.body.replaceChildren();
+  });
+
+  it("Ctrl+P 跳转使用本次打开时的编辑器正文和标题位置", async () => {
+    expect(await session.open(first.relativePath)).toBe(true);
+    workspace.selectNote(first.relativePath);
+    await nextTick();
+    const markdown = "# 编辑器中的新标题\n\n## 另一个标题";
+    const jump = vi.fn(() => true);
+    editor.prepareHeadingNavigation.mockReturnValue({ markdown, jump, restoreFocus: vi.fn() });
+    key(window, "p", { ctrlKey: true });
+    await vi.waitFor(() => expect(document.activeElement).toBe(quickOpenInput()));
+    const input = quickOpenInput();
+    input.value = "@另一个";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    expect(input.getAttribute("aria-label")).toBe("搜索当前文档标题");
+    key(input, "Enter");
+    expect(jump).toHaveBeenCalledExactlyOnceWith(markdown.indexOf("## 另一个标题"));
+    await nextTick();
+    expect(session.path).toBe(first.relativePath);
+    expect(session.content).toBe(documentContent);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[aria-label="搜索当前文档标题"]')).toBeNull(),
+    );
+  });
+
+  it("Ctrl+P 按箭头和 Enter 打开工作区文件，保留文件夹筛选", async () => {
+    workspace.selectFolder("项目");
+    key(window, "p", { ctrlKey: true });
+    await vi.waitFor(() => expect(document.activeElement).toBe(quickOpenInput()));
+    const input = quickOpenInput();
+    key(input, "ArrowDown");
+    await nextTick();
+    expect(input.getAttribute("aria-activedescendant")).toBe("quick-open-option-1");
+    key(input, "Enter");
+    await vi.waitFor(() => expect(workspace.selectedPath).toBe(second.relativePath));
+    expect(session.workspaceId).toBe("ws-a");
+    expect(workspace.selectedFolder).toBe("项目");
+    expect(invoke).not.toHaveBeenCalledWith("search_query", expect.anything());
+    expect(editor.focus).toHaveBeenCalledOnce();
+  });
+
+  it("输入法组合期间 Esc 和 Enter 由输入法处理，结束后 Esc 恢复焦点", async () => {
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="快速打开笔记"]')!;
+    trigger.focus();
+    trigger.click();
+    await vi.waitFor(() => expect(document.activeElement).toBe(quickOpenInput()));
+    const input = quickOpenInput();
+    input.dispatchEvent(new CompositionEvent("compositionstart"));
+    key(input, "Enter");
+    key(input, "Escape");
+    await nextTick();
+    expect(document.activeElement).toBe(input);
+    expect(session.path).toBeNull();
+    input.dispatchEvent(new CompositionEvent("compositionend"));
+    key(input, "Escape");
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("跨笔记快捷键搜索整个工作区，正文查找从侧栏打开", async () => {
+    expect(await session.open(first.relativePath)).toBe(true);
+    workspace.selectFolder("项目");
+    const target = document.querySelector(".test-editor")!;
+    const editorKeymap = vi.fn((event: Event) => event.preventDefault());
+    target.addEventListener("keydown", editorKeymap);
+    key(target, "f", { ctrlKey: true, shiftKey: true });
+    await vi.waitFor(() =>
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("搜索标题与正文"),
+    );
+    expect(editorKeymap).not.toHaveBeenCalled();
+    expect(workspace.selectedFolder).toBeNull();
+    key(document.activeElement!, "f", { ctrlKey: true });
+    expect(editor.openSearch).not.toHaveBeenCalled();
+    const sidebar = document.querySelector(".sidebar")!;
+    key(sidebar, "f", { ctrlKey: true });
+    expect(editor.openSearch).toHaveBeenCalledWith(false);
+    key(sidebar, "h", { ctrlKey: true });
+    expect(editor.openSearch).toHaveBeenCalledWith(true);
+  });
+
+  it.each(["点击", "回车"])("跨笔记搜索用%s打开结果时定位正文，并保留搜索", async (action) => {
+    const input = document.querySelector<HTMLInputElement>('[aria-label="搜索标题与正文"]')!;
+    input.value = "正文";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    if (action === "回车") key(input, "Enter");
+    else {
+      await vi.waitFor(() =>
+        expect(document.querySelector(".note-snippet mark")?.textContent).toBe("正文"),
+      );
+      expect(document.querySelector(".note-snippet")?.textContent).toBe("İ 正文 😀");
+      document.querySelector<HTMLButtonElement>(".note-item")!.click();
+    }
+    await vi.waitFor(() =>
+      expect(editor.revealSearchMatch).toHaveBeenCalledExactlyOnceWith(searchMatch),
+    );
+    expect(session.path).toBe(first.relativePath);
+    expect(workspace.searchQuery).toBe("正文");
+  });
+
+  it("仅匹配文件名时打开笔记并保留其正文选区", async () => {
+    const search = document.querySelector<HTMLInputElement>('[aria-label="搜索标题与正文"]')!;
+    search.value = "会议";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    key(search, "Enter");
+    await vi.waitFor(() => expect(session.path).toBe(first.relativePath));
+    await nextTick();
+    expect(editor.revealSearchMatch).not.toHaveBeenCalled();
+  });
+
+  it("正则搜索使用服务端的预览范围与正文位置", async () => {
+    key(window, "f", { ctrlKey: true, shiftKey: true });
+    const input = document.querySelector<HTMLInputElement>('[aria-label="搜索标题与正文"]')!;
+    await vi.waitFor(() => expect(document.activeElement).toBe(input));
+    const toggle = document.querySelector<HTMLButtonElement>('[aria-label="正则表达式"]')!;
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    input.value = regexQuery;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    toggle.click();
+
+    await vi.waitFor(() => {
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(document.querySelector(".note-title mark")?.textContent).toBe("正文 甲");
+      expect(document.querySelector(".note-snippet mark")?.textContent).toBe("正文 😀");
+    });
+    expect(document.querySelector(".note-snippet")?.textContent).toBe("前 😀 正文 😀 后");
+    expect(invoke).toHaveBeenCalledWith(
+      "search_query",
+      expect.objectContaining({
+        query: regexQuery,
+        options: { caseSensitive: false, wholeWord: false, regexp: true },
+      }),
+    );
+    key(input, "Enter");
+    await vi.waitFor(() =>
+      expect(editor.revealSearchMatch).toHaveBeenCalledExactlyOnceWith(searchMatch),
+    );
+    const clear = document.querySelector<HTMLButtonElement>('[aria-label="清空搜索"]')!;
+    clear.focus();
+    clear.click();
+    await nextTick();
+    expect(input.value).toBe("");
+    expect(document.activeElement).toBe(input);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("等待打开笔记时更改搜索选项不会定位旧结果", async () => {
+    const input = document.querySelector<HTMLInputElement>('[aria-label="搜索标题与正文"]')!;
+    input.value = "正文";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(document.querySelector(".note-snippet mark")).not.toBeNull());
+    let finishRead!: () => void;
+    noteReadHold = new Promise<void>((resolve) => {
+      finishRead = resolve;
+    });
+    try {
+      document.querySelector<HTMLButtonElement>(".note-item")!.click();
+      await vi.waitFor(() => expect(session.loading).toBe(true));
+      const toggle = document.querySelector<HTMLButtonElement>('[aria-label="区分大小写"]')!;
+      toggle.click();
+      await vi.waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
+    } finally {
+      finishRead();
+    }
+    await vi.waitFor(() => expect(session.path).toBe(first.relativePath));
+    await nextTick();
+    expect(editor.revealSearchMatch).not.toHaveBeenCalled();
+  });
+
+  it("Ctrl+Shift+1 打开大纲，点击标题跳转到编辑器中的正确位置", async () => {
+    expect(await session.open(first.relativePath)).toBe(true);
+    key(window, "!", { code: "Digit1", ctrlKey: true, shiftKey: true });
+    await nextTick();
+    const outline = document.querySelector('[aria-label="文档大纲"]');
+    expect(outline?.textContent).toContain("第二标题");
+    const headings = outline?.querySelectorAll<HTMLButtonElement>(".heading-button");
+    headings?.[1]?.click();
+    expect(editor.jumpToHeading).toHaveBeenCalledWith(
+      documentContent.replace(/\r\n/g, "\n").indexOf("### 第二标题"),
+    );
+    key(window, "!", { code: "Digit1", ctrlKey: true, shiftKey: true });
+    await nextTick();
+    expect(document.querySelector('[aria-label="文档大纲"]')).toBeNull();
+  });
+
+  it("Ctrl+Shift+2 聚焦笔记列表并保留当前搜索和文件夹筛选", async () => {
+    expect(await session.open(first.relativePath)).toBe(true);
+    workspace.selectNote(first.relativePath);
+    workspace.selectFolder("项目");
+    await nextTick();
+    const search = document.querySelector<HTMLInputElement>(
+      '[aria-label="搜索当前文件夹的标题与正文"]',
+    )!;
+    search.value = "会议";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(workspace.searchHits).toHaveLength(1));
+    key(window, "!", { code: "Digit1", ctrlKey: true, shiftKey: true });
+    await nextTick();
+
+    key(window, "@", { code: "Digit2", ctrlKey: true, shiftKey: true });
+    await vi.waitFor(() => expect(document.activeElement?.matches(".note-item.active")).toBe(true));
+    expect(document.querySelector('[aria-label="文档大纲"]')).toBeNull();
+    expect(search.value).toBe("会议");
+    expect(workspace.viewMode).toBe("search");
+    expect(workspace.searchQuery).toBe("会议");
+    expect(workspace.selectedFolder).toBe("项目");
+    expect(session.path).toBe(first.relativePath);
+  });
+
+  it("Ctrl+Shift+3 展开文件夹树并聚焦已选目录，不打开其他笔记", async () => {
+    expect(await session.open(first.relativePath)).toBe(true);
+    workspace.selectNote(first.relativePath);
+    workspace.selectFolder("项目/子文件夹");
+    appStore.sidebarCollapsed = true;
+    await nextTick();
+    expect(document.querySelector(".sidebar")?.classList.contains("collapsed")).toBe(true);
+
+    key(window, "#", { code: "Digit3", ctrlKey: true, shiftKey: true });
+    await vi.waitFor(() =>
+      expect(document.activeElement?.getAttribute("title")).toBe("项目/子文件夹"),
+    );
+    expect(document.querySelector(".sidebar")?.classList.contains("collapsed")).toBe(false);
+    expect(workspace.currentWorkspaceId).toBe("ws-a");
+    expect(workspace.selectedFolder).toBe("项目/子文件夹");
+    expect(session.path).toBe(first.relativePath);
+    expect(invoke).toHaveBeenCalledWith("config_update", { patch: { sidebarCollapsed: false } });
+  });
+
+  it("Ctrl+Shift+3 重新展开已选目录手动折叠的父目录", async () => {
+    const selectedFolder = "项目/子文件夹";
+    const folderButton = () =>
+      document.querySelector<HTMLButtonElement>(`.folder-select[title="${selectedFolder}"]`);
+    folderButton()!.click();
+    await nextTick();
+    const parentToggle = document
+      .querySelector('.folder-select[title="项目"]')!
+      .parentElement!.querySelector<HTMLButtonElement>(".chevron")!;
+    parentToggle.click();
+    workspace.selectNote(first.relativePath);
+    await nextTick();
+    expect(folderButton()).toBeNull();
+    expect(workspace.selectedFolder).toBe(selectedFolder);
+
+    key(window, "#", { code: "Digit3", ctrlKey: true, shiftKey: true });
+    await vi.waitFor(() => expect(parentToggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(document.activeElement).toBe(folderButton());
+    expect(workspace.selectedFolder).toBe(selectedFolder);
+  });
+
+  it("组字或模态框活动时，笔记列表和文件夹树快捷键不会移动焦点", async () => {
+    appStore.sidebarCollapsed = true;
+    const button = document.querySelector<HTMLButtonElement>('button[aria-label="快速打开笔记"]')!;
+    button.focus();
+    key(button, "@", { code: "Digit2", ctrlKey: true, shiftKey: true, isComposing: true });
+    expect(document.activeElement).toBe(button);
+
+    button.click();
+    await vi.waitFor(() => expect(document.activeElement).toBe(quickOpenInput()));
+    key(quickOpenInput(), "#", { code: "Digit3", ctrlKey: true, shiftKey: true });
+    await nextTick();
+    expect(appStore.sidebarCollapsed).toBe(true);
+    expect(document.activeElement).toBe(quickOpenInput());
+  });
+
+  it("未提交的表格输入阻止快速打开、跨笔记搜索和大纲跳转", async () => {
+    expect(await session.open(first.relativePath)).toBe(true);
+    key(window, "!", { code: "Digit1", ctrlKey: true, shiftKey: true });
+    await nextTick();
+    const heading = document.querySelector<HTMLButtonElement>(".heading-button")!;
+    flushTable.mockReturnValue(false);
+
+    key(window, "p", { ctrlKey: true });
+    key(window, "F", { ctrlKey: true, shiftKey: true });
+    key(window, "@", { code: "Digit2", ctrlKey: true, shiftKey: true });
+    key(window, "#", { code: "Digit3", ctrlKey: true, shiftKey: true });
+    heading.click();
+    await nextTick();
+    expect(document.querySelector('[aria-label="按文件名或路径查找笔记"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("aria-label")).not.toBe("搜索标题与正文");
+    expect(document.querySelector('[aria-label="文档大纲"]')).not.toBeNull();
+    expect(editor.jumpToHeading).not.toHaveBeenCalled();
+    expect(session.path).toBe(first.relativePath);
+  });
+});
