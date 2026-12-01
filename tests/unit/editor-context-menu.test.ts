@@ -233,6 +233,46 @@ function item(label: string) {
   return button;
 }
 
+it("正文链接从右键编辑时，取消保留反向选区，改地址可一次撤销", async () => {
+  const source = "# 原章\r\n\r\n左 [检查章节](#原章) 右  \r\n\r\n## 新章\r\n";
+  const { view, model, linkPicker } = open(source, false, true);
+  linkPicker.value = { notes: [] };
+  await nextTick();
+  const start = view.state.doc.toString().indexOf("查章节");
+  const original = EditorSelection.single(start + 3, start);
+  view.dispatch({ selection: original });
+  async function editLink() {
+    expect(press(view.contentDOM, "F10", true)).toBe(true);
+    await nextTick();
+    item("编辑链接").click();
+    return vi.waitFor(() => {
+      const dialog = document.querySelector<HTMLDialogElement>(
+        'dialog[open][aria-label="编辑链接"]',
+      );
+      expect(dialog).not.toBeNull();
+      return dialog!;
+    });
+  }
+  const canceled = await editLink();
+  canceled.dispatchEvent(new Event("cancel", { cancelable: true }));
+  await nextTick();
+  expect(view.state.selection.eq(original)).toBe(true);
+  expect(model.value).toBe(source);
+
+  const dialog = await editLink();
+  const chapters = dialog.querySelector("select")!;
+  await vi.waitFor(() => expect(chapters.options.length).toBe(3));
+  chapters.value = "#" + encodeURIComponent("新章");
+  chapters.dispatchEvent(new Event("change", { bubbles: true }));
+  await nextTick();
+  dialog.querySelector<HTMLButtonElement>("button[type=submit]")!.click();
+  await nextTick();
+  expect(model.value).toBe(source.replace("](#原章)", `](#${encodeURIComponent("新章")})`));
+  expect(view.state.selection.main.anchor).toBeGreaterThan(view.state.selection.main.head);
+  expect(undo(view)).toBe(true);
+  expect(model.value).toBe(source);
+});
+
 async function paletteInput() {
   return vi.waitFor(() => {
     const input = document.querySelector<HTMLInputElement>('[aria-label="搜索编辑命令"]');
@@ -1811,6 +1851,35 @@ it("为编辑中的表格库外 Markdown 链接显示打开入口", async () => 
   expect(context(cell)).toBe(true);
   await nextTick();
   expect(item("打开链接").textContent).toContain("Alt+Enter");
+  expect(model.value).toBe(source);
+});
+
+it.each(["#二", "#一"])("右键单元格第二个预览链接只编辑被点到的一处（%s）", async (second) => {
+  const source = `# 章节\n\n| 说明 |\n| --- |\n| 前 [甲](#一) 中 [**乙**](${second}) 后 |\n`;
+  const { view, model, linkPicker } = open(source, false, true);
+  linkPicker.value = { notes: [] };
+  const clicked = await vi.waitFor(() => {
+    const result = view.dom.querySelector<HTMLElement>(".cm-table-cell-preview a strong");
+    expect(result?.textContent).toBe("乙");
+    return result!;
+  });
+  expect(context(clicked)).toBe(true);
+  await nextTick();
+  item("插入或编辑链接").click();
+  const dialog = await vi.waitFor(() => {
+    const result = document.querySelector<HTMLDialogElement>(".link-picker[open]");
+    expect(result).not.toBeNull();
+    return result!;
+  });
+  expect(dialog.getAttribute("aria-label")).toBe("编辑链接");
+  const text = dialog.querySelector<HTMLInputElement>("label input")!;
+  expect(text.value).toBe("乙");
+  text.value = "丙";
+  text.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(model.value).toBe(source.replace("**乙**", "丙")));
+  expect(undo(view)).toBe(true);
   expect(model.value).toBe(source);
 });
 

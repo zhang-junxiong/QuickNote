@@ -30,6 +30,7 @@ import {
   prepareTableLinkEdit,
   tableLinkAtSelection,
   tableLinkReferenceKeyAtSelection,
+  tablePreviewLinkCaret,
   type EditorLinkRequest,
 } from "./link-picker-edit";
 import { referenceKey } from "./link-utils";
@@ -171,6 +172,7 @@ const cellPasteProviders = new WeakMap<
 const cellPlainPasteProviders = new WeakMap<HTMLTextAreaElement, (text: string) => boolean>();
 const cellAxisCutProviders = new WeakMap<HTMLTextAreaElement, () => boolean>();
 const pendingAxisCuts = new WeakSet<EditorView>();
+const cellBaselines = new WeakMap<HTMLTextAreaElement, string>();
 const cellDocuments = new WeakMap<HTMLTextAreaElement, Text>();
 const cellToolbarProviders = new WeakMap<
   HTMLTextAreaElement,
@@ -230,6 +232,31 @@ function previewTableLink(target: EventTarget | null): HTMLElement | null {
 
 export function tableCellLink(target: EventTarget | null): string | null {
   return previewTableLink(target)?.dataset.href ?? null;
+}
+
+export function tableCellPreviewCaret(view: EditorView, target: EventTarget | null) {
+  const link = previewTableLink(target);
+  const preview = link?.closest(".cm-table-cell-preview");
+  if (!link || !preview) return undefined;
+  const cell = tableCellAt(link);
+  const href = link.dataset.href;
+  if (
+    !href ||
+    !cell ||
+    cell.value !== cellBaselines.get(cell) ||
+    cellDocuments.get(cell) !== view.state.doc
+  )
+    return null;
+  const occurrences = [...preview.querySelectorAll<HTMLElement>("[data-href]")].filter(
+    (other) => other.dataset.href === href,
+  );
+  return tablePreviewLinkCaret(
+    cell.value,
+    href,
+    occurrences.indexOf(link),
+    occurrences.length,
+    tableLinkDestinations(view.state.doc),
+  );
 }
 
 export function tableCellReferenceKey(view: EditorView, target: EventTarget | null): string | null {
@@ -794,7 +821,6 @@ export class TableWidget extends WidgetType {
     let movingRangeFocus = false;
     let shiftClickedCell: HTMLTextAreaElement | null = null;
     let composing = false;
-    const cellBaselines = new WeakMap<HTMLTextAreaElement, string>();
 
     function setTablePendingFocus(focus: PendingFocus) {
       const active = view.root.activeElement;

@@ -332,13 +332,52 @@ export function tableLinkAtSelection(
 ): string | null {
   const target = selectedTableLink(value, selection, references);
   if (!target) return null;
-  const { state, link } = target;
+  return tableLinkHref(target.state, target.link, references);
+}
+
+function tableLinkHref(
+  state: EditorState,
+  link: SyntaxNode,
+  references: ReadonlyMap<string, string>,
+) {
   const href = linkUrlFromNode(state, link, references);
   if (!href || /\p{Cc}/u.test(href)) return null;
   // Bare www addresses have no explicit scheme in the source token.
   return markdown.normalizeLink(
     link.name === "URL" && /^www\./i.test(href) ? `http://${href}` : href,
   );
+}
+
+/** Locate the clicked occurrence in native textarea coordinates, including after cell line breaks. */
+export function tablePreviewLinkCaret(
+  value: string,
+  href: string,
+  occurrence: number,
+  count: number,
+  references: ReadonlyMap<string, string>,
+): number | null {
+  const matches: number[] = [];
+  let lineStart = 0;
+  for (const line of value.split("\n")) {
+    const source = cellInlinePrefix + line;
+    const state = EditorState.create({ doc: source });
+    quicknoteMarkdownParser.parse(source).iterate({
+      enter({ node }) {
+        if (literalNodes.has(node.name)) return false;
+        if (!["Link", "Autolink", "URL"].includes(node.name)) return;
+        const offset = node.from - cellInlinePrefix.length;
+        if (
+          tableLinkHref(state, node, references) === href &&
+          !tableInlineMathContains(line, offset, references)
+        )
+          matches.push(lineStart + offset);
+        return false;
+      },
+    });
+    lineStart += line.length + 1;
+  }
+  // The preview and editable syntax must agree before acting on any duplicate.
+  return matches.length === count ? (matches[occurrence] ?? null) : null;
 }
 
 /** Return MarkdownIt's raw normalized reference label for a complete table-cell link. */

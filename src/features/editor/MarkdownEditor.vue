@@ -677,6 +677,13 @@ function runMenuCommand(command: EditorCommand) {
     command === "cut" || (command === "link" && Boolean(props.linkPicker)),
   );
   if (!cellStillCurrent(menu)) return;
+  if (command === "link" && menu?.cell && menu.tablePreviewCaret !== undefined) {
+    if (menu.tablePreviewCaret === null) {
+      toast.info("无法定位这个链接，请在单元格内选中链接后编辑");
+      return;
+    }
+    menu.cell.setSelectionRange(menu.tablePreviewCaret, menu.tablePreviewCaret);
+  }
   if (adapter.value?.runCommand(command, menu?.cell)) return;
   if (command === "copy" || command === "cut") {
     toast.info("请用键盘快捷键复制或剪切");
@@ -865,7 +872,7 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
           dismissMenu(true, true);
           adapter.value?.activateLink(link.url, menu.tableLinkOrigin);
         },
-        menu.openLinkShortcut ?? "Ctrl+点击",
+        menu.linkAtSelection ? "Alt+Enter" : "Ctrl+点击",
       ),
       entry("copyLink", "复制链接地址", () => {
         dismissMenu(true);
@@ -887,7 +894,9 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
               () => {
                 dismissMenu(true);
                 if (!adapter.value || props.readOnly) return;
-                adapter.value.setSelection(Math.min(link.to - 1, link.from + 1));
+                if (!(menu.linkAtSelection && props.enableLinkPicker && props.mode === "inline")) {
+                  adapter.value.setSelection(Math.min(link.to - 1, link.from + 1));
+                }
                 adapter.value.runCommand("link");
               },
               formatShortcut("link"),

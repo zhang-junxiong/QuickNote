@@ -173,6 +173,7 @@ import {
   runTableCellFormat,
   tableCellAt,
   tableCellLink,
+  tableCellPreviewCaret,
   tableCellReferenceKey,
   tableContextActions,
   tableLinkActivateEvent,
@@ -306,8 +307,9 @@ export interface EditorContextRequest {
   y: number;
   cell: HTMLTextAreaElement | null;
   link: LinkInfo | { url: string } | null;
-  openLinkShortcut?: string;
+  linkAtSelection?: boolean;
   tableLinkOrigin?: TableReadingOrigin;
+  tablePreviewCaret?: number | null;
   jumpToLinkDefinition?: () => boolean;
   headingLink?: string;
   image?: ImageResizeTarget;
@@ -1096,6 +1098,7 @@ function editorContextAt(
     helpTopic: cellLink ? "links" : helpTopicAt(view.state, position, target),
     link,
     tableLinkOrigin,
+    tablePreviewCaret: cellLink ? tableCellPreviewCaret(view, target) : undefined,
     jumpToLinkDefinition: definition
       ? prepareReferenceJump(
           view,
@@ -1105,9 +1108,9 @@ function editorContextAt(
             : undefined,
         )
       : undefined,
-    ...(editingLink || (keyboardLink && keyboardLink.url === link?.url)
-      ? { openLinkShortcut: "Alt+Enter" }
-      : {}),
+    linkAtSelection: Boolean(
+      editingLink || (keyboardLink && link && "from" in link && keyboardLink.from === link.from),
+    ),
     headingLink: cell || image ? undefined : headingLinkAt(view.state, position),
   };
 }
