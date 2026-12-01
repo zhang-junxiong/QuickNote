@@ -1603,12 +1603,13 @@ it("表格 Ctrl+K 通过选择器链接到另一篇笔记的章节", async () =>
   });
 });
 
-it("第三页草稿在键盘菜单失焦重建后仍可整理源码并返回反向选区", async () => {
+const tableMenuActions = ["整理表格源码", "调整表格尺寸"];
+it.each(tableMenuActions)("第三页草稿经键盘菜单「%s」后恢复原反向选区", async (action) => {
   const source = [
     "|列一|列二|",
     "|-|-|",
     ...Array.from({ length: 205 }, (_, index) => `|${index + 1}|原文|`),
-  ].join("\n");
+  ].join("\r\n");
   const { view, model } = open(source);
   const selector = '.cm-table-cell[data-row="204"][data-col="1"]';
   const nextPage = '[data-table-page="next"]';
@@ -1628,10 +1629,30 @@ it("第三页草稿在键盘菜单失焦重建后仍可整理源码并返回反�
     expect(original.isConnected).toBe(false);
   });
 
-  item("整理表格源码").click();
-  expect(model.value).toContain("| 204  | 原文追加草稿 |");
+  item(action).click();
+  if (action === "调整表格尺寸") {
+    const dialog = document.querySelector<HTMLDialogElement>(".qn-table-insert[open]")!;
+    const height = dialog.querySelectorAll<HTMLInputElement>('input[type="number"]')[1]!;
+    height.value = "100";
+    height.dispatchEvent(new Event("input"));
+    dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked = true;
+    dialog.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    const boundary = await vi.waitFor(() => {
+      const target = view.dom.querySelector<HTMLTextAreaElement>(
+        '.cm-table-cell[data-row="100"][data-col="1"]',
+      );
+      expect(target).not.toBeNull();
+      expect(document.activeElement).toBe(target);
+      return target!;
+    });
+    expect(press(boundary, "z", false, true)).toBe(true);
+    expect(model.value).toBe(committed);
+  } else {
+    expect(model.value).toContain("| 204  | 原文追加草稿 |");
+  }
   await vi.waitFor(() => {
     const rebuilt = view.dom.querySelector<HTMLTextAreaElement>(selector)!;
+    expect(rebuilt).not.toBeNull();
     expect(document.activeElement).toBe(rebuilt);
     expect(rebuilt.value).toBe("原文追加草稿");
     expect([rebuilt.selectionStart, rebuilt.selectionEnd, rebuilt.selectionDirection]).toEqual([
@@ -1640,6 +1661,13 @@ it("第三页草稿在键盘菜单失焦重建后仍可整理源码并返回反�
       "backward",
     ]);
   });
+  if (action === "调整表格尺寸") {
+    const active = document.activeElement as HTMLTextAreaElement;
+    active.setRangeText("续", active.selectionStart, active.selectionEnd, "end");
+    active.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(press(active, "Enter")).toBe(true);
+    expect(model.value).toBe(committed.replace("|204|原文追加草稿|", "|204|原文续草稿|"));
+  }
   expect(undo(view)).toBe(true);
   expect(model.value).toBe(committed);
 });

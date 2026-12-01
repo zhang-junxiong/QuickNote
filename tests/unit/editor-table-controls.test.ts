@@ -2873,6 +2873,108 @@ describe("插入表格尺寸", () => {
     expect(adapter.getValue()).toBe(drafted);
   });
 
+  it.each([
+    { entry: "Ctrl+T", rows: 100, cols: 2 },
+    { entry: "工具栏同时裁行列", rows: 100, cols: 1 },
+    { entry: "逐行删除对照", rows: 102, cols: 2 },
+  ])("跨页缩表的撤销、重做与原反向选区续写（$entry）", async ({ entry, rows, cols }) => {
+    function markdown(height: number, width: number) {
+      const body = Array.from({ length: height }, (_, i) =>
+        width === 1 ? `| 行${i + 1} |` : `| 行${i + 1} | 正文${i + 1}旧文 |`,
+      );
+      return [
+        "前文  ",
+        "",
+        width === 1 ? "| 行 |" : "| 行 | 备注 |",
+        width === 1 ? "| :--- |" : "| :--- | ---: |",
+        ...body,
+        "",
+        "后文  ",
+        "",
+      ].join("\r\n");
+    }
+    const source = markdown(103, 2);
+    const drafted = source.replace("正文103旧文", "正文103旧文草稿");
+    const smaller = markdown(rows, cols);
+    const { adapter, view } = await open(source);
+    const next = [...view.dom.querySelectorAll("button")].find((b) => b.textContent === "下一页")!;
+    next.click();
+    const last = cell(view, 103, 1);
+    last.focus();
+    input(last, "正文103旧文草稿");
+    last.setSelectionRange(1, 4, "backward");
+    expect(last.value.slice(last.selectionStart, last.selectionEnd)).toBe("文10");
+
+    // Wait for the rebuilt table itself to receive focus, even when the implementation
+    // restores the wrong row. Continue typing into that actual cell to check the bytes.
+    function focusedAfter(previous: HTMLTextAreaElement) {
+      return vi.waitFor(() => {
+        const active = document.activeElement;
+        if (
+          !(active instanceof HTMLTextAreaElement) ||
+          !view.dom.contains(active) ||
+          active === previous
+        )
+          throw new Error("表格尚未恢复到替换后的活动单元格");
+        return active;
+      });
+    }
+    function point(active: HTMLTextAreaElement) {
+      return [Number(active.dataset.row), Number(active.dataset.col)];
+    }
+    async function restoreOrigin(previous: HTMLTextAreaElement) {
+      expect(press(previous, "z", { ctrlKey: true }).defaultPrevented).toBe(true);
+      expect(adapter.getSourceValue()).toBe(drafted);
+      const active = await focusedAfter(previous);
+      expect
+        .soft([
+          ...point(active),
+          active.selectionStart,
+          active.selectionEnd,
+          active.selectionDirection,
+        ])
+        .toEqual([103, 1, 1, 4, "backward"]);
+      return active;
+    }
+
+    if (entry === "逐行删除对照") {
+      press(last, "Backspace", { ctrlKey: true, shiftKey: true });
+    } else {
+      if (entry === "Ctrl+T")
+        expect(press(last, "t", { ctrlKey: true }).defaultPrevented).toBe(true);
+      else expect(adapter.insertTableFromToolbar()).toBe(true);
+      expect(adapter.getSourceValue()).toBe(drafted);
+      const popup = dialog();
+      const [width, height] = popup.querySelectorAll<HTMLInputElement>('input[type="number"]');
+      expect([width!.value, height!.value]).toEqual(["2", "103"]);
+      width!.value = String(cols);
+      height!.value = String(rows);
+      height!.dispatchEvent(new Event("input"));
+      const confirm = popup.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(confirm.required).toBe(true);
+      confirm.checked = true;
+      submit(popup);
+    }
+    expect(adapter.getSourceValue()).toBe(smaller);
+    const boundary = await focusedAfter(last);
+    expect(point(boundary)).toEqual([rows, cols - 1]);
+    const firstUndo = await restoreOrigin(boundary);
+    expect(press(firstUndo, "y", { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(adapter.getSourceValue()).toBe(smaller);
+    const redo = await focusedAfter(firstUndo);
+    expect(point(redo)).toEqual([rows, cols - 1]);
+    const secondUndo = await restoreOrigin(redo);
+    secondUndo.setRangeText("续", secondUndo.selectionStart, secondUndo.selectionEnd, "end");
+    secondUndo.dispatchEvent(
+      new InputEvent("input", { bubbles: true, data: "续", inputType: "insertText" }),
+    );
+    expect(press(secondUndo, "Enter").defaultPrevented).toBe(true);
+    expect.soft(adapter.getSourceValue()).toBe(source.replace("正文103旧文", "正续3旧文草稿"));
+    const edited = await focusedAfter(secondUndo);
+    expect(press(edited, "z", { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(adapter.getSourceValue()).toBe(drafted);
+  });
+
   it("只读、组字及其他修饰键不会打开单元格尺寸对话框", async () => {
     const { adapter, view } = await open();
     const target = cell(view, 1, 0);

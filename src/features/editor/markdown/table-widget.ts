@@ -1876,7 +1876,7 @@ export class TableWidget extends WidgetType {
       let restoreDocument = view.state.doc;
       const range =
         nativeSelection && selectionInCommittedCell(nativeSelection, table.rows[row]![col] ?? "");
-      let focus: Omit<PendingFocus, "start"> = {
+      let focus: CellFocus = {
         row,
         col,
         caret: range?.start ?? 0,
@@ -1888,24 +1888,20 @@ export class TableWidget extends WidgetType {
         (width, height) => {
           if (!canEdit()) return false;
           if (width === table.columnCount && height === bodyRows) return true;
+          const boundary = { row: Math.min(row, height), col: Math.min(col, width - 1), caret: 0 };
+          const cellRemoved = row !== boundary.row || col !== boundary.col;
           const edit = prepareStructureEdit(
             resizeTable(table, view.state.doc, width, height),
             height + 1,
             width,
+            start,
+            cellRemoved && range
+              ? structureFocus.of({ start, before: focus, after: boundary })
+              : undefined,
           );
           if (!edit) return false;
-          const targetRow = Math.min(row, height);
-          const targetCol = Math.min(col, width - 1);
-          if (row !== targetRow || col !== targetCol) {
-            focus = {
-              row: targetRow,
-              col: targetCol,
-              caret: 0,
-              selectionEnd: 0,
-              selectionDirection: undefined,
-            };
-          }
-          pageByTable.set(start, pageAtRow(targetRow));
+          if (cellRemoved) focus = boundary;
+          pageByTable.set(start, pageAtRow(focus.row));
           setTablePendingFocus({ start, ...focus });
           view.dispatch(edit.transaction);
           restoreDocument = view.state.doc;
@@ -2159,6 +2155,8 @@ export class TableWidget extends WidgetType {
       // Blurring an edited cell may rebuild its widget before the user selects a menu item.
       // An immutable document match permits that edit, but declines a stale or shifted range.
       const openedDocument = view.state.doc;
+      const resizeSelection =
+        view.root.activeElement === input ? captureCellSelection(input) : undefined;
       const current = () =>
         !retiredEditors.has(view) &&
         (openedDocument === view.state.doc || cellDocuments.get(input) === view.state.doc);
@@ -2380,7 +2378,7 @@ export class TableWidget extends WidgetType {
           ),
           disabled: !canEdit(),
           run: () => {
-            if (current()) resizeAt(row, col);
+            if (current()) resizeAt(row, col, resizeSelection);
           },
         },
         copy("row", "复制当前行"),
