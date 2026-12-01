@@ -60,6 +60,7 @@ import {
 } from "@/features/notes/document-outline";
 import { invokeCommand, normalizeApiError } from "@/services/ipc";
 import { externalService } from "@/services/open-files.service";
+import { SerialSaveQueue } from "@/services/save-queue";
 import { systemService } from "@/services/system.service";
 import { listenForWindowQuit, windowQuitGeneration } from "@/services/window-quit";
 import { workspaceService } from "@/services/workspace.service";
@@ -83,7 +84,8 @@ const name = ref("");
 const content = ref("");
 const revision = ref("");
 const loading = ref(true);
-const saving = ref(false);
+const saveResult = shallowRef<Promise<boolean> | null>(null);
+const saving = computed(() => saveResult.value !== null);
 const mode = ref<EditorRenderMode>("inline");
 const quitLocked = computed(() => windowQuitGeneration.value !== null);
 const dirty = computed(() => content.value !== persisted.value);
@@ -769,21 +771,26 @@ async function closeDocumentExport(printOpened = false) {
   if (!printOpened && !quitLocked.value) editor.value?.focus();
 }
 
+const saves = new SerialSaveQueue<{ id: string; text: string }>(async ({ id, text }) => {
+  const document = await externalService.write(id, text, revision.value);
+  revision.value = document.revision;
+  persisted.value = document.content;
+});
+
 async function save(): Promise<boolean> {
-  if (!documentId.value || saving.value || pickingImage.value) return false;
+  if (!documentId.value || pickingImage.value) return false;
   if (flushActiveTableEdit() === false) {
     toast.error("请完成表格单元格编辑后再保存");
     return false;
   }
-  saving.value = true;
-  const snapshot = content.value;
+  const writes = saves.enqueue({ id: documentId.value, text: content.value });
+  return (saveResult.value ??= finishSave(writes));
+}
+
+async function finishSave(writes: Promise<boolean>): Promise<boolean> {
   try {
-    const document = await externalService.write(documentId.value, snapshot, revision.value);
-    revision.value = document.revision;
-    // 以磁盘实际内容为基准：若保存期间缓冲区被改回旧值，
-    // 也不会把与磁盘不一致的内容误判为已保存。
-    persisted.value = document.content;
-    if (flushActiveTableEdit() !== false && content.value === document.content) {
+    await writes;
+    if (flushActiveTableEdit() !== false && !dirty.value) {
       toast.success("外部文件已保存");
       return true;
     }
@@ -793,7 +800,7 @@ async function save(): Promise<boolean> {
     toast.error(`保存失败：${normalizeApiError(error).message}`);
     return false;
   } finally {
-    saving.value = false;
+    saveResult.value = null;
   }
 }
 
@@ -1023,7 +1030,13 @@ onBeforeUnmount(() => {
             源码
           </button>
         </div>
-        <button class="btn" :disabled="!dirty || saving || pickingImage" @click="save">保存</button>
+        <button
+          class="btn"
+          :disabled="(!dirty && !saving) || pickingImage || quitLocked"
+          @click="save"
+        >
+          保存
+        </button>
         <button
           class="btn"
           type="button"
