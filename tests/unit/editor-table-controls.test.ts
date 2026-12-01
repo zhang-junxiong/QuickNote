@@ -2254,6 +2254,154 @@ describe("表格交互", () => {
     await vi.waitFor(() => expect(document.activeElement).toBe(cell(view, 0, 1)));
   });
 
+  it("跨页新增末行后在新格按 Ctrl+Z 仍可连续撤销草稿", async () => {
+    const rows = Array.from({ length: 100 }, (_, index) => `行${index + 1}| 原稿  `);
+    const original = ["前文", "", "名称|备注", ":---|---:", ...rows, "", "后文"].join("\r\n");
+    const draft = original.replace("行100| 原稿", "行100| 已输入的草稿");
+    const { adapter, view } = await open(original);
+    const last = cell(view, 100, 1);
+    last.focus();
+    input(last, "已输入的草稿");
+    last.setSelectionRange(1, 4, "backward");
+    press(last, "Tab");
+    const added = await vi.waitFor(() => {
+      const target = cell(view, 101, 0);
+      expect(target).not.toBeNull();
+      expect(document.activeElement).toBe(target);
+      return target;
+    });
+    expect(adapter.getSourceValue()).toBe(draft.replace("\r\n\r\n后文", "\r\n|  |  |\r\n\r\n后文"));
+
+    expect(press(added, "z", { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(adapter.getSourceValue()).toBe(draft);
+    const remaining = await vi.waitFor(() => {
+      const active = document.activeElement as HTMLTextAreaElement;
+      expect([active.tagName, active.dataset.row, active.dataset.col]).toEqual([
+        "TEXTAREA",
+        "100",
+        "1",
+      ]);
+      expect([active.selectionStart, active.selectionEnd, active.selectionDirection]).toEqual([
+        1,
+        4,
+        "backward",
+      ]);
+      return active;
+    });
+    expect(press(remaining, "z", { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(adapter.getSourceValue()).toBe(original);
+  });
+
+  it("第 101 行长单元格仅改中段时保留两侧原始换行标记、复制选区与撤销", async () => {
+    const prefix = "重复旧稿".repeat(80);
+    const raw = `${prefix}<BR />旧稿<br/>右\\|边`;
+    const rows = Array.from({ length: 100 }, (_, index) => `行${index + 1}| 原稿  `);
+    const original = [
+      "前文",
+      "",
+      "名称|备注",
+      ":---|---:",
+      ...rows,
+      `末行| ${raw}  `,
+      "",
+      "后文",
+    ].join("\r\n");
+    const { adapter, view } = await open(original);
+    const next = [...view.dom.querySelectorAll("button")].find(
+      (button) => button.textContent === "下一页",
+    )!;
+    next.click();
+    const target = cell(view, 101, 1);
+    target.focus();
+    const from = target.value.lastIndexOf("旧稿");
+    target.setRangeText("新稿", from, from + 2, "end");
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+    target.setSelectionRange(from, target.value.length, "backward");
+    adapter.setRenderMode("source");
+    adapter.focus();
+    expect(adapter.getSourceValue()).toBe(original.replace("旧稿<br/>", "新稿<br/>"));
+    const selection = view.state.selection.main;
+    expect(view.state.sliceDoc(selection.from, selection.to)).toBe("新稿<br/>右\\|边");
+    expect(selection.anchor).toBe(selection.to);
+
+    adapter.setRenderMode("inline");
+    adapter.focus();
+    const restored = await vi.waitFor(() => {
+      const visible = cell(view, 101, 1);
+      expect(visible).not.toBeNull();
+      expect(document.activeElement).toBe(visible);
+      return visible;
+    });
+    expect(restored.value.slice(restored.selectionStart, restored.selectionEnd)).toBe(
+      "新稿\n右|边",
+    );
+    expect(restored.selectionDirection).toBe("backward");
+    const writeMarkdown = markdownClipboard();
+    press(restored, "c", { ctrlKey: true, shiftKey: true });
+    await vi.waitFor(() => expect(writeMarkdown).toHaveBeenLastCalledWith("新稿<br>右|边"));
+    tableContextActions(restored)
+      .find(({ id }) => id === "copy-table-markdown")!
+      .run();
+    const tableSource = original.replace("旧稿<br/>", "新稿<br/>").split("\r\n\r\n")[1]!;
+    expect(writeMarkdown).toHaveBeenLastCalledWith(tableSource.replaceAll("\r\n", "\n"));
+    expect(press(restored, "z", { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(adapter.getSourceValue()).toBe(original);
+  });
+
+  it("同一份草稿两端分别输入、在相邻换行间插入时保留每个旧标记", async () => {
+    const original = "名称|备注\r\n---|---\r\n甲|旧一<Br  />中间<BR /><br/>旧二";
+    const { adapter, view } = await open(original);
+    const target = cell(view, 1, 1);
+    target.focus();
+    function replace(from: number, to: number, text: string) {
+      target.setRangeText(text, from, to, "end");
+      target.dispatchEvent(
+        new InputEvent("input", { bubbles: true, data: text, inputType: "insertText" }),
+      );
+    }
+    replace(0, 1, "新");
+    replace(target.value.lastIndexOf("旧二"), target.value.length, "新二");
+    const between = target.value.indexOf("\n\n") + 1;
+    replace(between, between, "\n");
+    const saved = original
+      .replace("旧一", "新一")
+      .replace("旧二", "新二")
+      .replace("<BR /><br/>", "<BR /><br><br/>");
+    const write = markdownClipboard();
+    tableContextActions(target)
+      .find(({ id }) => id === "copy-table-markdown")!
+      .run();
+    expect(write).toHaveBeenLastCalledWith(saved.replaceAll("\r\n", "\n"));
+    expect(adapter.getSourceValue()).toBe(original);
+    expect(flushActiveTableEdit(view)).toBe(true);
+    expect(adapter.getSourceValue()).toBe(saved);
+    adapter.undo();
+    expect(adapter.getSourceValue()).toBe(original);
+  });
+
+  it.each([1, 2, 3, 4])(
+    "紧凑行编辑后以反斜杠结尾时保留三列和原标记（原有 %i 个）",
+    async (count) => {
+      const prefix = "首|中|尾\n---|---|---\n左|旧<BR />x";
+      const original = prefix + "\\".repeat(count) + "qZ|右";
+      const nativeSlashes = "\\".repeat(Math.ceil(count / 2));
+      const value = "旧\nx" + nativeSlashes;
+      const { adapter, view } = await open(original);
+      const target = cell(view, 1, 1);
+      target.focus();
+      expect(target.value).toBe(value + "qZ");
+      input(target, value);
+      expect(flushActiveTableEdit(view)).toBe(true);
+      expect(adapter.getSourceValue()).toBe(prefix + nativeSlashes.repeat(2) + "|右");
+      await vi.waitFor(() => {
+        const row = view.dom.querySelectorAll<HTMLTextAreaElement>('.cm-table-cell[data-row="1"]');
+        expect(Array.from(row, (input) => input.value)).toEqual(["左", value, "右"]);
+      });
+      adapter.undo();
+      expect(adapter.getSourceValue()).toBe(original);
+    },
+  );
+
   it("Ctrl+Tab 冒泡且不新增末行；普通 Tab 可跨第 100/101 行双向移动", async () => {
     const rows = Array.from({ length: 101 }, (_, index) => `| 行${index + 1} | 值 |`);
     const text = ["| 名称 | 备注 |", "| --- | --- |", ...rows].join("\n");

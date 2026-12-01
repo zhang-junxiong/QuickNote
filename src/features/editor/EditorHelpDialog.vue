@@ -1,10 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { editorHelpTopics, type EditorHelpTopic } from "./editor-help-topics";
+import {
+  getEditorFormatShortcut,
+  type EditorFormatShortcutAction,
+  type EditorFormatShortcuts,
+} from "./format-shortcuts";
 
-const props = withDefaults(defineProps<{ initialTopic?: EditorHelpTopic }>(), {
-  initialTopic: "editing",
-});
+const props = withDefaults(
+  defineProps<{ initialTopic?: EditorHelpTopic; formatShortcuts?: EditorFormatShortcuts }>(),
+  {
+    initialTopic: "editing",
+  },
+);
 const emit = defineEmits<{ close: [] }>();
 
 const dialog = ref<HTMLDialogElement | null>(null);
@@ -13,6 +21,8 @@ const content = ref<HTMLElement | null>(null);
 const topic = ref(props.initialTopic);
 const query = ref("");
 const topicText = ref(new Map<string, string>());
+const shortcut = (action: EditorFormatShortcutAction) =>
+  getEditorFormatShortcut(action, props.formatShortcuts);
 
 function normalizeSearch(text: string): string {
   return text
@@ -49,7 +59,7 @@ function onEscape(event: KeyboardEvent): void {
   emit("close");
 }
 
-onMounted(() => {
+function indexArticles() {
   const articles = content.value?.querySelectorAll<HTMLElement>("[data-help-topic]") ?? [];
   topicText.value = new Map(
     Array.from(articles, (article) => [
@@ -57,6 +67,11 @@ onMounted(() => {
       normalizeSearch(article.textContent),
     ]),
   );
+}
+
+watch(() => props.formatShortcuts, indexArticles, { deep: true, flush: "post" });
+onMounted(() => {
+  indexArticles();
   dialog.value?.showModal();
   search.value?.focus();
 });
@@ -119,9 +134,10 @@ onMounted(() => {
               <h3>{{ item.title }}</h3>
               <template v-if="item.id === 'table'">
                 <p>
-                  把光标放在正文，再点工具栏「插入表格」，也可用右键菜单或按 <kbd>Ctrl+T</kbd>。
+                  创建表格时，把光标放在正文，点工具栏「插入表格」，也可用右键菜单或按
+                  <kbd>{{ shortcut("table") }}</kbd>。
                   在尺寸网格选择列数和数据行数，或直接输入数字。光标在单元格时，工具栏按钮和
-                  <kbd>Ctrl+T</kbd> 都会调整当前表格。 在空白段落输入
+                  <kbd>{{ shortcut("table") }}</kbd> 都会调整当前表格。 在空白段落输入
                   <code>| 列一 | 列二 |</code> 后按 <kbd>Enter</kbd>，也能生成表格。 表格里按
                   <kbd>Tab</kbd> 移到下一格，末格按下时新增一行。<kbd>Ctrl+Enter</kbd>
                   在当前行下方插入一行。 右键可调整尺寸或插入、删除行列。
@@ -136,8 +152,8 @@ onMounted(() => {
                   可从表格后继续写正文。也可右键选择「在表格前插入段落」或「在表格后插入段落」。
                 </p>
                 <p>
-                  在单元格选中文字后按 <kbd>Ctrl+F</kbd> 查找，或按 <kbd>Ctrl+H</kbd> 替换，
-                  会自动填入所选内容。按 <kbd>Ctrl+Home</kbd> 或
+                  使用表格查找时，在单元格内选中文字，按 <kbd>Ctrl+F</kbd> 查找或按
+                  <kbd>Ctrl+H</kbd> 替换，查找框会填入所选内容。按 <kbd>Ctrl+Home</kbd> 或
                   <kbd>Ctrl+End</kbd> 可从表格跳到文档开头或结尾。
                 </p>
                 <p>
@@ -161,7 +177,9 @@ onMounted(() => {
                 </p>
                 <p>
                   主窗口的单元格内按
-                  <kbd>Ctrl+K</kbd>，或右键选「插入或编辑链接」，可以选择笔记、章节或填写地址。 按
+                  <kbd>{{
+                    shortcut("link")
+                  }}</kbd>，或右键选「插入或编辑链接」，可以选择笔记、章节或填写地址。 按
                   <kbd>Esc</kbd> 回到单元格的原选区。
                 </p>
                 <p>
@@ -171,8 +189,8 @@ onMounted(() => {
                   <kbd>Delete</kbd> 清空矩形选区。也可以右键打开这些操作。
                 </p>
                 <p>
-                  <kbd>Ctrl+Shift+C</kbd> 复制所选内容的
-                  Markdown。只在一个单元格里时，复制选中文字或整格。
+                  复制表格的 Markdown 时，按
+                  <kbd>Ctrl+Shift+C</kbd> 复制选中部分。只在一个单元格里时，复制选中文字或整格。
                   选中整行或多格时，复制带表头和对齐的 Markdown 表格。右键「复制整张表格为
                   Markdown」包含所有页。
                 </p>
@@ -220,7 +238,7 @@ onMounted(() => {
                 </p>
                 <p>
                   在主窗口的行内正文或表格单元格放置光标或选中文字，再点工具栏的「插入链接」。也可按
-                  <kbd>Ctrl+K</kbd> 或用右键菜单。可以从当前工作区选择笔记和章节，
+                  <kbd>{{ shortcut("link") }}</kbd> 或用右键菜单。可以从当前工作区选择笔记和章节，
                   也可以手工输入地址。按住
                   <kbd>Ctrl</kbd> 点击链接，或右键选择「打开链接」即可跳转。 右键标题仍可复制
                   <code>#标题</code> 地址。 选择「插入文档目录」 或单独写一行
@@ -236,7 +254,8 @@ onMounted(() => {
                   相对链接和图片会按粘贴位置调整，继续指向原来的文件。
                 </p>
                 <p>
-                  外部 Markdown 的正文或表格也可点「插入链接」或按 <kbd>Ctrl+K</kbd>。
+                  外部 Markdown 的正文或表格也可点「插入链接」或按
+                  <kbd>{{ shortcut("link") }}</kbd>。
                   选「本文章节」链接到当前文档，或用「输入链接」填写网址和相对 Markdown 路径。 按住
                   <kbd>Ctrl</kbd> 点击相对链接可打开目标，地址带 <code>#标题</code> 时会跳到该章节。
                 </p>
@@ -337,7 +356,7 @@ onMounted(() => {
               <template v-else-if="item.id === 'editing'">
                 <p>
                   「设置 → 编辑器 →
-                  格式快捷键」可改加粗、斜体、下划线、删除线、行内代码、清除格式、链接和表格的键位。右键菜单显示当前键位，本页示例使用默认键位。
+                  格式快捷键」可改加粗、斜体、下划线、删除线、行内代码、清除格式、链接和表格的键位。右键菜单和本页说明显示当前键位。
                 </p>
                 <p>
                   在行内模式的新空白段落输入
@@ -405,8 +424,8 @@ onMounted(() => {
                 </p>
                 <p>
                   在正文或表格里选中文字，右键可切换高亮、上标、下标和下划线。下划线也可用
-                  <kbd>Ctrl+U</kbd>。右键选择「清除格式」或按
-                  <kbd>Ctrl+\</kbd> 可去掉文字的行内样式。
+                  <kbd>{{ shortcut("underline") }}</kbd>。右键选择「清除格式」或按
+                  <kbd>{{ shortcut("clearFormat") }}</kbd> 可去掉文字的行内样式。
                 </p>
                 <p>
                   在行内正文按 <kbd>Ctrl+E</kbd> 选择光标所在的样式，再按可以扩大到外层样式。

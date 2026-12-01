@@ -90,6 +90,15 @@ it("defaults to editing and finds shortcuts and content from other categories", 
   expect(dialog.querySelector("[role=status]")).toBeNull();
 });
 
+it.each(["创建表格", "复制表格", "表格查找"])(
+  "输入常用操作名称“%s”能找到表格说明",
+  async (query) => {
+    const { dialog, input } = open();
+    await search(input, query);
+    expect(visibleTopics(dialog)).toContain("table");
+  },
+);
+
 it("shows an empty state and clears search when selecting another category", async () => {
   const { dialog, input, categories } = open("table");
   await search(input, "找不到的测试内容");

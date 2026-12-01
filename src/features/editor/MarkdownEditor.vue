@@ -1242,7 +1242,12 @@ defineExpose({
     @select-line="selectPaletteLine"
     @close="closeCommandPalette"
   />
-  <EditorHelpDialog v-if="helpContext" :initial-topic="helpContext.topic" @close="closeHelp" />
+  <EditorHelpDialog
+    v-if="helpContext"
+    :initial-topic="helpContext.topic"
+    :format-shortcuts="app.editorFormatShortcuts"
+    @close="closeHelp"
+  />
   <CalloutKindDialog
     v-if="calloutRequest"
     :title="calloutTitles[calloutRequest.action]"

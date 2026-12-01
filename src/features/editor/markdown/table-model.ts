@@ -259,8 +259,35 @@ export function escapeCellText(text: string): string {
 }
 
 /** A native cell editor accepts Markdown escapes in addition to plain cell contents. */
-export function escapeEditedCellText(text: string): string {
-  return escapeCell(text, true);
+export function escapeEditedCellText(text: string, original?: string, editEnd?: number): string {
+  const encoded = escapeCell(text, true);
+  if (!original || !/[\\<]/.test(original) || original === encoded) return encoded;
+
+  // A textarea decodes source spellings such as <BR /> and escaped pipes.
+  // Keep the bytes on either side of the native edit, using the full new
+  // Markdown for context when encoding code, math, and other inline syntax.
+  const before = unescapeCellText(original);
+  const after = unescapeCellText(encoded);
+  const shorter = Math.min(before.length, after.length);
+  // Native input leaves the caret after the change. When equal characters
+  // repeat, anchor the unchanged tail there (e.g. inserting between two LFs).
+  let suffix = 0;
+  const tail =
+    editEnd !== undefined && after === text ? Math.min(shorter, after.length - editEnd) : 0;
+  while (suffix < tail && before.at(-1 - suffix) === after.at(-1 - suffix)) suffix++;
+  let prefix = 0;
+  while (prefix + suffix < shorter && before[prefix] === after[prefix]) prefix++;
+  while (prefix + suffix < shorter && before.at(-1 - suffix) === after.at(-1 - suffix)) suffix++;
+  const oldRange = tableCellSourceRange(original, { from: prefix, to: before.length - suffix });
+  const newRange = tableCellSourceRange(encoded, { from: prefix, to: after.length - suffix });
+  const joined =
+    original.slice(0, oldRange.from) +
+    encoded.slice(newRange.from, newRange.to) +
+    original.slice(oldRange.to);
+  let safe = encodeTablePipes(joined);
+  // A newly exposed odd backslash would consume a compact row's next separator.
+  if (isEscaped(safe, safe.length) && !isEscaped(original, original.length)) safe += "\\";
+  return unescapeCellText(safe) === after ? safe : encoded;
 }
 
 function escapeCell(text: string, preserveMarkdownEscapes: boolean): string {

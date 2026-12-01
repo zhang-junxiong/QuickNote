@@ -189,6 +189,32 @@ it("同一自定义快捷键适用于单元格格式和表格尺寸，原按键�
   await vi.waitFor(() => expect(model.value).toContain("*正文*"));
 
   cell().focus();
+  expect(press(cell(), "F1")).toBe(true);
+  const help = await vi.waitFor(() => {
+    const dialog = document.querySelector<HTMLDialogElement>("dialog.editor-help[open]");
+    expect(dialog).not.toBeNull();
+    return dialog!;
+  });
+  const tableTopic = help.querySelector<HTMLElement>('[data-help-topic="table"]')!;
+  const keys = [...tableTopic.querySelectorAll("kbd")].map((element) => element.textContent);
+  expect(keys).toContain("Ctrl+Alt+T");
+  expect(keys).not.toContain("Ctrl+T");
+  const search = help.querySelector<HTMLInputElement>('input[type="search"]')!;
+  search.value = "Ctrl+Alt+T";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  expect(tableTopic.style.display).not.toBe("none");
+  const shortcuts = appSettings.editorFormatShortcuts;
+  appSettings.editorFormatShortcuts = {};
+  await nextTick();
+  expect(tableTopic.style.display).toBe("none");
+  appSettings.editorFormatShortcuts = shortcuts;
+  await nextTick();
+  expect(tableTopic.style.display).not.toBe("none");
+  press(search, "Escape");
+  await nextTick();
+
+  cell().focus();
   expect(press(cell(), "t", false, true)).toBe(true);
   expect(document.querySelector(".qn-table-insert[open]")).toBeNull();
   expect(press(cell(), "t", false, true, true)).toBe(true);

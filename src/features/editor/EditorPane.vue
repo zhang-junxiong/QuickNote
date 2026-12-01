@@ -20,6 +20,7 @@ import { workspaceService } from "@/services/workspace.service";
 import { systemService } from "@/services/system.service";
 import { useNoteSessionStore, type DuplicateNoteSource } from "@/stores/note-session";
 import { useOpenFilesStore } from "@/stores/open-files";
+import { useAppStore } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { SearchContentMatch } from "@/types/api";
@@ -30,6 +31,7 @@ import type {
   EditorRenderMode,
 } from "./editor-adapter";
 import { formatLinkPickerAttachment, type LinkPickerCatalog } from "./link-picker-target";
+import { getEditorFormatShortcut } from "./format-shortcuts";
 import CreateLinkedNoteDialog from "./CreateLinkedNoteDialog.vue";
 import MarkdownEditor from "./MarkdownEditor.vue";
 import NoteSaveAsDialog from "./NoteSaveAsDialog.vue";
@@ -75,6 +77,7 @@ const emit = defineEmits<{
 }>();
 
 const workspace = useWorkspaceStore();
+const app = useAppStore();
 const session = useNoteSessionStore();
 const editorDocumentKey = computed(() => session.editorDocumentKey);
 const openFiles = useOpenFilesStore();
@@ -1735,7 +1738,7 @@ onBeforeUnmount(() => {
         class="btn btn-ghost toolbar-action"
         type="button"
         :disabled="!session.path || session.loading || session.exitLocked"
-        title="插入表格或调整当前表格尺寸（Ctrl+T）"
+        :title="`插入表格或调整当前表格尺寸（${getEditorFormatShortcut('table', app.editorFormatShortcuts)}）`"
         @mousedown.left.prevent
         @click="editor?.insertTableFromToolbar()"
       >

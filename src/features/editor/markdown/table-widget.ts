@@ -1,5 +1,5 @@
-import { isolateHistory, redo, undo } from "@codemirror/commands";
-import { Text, type ChangeSpec, type EditorSelection } from "@codemirror/state";
+import { invertedEffects, isolateHistory, redo, undo } from "@codemirror/commands";
+import { StateEffect, Text, type ChangeSpec, type EditorSelection } from "@codemirror/state";
 import { EditorView, WidgetType } from "@codemirror/view";
 import {
   editorFormatShortcutOverrides,
@@ -105,6 +105,22 @@ interface PendingFocus {
   sourceElement?: Element;
   preventScroll?: boolean;
 }
+
+type CellFocus = Pick<
+  PendingFocus,
+  "row" | "col" | "caret" | "selectionEnd" | "selectionDirection"
+>;
+const structureFocus = StateEffect.define<{ start: number; before: CellFocus; after: CellFocus }>({
+  map: (value, changes) => ({ ...value, start: changes.mapPos(value.start, 1) }),
+});
+
+export const tableFocusHistory = invertedEffects.of((transaction) =>
+  transaction.effects
+    .filter((effect) => effect.is(structureFocus))
+    .map(({ value }) =>
+      structureFocus.of({ start: value.start, before: value.after, after: value.before }),
+    ),
+);
 
 interface TableEditorState {
   pendingFocus: PendingFocus | null;
@@ -827,6 +843,14 @@ export class TableWidget extends WidgetType {
     let movingRangeFocus = false;
     let shiftClickedCell: HTMLTextAreaElement | null = null;
     let composing = false;
+    const draftSources = new Map<string, { original: string; value: string; source: string }>();
+
+    function cellDraftSource(table: TableData, row: number, col: number, value: string) {
+      const original = table.sourceRows[row]?.[col] ?? "";
+      const draft = draftSources.get(`${row}:${col}`);
+      if (draft?.original !== original) return escapeEditedCellText(value, original);
+      return draft.value === value ? draft.source : escapeEditedCellText(value, draft.source);
+    }
 
     function setTablePendingFocus(focus: PendingFocus) {
       const active = view.root.activeElement;
@@ -1122,7 +1146,7 @@ export class TableWidget extends WidgetType {
       input?: HTMLTextAreaElement,
     ) {
       return input && input.value !== cellBaselines.get(input)
-        ? escapeEditedCellText(input.value)
+        ? cellDraftSource(table, row, col, input.value)
         : (table.sourceRows[row]?.[col] ?? "");
     }
 
@@ -1238,7 +1262,7 @@ export class TableWidget extends WidgetType {
       const owner = view.dom.ownerDocument;
       const copyCellSource = (row: number, col: number) =>
         draft?.row === row && draft.col === col
-          ? escapeEditedCellText(draft.value)
+          ? cellDraftSource(table, row, col, draft.value)
           : (table.sourceRows[row]?.[col] ?? "");
       const projectColumns = ({ left, right }: Pick<TableCellRegion, "left" | "right">) =>
         Array.from({ length: right - left + 1 }, (_, offset) => left + offset);
@@ -1403,7 +1427,7 @@ export class TableWidget extends WidgetType {
       const range = table.rowRanges[row]?.[col];
       const target = range ?? table.rowLineRanges[row];
       if (!target) return null;
-      const escaped = escapeEditedCellText(next);
+      const escaped = cellDraftSource(table, row, col, next);
       const insert = range
         ? escaped
         : serializeRow(
@@ -1588,10 +1612,12 @@ export class TableWidget extends WidgetType {
       rows: number,
       columns?: number,
       tableStart = start,
+      focus?: StateEffect<unknown>,
     ) {
       if (changes === null) return null;
       const transaction = view.state.update({
         changes,
+        effects: focus,
         annotations: isolateHistory.of("full"),
         userEvent: "input.table",
       });
@@ -1611,10 +1637,20 @@ export class TableWidget extends WidgetType {
       target: TableCellPoint = { row: activeRow, col: activeCol },
       nextCol = target.col,
     ): boolean {
+      const input = tableCellAt(view.root.activeElement);
+      const origin =
+        input && root.contains(input)
+          ? {
+              ...cellPoint(input),
+              caret: input.selectionStart,
+              selectionEnd: input.selectionEnd,
+              selectionDirection: input.selectionDirection,
+            }
+          : undefined;
       if (!canEdit() || view.compositionStarted || retiredEditors.has(view) || !commitActiveInput())
         return false;
       const table = currentTable();
-      return table ? applyTableMutation(table, action, target, nextCol) : false;
+      return table ? applyTableMutation(table, action, target, nextCol, origin) : false;
     }
 
     function applyTableMutation(
@@ -1622,18 +1658,13 @@ export class TableWidget extends WidgetType {
       action: TableMutation,
       target: TableCellPoint,
       nextCol = target.col,
+      origin?: CellFocus,
     ): boolean {
       const editsRow =
         action === "add-row" || action === "add-row-before" || action === "delete-row";
       const delta = action.startsWith("add-") ? 1 : -1;
-      const edit = prepareStructureEdit(
-        mutateTable(table, view.state.doc, action, editsRow ? target.row : target.col),
-        table.rows.length + (editsRow ? delta : 0),
-        editsRow ? undefined : table.columnCount + delta,
-        table.start,
-      );
-      if (!edit) return false;
-
+      const rows = table.rows.length + (editsRow ? delta : 0);
+      const columns = table.columnCount + (editsRow ? 0 : delta);
       let targetRow = target.row;
       let targetCol = nextCol;
       if (action === "add-row") targetRow = Math.min(target.row + 1, table.rows.length);
@@ -1641,14 +1672,22 @@ export class TableWidget extends WidgetType {
       if (action === "delete-row") targetRow = Math.max(1, target.row - 1);
       if (action === "delete-column")
         targetCol = Math.max(0, Math.min(target.col, table.columnCount - 2));
-      activeRow = Math.min(targetRow, edit.updated.rows.length - 1);
-      activeCol = Math.min(targetCol, edit.updated.columnCount - 1);
-      setTablePendingFocus({
-        start: table.start,
-        row: activeRow,
-        col: activeCol,
+      const destination = {
+        row: Math.min(targetRow, rows - 1),
+        col: Math.min(targetCol, columns - 1),
         caret: 0,
-      });
+      };
+      const edit = prepareStructureEdit(
+        mutateTable(table, view.state.doc, action, editsRow ? target.row : target.col),
+        rows,
+        editsRow ? undefined : columns,
+        table.start,
+        origin && structureFocus.of({ start: table.start, before: origin, after: destination }),
+      );
+      if (!edit) return false;
+      activeRow = Math.min(destination.row, edit.updated.rows.length - 1);
+      activeCol = Math.min(destination.col, edit.updated.columnCount - 1);
+      setTablePendingFocus({ start: table.start, row: activeRow, col: activeCol, caret: 0 });
       pageByTable.set(
         table.start,
         activeRow === 0 && !editsRow ? pageFor(table) : pageAtRow(activeRow),
@@ -3160,7 +3199,21 @@ export class TableWidget extends WidgetType {
         composing = false;
         scheduleCommit();
       });
+      const original = table?.sourceRows[rowIndex]?.[colIndex] ?? "";
+      let preserveSource: boolean | undefined;
       input.addEventListener("input", () => {
+        // Only legacy/noncanonical spellings need tracking between keystrokes.
+        // Keep these bytes across multiple edits before the debounced commit.
+        preserveSource ??=
+          /[\\<]/.test(original) &&
+          original !== escapeEditedCellText(table?.rows[rowIndex]?.[colIndex] ?? "");
+        if (preserveSource) {
+          const key = `${rowIndex}:${colIndex}`;
+          const prior = draftSources.get(key)?.source ?? original;
+          const value = input.value;
+          const source = escapeEditedCellText(value, prior, input.selectionEnd);
+          draftSources.set(key, { original, value, source });
+        }
         clearRowSelection();
         clearCellSelection();
         if (!composing) scheduleCommit();
@@ -3528,20 +3581,37 @@ export class TableWidget extends WidgetType {
           if (!canEdit()) return;
           const hadFocus = view.root.activeElement === input;
           clearTimer();
-          setTablePendingFocus({
-            start,
-            row: rowIndex,
-            col: colIndex,
-            caret: input.selectionStart,
-          });
           const command = key === "y" || event.shiftKey ? redo : undo;
-          if (!command(view)) {
-            tableEditorState.pendingFocus = null;
-          } else if (!currentTable()) {
-            // Undoing a table insertion removes the focused textarea with its widget.
-            tableEditorState.pendingFocus = null;
-            if (hadFocus && view.dom.isConnected && !retiredEditors.has(view)) view.focus();
-          }
+          command({
+            state: view.state,
+            dispatch(transaction) {
+              const table = parseTableAt(transaction.state, start);
+              if (table) {
+                const recorded = transaction.effects.find((effect) =>
+                  effect.is(structureFocus),
+                )?.value;
+                const restore =
+                  recorded?.start === start &&
+                  recorded.before.row === rowIndex &&
+                  recorded.before.col === colIndex
+                    ? recorded.after
+                    : {
+                        row: rowIndex,
+                        col: colIndex,
+                        caret: input.selectionStart,
+                        selectionEnd: input.selectionEnd,
+                        selectionDirection: input.selectionDirection,
+                      };
+                const row = Math.min(restore.row, table.rows.length - 1);
+                const col = Math.min(restore.col, table.columnCount - 1);
+                if (row > 0) pageByTable.set(start, pageAtRow(row));
+                setTablePendingFocus({ ...restore, start, row, col });
+              } else tableEditorState.pendingFocus = null;
+              view.dispatch(transaction);
+              if (!table && hadFocus && view.dom.isConnected && !retiredEditors.has(view))
+                view.focus();
+            },
+          });
           return;
         }
 

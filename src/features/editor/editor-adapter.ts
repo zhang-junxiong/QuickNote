@@ -176,6 +176,7 @@ import {
   tableCellPreviewCaret,
   tableCellReferenceKey,
   tableContextActions,
+  tableFocusHistory,
   tableLinkActivateEvent,
   tableLinkPickEvent,
   tableReadingSourceSelection,
@@ -1310,6 +1311,7 @@ export function createCodeMirrorAdapter({
     selection: initialPosition?.selection,
     extensions: [
       preserveLineEndings(options.initial ?? "", initialPosition?.lineEndings),
+      tableFocusHistory,
       snippetFieldKeys,
       ...createEditorExtensions({
         readOnly: false,

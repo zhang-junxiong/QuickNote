@@ -64,6 +64,7 @@ import { systemService } from "@/services/system.service";
 import { listenForWindowQuit, windowQuitGeneration } from "@/services/window-quit";
 import { workspaceService } from "@/services/workspace.service";
 import { useAppStore } from "@/stores/app";
+import { getEditorFormatShortcut } from "@/features/editor/format-shortcuts";
 import { useToastStore } from "@/stores/toast";
 import type {
   ExternalReadingAction,
@@ -1169,7 +1170,7 @@ onBeforeUnmount(() => {
         class="btn btn-ghost"
         type="button"
         :disabled="!canUseEditorActions"
-        title="插入表格或调整当前表格尺寸（Ctrl+T）"
+        :title="`插入表格或调整当前表格尺寸（${getEditorFormatShortcut('table', app.editorFormatShortcuts)}）`"
         @mousedown.left.prevent
         @click="editor?.insertTableFromToolbar()"
       >
