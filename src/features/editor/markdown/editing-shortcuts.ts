@@ -17,7 +17,7 @@ import { focusInsertedTable } from "./table-widget";
 import { quicknoteMarkdownExtensions } from "./markdown-extensions";
 import { scriptSpanAt } from "./typographic-syntax";
 import { clearFormattingChanges, scriptEscapeChanges, scriptEscapePattern } from "./clear-format";
-import { adjustHeadingLevels } from "./heading-level";
+import { adjustHeadingLevels, type HeadingAdjustment } from "./heading-level";
 import { documentFootnotes } from "./footnote-editor";
 import { frontMatterSource } from "./front-matter";
 import { previewSources } from "./structured-preview";
@@ -277,56 +277,16 @@ function dispatchLineChanges(view: Parameters<Command>[0], changes: ChangeSpec[]
   });
 }
 
-export function setHeading(level: number): Command {
+function changeHeadings(adjustment: HeadingAdjustment): Command {
   return (view) => {
     const { state } = view;
     if (state.readOnly || view.compositionStarted) return false;
-
-    const changes = [];
-    for (const number of selectedLineNumbers(state)) {
-      const line = state.doc.line(number);
-      if (
-        enclosingNode(state, EditorSelection.range(line.from, line.to), [
-          "FencedCode",
-          "CodeBlock",
-          "Table",
-          "Blockquote",
-          "BulletList",
-          "OrderedList",
-          "SetextHeading1",
-          "SetextHeading2",
-        ])
-      )
-        continue;
-
-      const existing = /^( {0,3})(#{1,6})(?:[ \t]+|$)/.exec(line.text);
-      const prefix = level ? "#".repeat(level) : "";
-      if (existing) {
-        const from = line.from + (existing[1]?.length ?? 0);
-        const to = level ? from + (existing[2]?.length ?? 0) : line.from + existing[0].length;
-        if (state.sliceDoc(from, to) !== prefix) changes.push({ from, to, insert: prefix });
-        if (!level) {
-          const closing = /[ \t]+#+[ \t]*$/.exec(line.text.slice(existing[0].length));
-          if (closing)
-            changes.push({ from: line.from + existing[0].length + closing.index, to: line.to });
-        }
-      } else if (level) {
-        changes.push({ from: line.from, insert: prefix + " " });
-      }
-    }
-    dispatchLineChanges(view, changes);
+    dispatchLineChanges(view, adjustHeadingLevels(state, selectedLineNumbers(state), adjustment));
     return true;
   };
 }
 
-function stepHeading(step: 1 | -1): Command {
-  return (view) => {
-    const { state } = view;
-    if (state.readOnly || view.compositionStarted) return false;
-    dispatchLineChanges(view, adjustHeadingLevels(state, selectedLineNumbers(state), step));
-    return true;
-  };
-}
+export const setHeading = (level: number): Command => changeHeadings({ level });
 
 const insertCodeFence = editRanges((state, range) => {
   const { first, last } = selectedLines(state, range);
@@ -815,7 +775,7 @@ export const markdownEditingShortcuts: readonly KeyBinding[] = [
   },
   { key: "Mod-l", run: selectLine },
   { key: "Mod-Shift-q", run: toggleQuote },
-  { key: "Mod-=", run: stepHeading(1) },
-  { key: "Mod--", run: stepHeading(-1) },
+  { key: "Mod-=", run: changeHeadings({ step: 1 }) },
+  { key: "Mod--", run: changeHeadings({ step: -1 }) },
   ...Array.from({ length: 7 }, (_, level) => ({ key: "Mod-" + level, run: setHeading(level) })),
 ];

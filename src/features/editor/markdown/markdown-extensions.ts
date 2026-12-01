@@ -1,51 +1,10 @@
-import { GFM, InlineContext, parser, type MarkdownExtension } from "@lezer/markdown";
+import { GFM, parser, type MarkdownExtension } from "@lezer/markdown";
+import { cjkStrong } from "./cjk-strong";
 import { withFrontMatter } from "./front-matter-parser";
 import { scanNoteImageTag } from "./note-image";
 import { isPrintPageBreak } from "./page-break-syntax";
+import { firstParagraphTasks } from "./task-list-parser";
 import { typographicSyntaxExtension } from "./typographic-syntax";
-
-const punctuation = /[\p{P}\p{S}]/u;
-const cjkPunctuation = /[\u3000-\u303f\uff00-\uffef]/u;
-const horizontalSpace = /[\t\p{Zs}]/u;
-
-const cjkStrong: MarkdownExtension = {
-  parseInline: [
-    {
-      name: "CjkStrong",
-      before: "Emphasis",
-      parse(context, next, start) {
-        if (
-          next !== 42 ||
-          context.char(start + 1) !== 42 ||
-          context.char(start + 2) === 42 ||
-          context.char(start - 1) === 42
-        ) {
-          return -1;
-        }
-
-        // Chinese punctuation commonly abuts the next word or number after a
-        // bold run. Also recognize older runs with spaces before the closing **.
-        let previous = start;
-        while (
-          previous > context.offset &&
-          horizontalSpace.test(context.slice(previous - 1, previous))
-        ) {
-          previous -= 1;
-        }
-        const closingContext = context.slice(previous - 1, previous);
-        if (!cjkPunctuation.test(closingContext) || !punctuation.test(closingContext)) return -1;
-
-        const before = context.slice(start - 1, start);
-        const after = context.slice(start + 2, start + 3);
-        const opens =
-          Boolean(after) &&
-          !/\s/u.test(after) &&
-          (!punctuation.test(after) || !before || /\s/u.test(before) || punctuation.test(before));
-        return context.addDelimiter(InlineContext.emphasisAsterisk, start, start + 2, opens, true);
-      },
-    },
-  ],
-};
 
 const noteImage: MarkdownExtension = {
   defineNodes: ["QuickNoteImage"],
@@ -105,6 +64,7 @@ const printPageBreak: MarkdownExtension = {
 
 export const quicknoteMarkdownExtensions: MarkdownExtension = [
   GFM,
+  firstParagraphTasks,
   cjkStrong,
   typographicSyntaxExtension,
   noteImage,

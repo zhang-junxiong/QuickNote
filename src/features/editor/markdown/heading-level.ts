@@ -87,12 +87,16 @@ function blockSibling(node: SyntaxNode, after: boolean) {
   return sibling;
 }
 
-function joinsFollowingLine(prefix: string, body: string, following: Line) {
+function joinsFollowingLine(prefix: string, body: string, following: Line, separateProse: boolean) {
   const text = prefix + body;
   const joined = quicknoteMarkdownParser.parse(text + "\n" + following.text);
   let node: SyntaxNode | null = joined.resolveInner(prefix.length, 1);
   while (node) {
-    if (node.name === "Paragraph" || node.name === "Table" || node.name.startsWith("SetextHeading"))
+    if (
+      (separateProse && node.name === "Paragraph") ||
+      node.name === "Table" ||
+      node.name.startsWith("SetextHeading")
+    )
       return node.to > text.length;
     node = node.parent;
   }
@@ -102,6 +106,7 @@ function joinsFollowingLine(prefix: string, body: string, following: Line) {
 function paragraphSeparators(
   state: EditorState,
   demoted: ReadonlyMap<number, DemotedHeading>,
+  separateProse: boolean,
 ): ChangeSpec[] {
   const changes: ChangeSpec[] = [];
   for (const { node, line, prefix, body } of demoted.values()) {
@@ -109,7 +114,11 @@ function paragraphSeparators(
     // whitespace. Plain list separators can be entirely blank.
     const separator = prefix.replace(/[^> \t]/g, " ").trimEnd() + "\n";
     const before = blockSibling(node, false);
-    if (before?.name === "Paragraph" && state.doc.lineAt(before.to).number === line.number - 1) {
+    if (
+      separateProse &&
+      before?.name === "Paragraph" &&
+      state.doc.lineAt(before.to).number === line.number - 1
+    ) {
       changes.push({ from: line.from, insert: separator });
     }
     if (line.number >= state.doc.lines) continue;
@@ -119,7 +128,10 @@ function paragraphSeparators(
       after &&
       state.doc.lineAt(after.from).number === following.number &&
       (after.name === "Paragraph" || demoted.has(after.from));
-    if (adjacentParagraph || joinsFollowingLine(prefix, body, following))
+    if (
+      (separateProse && adjacentParagraph) ||
+      joinsFollowingLine(prefix, body, following, separateProse)
+    )
       changes.push({ from: following.from, insert: separator });
   }
   return changes;
@@ -133,7 +145,7 @@ function adjustSetext(state: EditorState, node: SyntaxNode, level: number): Chan
       {
         from: marker.from,
         to: marker.to,
-        insert: (level === 1 ? "=" : "-").repeat(Math.max(3, marker.to - marker.from)),
+        insert: (level === 1 ? "=" : "-").repeat(marker.to - marker.from),
       },
     ];
   }
@@ -161,14 +173,30 @@ function paragraphStart(tree: Tree, line: Line, caret: boolean) {
   let node: SyntaxNode | null = tree.resolveInner(from, 1);
   if (from === line.to) return caret && node.name === "Document" ? from : null;
   while (node && node.name !== "Paragraph") node = node.parent;
-  return node?.parent?.name === "Document" ? from : null;
+  if (node?.parent?.name !== "Document") return null;
+  if (line.from <= node.from && node.to <= line.to) return from;
+  // ATX headings end at the physical newline. Both ends of the line must
+  // therefore fall outside any inline construct shared with another line.
+  for (const boundary of [tree.resolveInner(line.from, 1), tree.resolveInner(line.to, -1)]) {
+    let part: SyntaxNode | null = boundary;
+    while (part && !part.type.is("Block")) {
+      if (part.from < line.from || part.to > line.to) return null;
+      part = part.parent;
+    }
+  }
+  return from;
 }
+
+export type HeadingAdjustment = { level: number } | { step: 1 | -1 };
 
 export function adjustHeadingLevels(
   state: EditorState,
   lineNumbers: readonly number[],
-  step: 1 | -1,
+  adjustment: HeadingAdjustment,
 ): ChangeSpec[] {
+  const targetLevel = (current: number) =>
+    "level" in adjustment ? adjustment.level : current + adjustment.step;
+  const paragraphLevel = targetLevel(0);
   const source = state.doc.toString();
   const tree = quicknoteMarkdownParser.parse(source);
   const protectedRanges = [
@@ -194,8 +222,9 @@ export function adjustHeadingLevels(
     if (heading) {
       if (handled.has(heading)) continue;
       handled.add(heading);
-      const level = heading.level + step;
-      if (level > 6 || isProtected(heading.node.from, heading.node.to)) continue;
+      const level = targetLevel(heading.level);
+      if (level === heading.level || level > 6 || isProtected(heading.node.from, heading.node.to))
+        continue;
       if (heading.setext) changes.push(...adjustSetext(state, heading.node, level));
       else if (level) changes.push(...adjustAtx(heading.node, level));
       else {
@@ -204,10 +233,12 @@ export function adjustHeadingLevels(
         changes.push(...edit.changes);
         if (edit.body.trim()) demoted.set(edit.node.from, edit);
       }
-    } else if (step === 1 && !protectedMarker.test(line.text)) {
+    } else if (paragraphLevel > 0 && !protectedMarker.test(line.text)) {
       const from = paragraphStart(tree, line, carets.has(number));
-      if (from !== null) changes.push(...createAtx(state, from, 1));
+      if (from !== null) changes.push(...createAtx(state, from, paragraphLevel));
     }
   }
-  return [...changes, ...paragraphSeparators(state, demoted)];
+  // Ctrl+0 restores ordinary adjacent source lines. Stepping H1 down preserves
+  // separate paragraphs. Both commands must keep a following rule or table intact.
+  return [...changes, ...paragraphSeparators(state, demoted, "step" in adjustment)];
 }

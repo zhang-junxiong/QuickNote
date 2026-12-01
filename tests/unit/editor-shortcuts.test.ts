@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { EditorSelection } from "@codemirror/state";
-import { syntaxTreeAvailable } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { EditorView } from "@codemirror/view";
 import { getSearchQuery } from "@codemirror/search";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,7 @@ import {
 } from "@/features/editor/editor-adapter";
 import { editInlineText } from "@/features/editor/markdown/editing-shortcuts";
 import { findLinkAt } from "@/features/editor/markdown/link-utils";
+import { toggleTaskStatus } from "@/features/editor/markdown/task-status";
 
 let editor: EditorAdapter | undefined;
 const originalClientRects = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
@@ -53,6 +54,83 @@ function open(
   if (!view) throw new Error("CodeMirror was not mounted");
   return { adapter: editor, view };
 }
+
+it.each(["inline", "source"] as const)("编辑列表首段后立即重新判定任务和引用（%s）", (mode) => {
+  const source = [
+    "- [p]: #q",
+    "",
+    "  [x] 次段 " + "中文".repeat(100),
+    "",
+    "  [x] 第三段",
+    "",
+    "  - 子项",
+    "",
+    "    [x] 子项的续段",
+    "",
+    "[x]: #章",
+    "# 章",
+  ].join("\r\n");
+  const { view, adapter } = open(source, mode);
+  const text = adapter.getValue();
+  const at = text.indexOf("[x] 次段") + 1;
+  const head = text.indexOf("[p]");
+  const nodeAt = () =>
+    ensureSyntaxTree(view.state, view.state.doc.length, 100)!.resolveInner(at, 1).name;
+  expect(nodeAt()).toBe("TaskMarker");
+  view.dispatch({ changes: { from: head, to: head + 1, insert: "P" }, userEvent: "input.type" });
+  adapter.setSelection(at);
+  expect(findLinkAt(view.state, at)?.url).toBe("#章");
+  expect(toggleTaskStatus(view)).toBe(false);
+  expect(adapter.getSourceValue()).toBe(source.replace("[p]", "Pp]"));
+  expect(findLinkAt(view.state, text.indexOf("[x] 子项") + 1)?.url).toBe("#章");
+  press(view, "z");
+  expect(nodeAt()).toBe("TaskMarker");
+  expect(adapter.getSourceValue()).toBe(source);
+});
+
+it.each(["inline", "source"] as const)(
+  "only the first list paragraph is a GFM task in %s",
+  (mode) => {
+    const original = [
+      "> -",
+      ">   [X] 首段",
+      ">   1. 子项",
+      ">",
+      ">      [x] 次段 [文档][x]",
+      ">      续行 **粗体** 与 `[x]`",
+      "",
+      "[x]: https://example.test/guide",
+    ].join("\r\n");
+    const { view, adapter } = open(original, mode);
+    const source = original.replace(/\r\n/g, "\n");
+    const second = source.indexOf("[x] 次段");
+    const secondEnd = source.indexOf(" 与 `") + " 与 `[x]`".length;
+    const nodeAt = (offset: number) =>
+      ensureSyntaxTree(view.state, view.state.doc.length, 1000)!.resolveInner(offset, 1);
+    expect(nodeAt(source.indexOf("[X]") + 1).name).toBe("TaskMarker");
+    const link = nodeAt(second + 1);
+    expect(link.name).toBe("Link");
+    expect(findLinkAt(view.state, second + 1)?.url).toBe("https://example.test/guide");
+    if (mode === "inline") expect(view.contentDOM.querySelectorAll(".cm-md-task")).toHaveLength(1);
+    const paragraph = link.parent!;
+    expect(paragraph.name).toBe("Paragraph");
+    expect(paragraph.parent?.name).toBe("ListItem");
+    expect(paragraph.to).toBe(secondEnd);
+    expect(paragraph.getChild("QuoteMark")).not.toBeNull();
+    expect(paragraph.getChild("StrongEmphasis")).not.toBeNull();
+    expect(paragraph.getChild("InlineCode")).not.toBeNull();
+    adapter.setSelection(second + 3);
+    expect(toggleTaskStatus(view)).toBe(false);
+    expect(adapter.getSourceValue()).toBe(original);
+
+    const from = source.indexOf("子项");
+    view.dispatch({ changes: { from, to: second, insert: "" }, userEvent: "input.delete" });
+    expect(nodeAt(from + 1).name).toBe("TaskMarker");
+    expect(press(view, "z")).toBe(true);
+    expect(nodeAt(second + 1).name).toBe("Link");
+    expect(adapter.getSourceValue()).toBe(original);
+  },
+);
 
 it.each(["正文中的 [定位](#目标)", "| 区域 |\n| --- |\n| [定位](#目标) |"])(
   "previews a rendered link and rejects an outdated action",
@@ -838,6 +916,137 @@ describe("Markdown 编辑快捷键", () => {
   });
 
   it.each(["inline", "source"] as const)(
+    "%s 模式直接选择 H1 到 H6 保留正文的字面井号、缩进和反向选区",
+    (mode) => {
+      const source = "  发布草稿 ###  \n\n尾段";
+      const { adapter, view } = open(source, mode);
+      const from = source.indexOf("发布");
+      const to = source.indexOf(" ###");
+      adapter.setSelection(to, from);
+      for (const level of [1, 2, 3, 4, 5, 6]) {
+        press(view, String(level));
+        const expected = `  ${"#".repeat(level)} 发布草稿 \\###  \n\n尾段`;
+        expect(adapter.getValue()).toBe(expected);
+        const { anchor, head } = view.state.selection.main;
+        expect(expected.slice(head, anchor)).toBe("发布草稿");
+        adapter.undo();
+        expect(adapter.getValue()).toBe(source);
+        expect(view.state.selection.main.anchor).toBe(to);
+        expect(view.state.selection.main.head).toBe(from);
+      }
+    },
+  );
+
+  it("直接选择级别时识别 Setext 标题，保留多行正文和相邻段落", () => {
+    const source = "题目 #\n====  \n后段";
+    const { adapter, view } = open(source, "source");
+    adapter.setSelection(source.indexOf("="));
+    press(view, "2");
+    expect(adapter.getValue()).toBe("题目 #\n----  \n后段");
+    press(view, "4");
+    expect(adapter.getValue()).toBe("#### 题目 \\#\n后段");
+    adapter.undo();
+    adapter.undo();
+    expect(adapter.getValue()).toBe(source);
+
+    const multi = "第一行\n第二行\n---\n后段";
+    adapter.setValue(multi);
+    adapter.setSelection(multi.indexOf("二"));
+    press(view, "1");
+    expect(adapter.getValue()).toBe("第一行\n第二行\n===\n后段");
+    press(view, "3");
+    expect(adapter.getValue()).toBe("第一行\n第二行\n===\n后段");
+    press(view, "0");
+    expect(adapter.getValue()).toBe("第一行\n第二行\n\n后段");
+    adapter.undo();
+    adapter.undo();
+    expect(adapter.getValue()).toBe(multi);
+
+    // A one-character Setext underline is valid. Reapplying its existing level
+    // must preserve its spelling and must not add an undo step.
+    adapter.setValue("短标题\n=");
+    adapter.setSelection(1);
+    press(view, "1");
+    expect(adapter.getValue()).toBe("短标题\n=");
+    press(view, "2");
+    expect(adapter.getValue()).toBe("短标题\n-");
+    press(view, "2");
+    adapter.undo();
+    expect(adapter.getValue()).toBe("短标题\n=");
+  });
+
+  it("绝对标题快捷键只修改选区内的正文和标题，元数据及其他结构保持原文", () => {
+    const blocks = [
+      "---",
+      "title: 草稿",
+      "---",
+      "",
+      "```md",
+      "# 围栏内",
+      "```",
+      "",
+      "$$",
+      "x + y",
+      "$$",
+      "",
+      "[^注]: 定义",
+      "",
+      "| 一 | 二 |",
+      "| --- | --- |",
+      "| 甲 | 乙 |",
+      "",
+      "[TOC]",
+      "",
+    ].join("\n");
+    const source = blocks + "\n> # 引用 #\n\n- ## 列表\n\n正文";
+    const { adapter, view } = open(source, "source");
+    adapter.setSelection(source.length, 0);
+    press(view, "4");
+    expect(adapter.getValue()).toBe(blocks + "\n> #### 引用 #\n\n- #### 列表\n\n#### 正文");
+    adapter.undo();
+    expect(adapter.getValue()).toBe(source);
+    press(view, "0");
+    expect(adapter.getValue()).toBe(blocks + "\n> 引用\n\n- 列表\n\n正文");
+    adapter.undo();
+    expect(adapter.getValue()).toBe(source);
+  });
+
+  it("正文快捷键保留分隔线并避开会被重新解释成列表的标题正文", () => {
+    const source = "# 标题\n---\n\n# - 字面列表";
+    const { adapter, view } = open(source, "source");
+    adapter.setSelection(source.length, 0);
+    press(view, "0");
+    expect(adapter.getValue()).toBe("标题\n\n---\n\n# - 字面列表");
+    adapter.undo();
+    expect(adapter.getValue()).toBe(source);
+  });
+
+  it.each(["inline", "source"] as const)("%s 模式不会用标题拆开跨行行内内容", (mode) => {
+    const { adapter, view } = open("", mode);
+    for (const construct of ["[第一\n第二](#本章)", "`第一\n第二`", "**第一\n第二**"]) {
+      const text = "文中 " + construct + " 续";
+      const source = text + "\r\n\r\n旁段 [完整](#本章)";
+      adapter.setValue(source);
+      for (const word of ["第一", "第二"]) {
+        const start = text.indexOf(word);
+        adapter.setSelection(start + 2, start);
+        press(view, "2");
+        expect(adapter.getSourceValue()).toBe(source);
+        expect(view.state.selection.main.anchor).toBe(start + 2);
+        expect(view.state.selection.main.head).toBe(start);
+      }
+      // Selecting both halves cannot turn them into separate ATX lines
+      // without breaking the inline construct. A separate paragraph still converts.
+      adapter.setSelection(adapter.getValue().length, 0);
+      press(view, "2");
+      expect(adapter.getSourceValue()).toBe(text + "\r\n\r\n## 旁段 [完整](#本章)");
+      adapter.undo();
+      expect(adapter.getSourceValue()).toBe(source);
+      expect(view.state.selection.main.head).toBe(0);
+    }
+  });
+
+  it.each(["inline", "source"] as const)(
     "%s 模式 Ctrl+= 和 Ctrl+- 逐级调整标题，保持标题正文、缩进和尾部井号",
     (mode) => {
       const source = "  ##  标题 **正文** ### ";
@@ -987,9 +1196,11 @@ describe("Markdown 编辑快捷键", () => {
     adapter.setSelection(4);
     adapter.setReadOnly(true);
     expect(press(view, "=")).toBe(false);
+    expect(press(view, "3")).toBe(false);
     adapter.setReadOnly(false);
     view.contentDOM.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
     expect(press(view, "-")).toBe(false);
+    expect(press(view, "0")).toBe(false);
     expect(adapter.getValue()).toBe("## 标题");
   });
 

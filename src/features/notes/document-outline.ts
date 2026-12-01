@@ -73,7 +73,7 @@ export function numberDocumentHeadings(
 export function parseDocumentOutline(content: string) {
   const source = outlineSource(content);
   const tree = markdown.parse(source);
-  return { source, tree, headings: headingsInTree(source, tree) };
+  return { source, tree, ...headingsInTree(source, tree) };
 }
 
 /** Describe headings in source order, including their parents and duplicate occurrences. */
@@ -117,8 +117,15 @@ export function documentHeadingAt(
   return headings[low - 1] ?? null;
 }
 
-function headingsInTree(source: string, tree: Tree): DocumentHeading[] {
+interface HeadingAnchorBase {
+  position: number;
+  base: string;
+  readme: string;
+}
+
+function headingsInTree(source: string, tree: Tree) {
   const headings: DocumentHeading[] = [];
+  const bases: HeadingAnchorBase[] = [];
   tree.iterate({
     enter({ name, node, from, to }) {
       const match = /^(ATX|Setext)Heading([1-6])$/.exec(name);
@@ -127,23 +134,52 @@ function headingsInTree(source: string, tree: Tree): DocumentHeading[] {
       const start = match[1] === "ATX" ? (marker?.to ?? from) : from;
       const end = match[1] === "Setext" ? (marker?.from ?? to) : (trailingMarker?.from ?? to);
       let current = start;
+      let legacy = "";
       let visible = "";
+      function appendProse(to: number) {
+        const text = source.slice(current, to);
+        legacy += text;
+        visible += unescape(text);
+      }
       node.cursor().iterate(({ name: child, from: left, to: right, node: part }) => {
         if (left < current || right > end) return;
+        if (child === "InlineCode") {
+          const [open, close] = part.getChildren("CodeMark");
+          if (open && close) {
+            appendProse(left);
+            const raw = source.slice(open.to, close.from);
+            legacy += raw;
+            const code = raw.replace(/\n/g, " ");
+            visible += /^ .* $/.test(code) && /[^ ]/.test(code) ? code.slice(1, -1) : code;
+            current = right;
+            return false;
+          }
+        }
         const isLinkDestination =
           child === "URL" && /^(?:Link|Image)$/.test(part.parent?.name ?? "");
         if (!hiddenHeadingSyntax.has(child) && !isLinkDestination) return;
-        visible += source.slice(current, left);
+        appendProse(left);
         current = right;
         return false;
       });
-      const text = unescape(visible + source.slice(current, end))
-        .trim()
-        .replace(/\s+/g, " ");
-      if (text) headings.push({ position: from, level: Number(match[2]), text });
+      appendProse(end);
+      const text = visible.trim().replace(/\s+/g, " ");
+      if (text) {
+        headings.push({ position: from, level: Number(match[2]), text });
+        // Keep copied addresses stable even for old notes whose code spans
+        // were previously unescaped as prose. README aliases are inbound only.
+        const base = slug(unescape(legacy));
+        const readme = visible
+          .trim()
+          .normalize("NFC")
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}\p{M}_ -]/gu, "")
+          .replace(/ /g, "-");
+        bases.push({ position: from, base, readme });
+      }
     },
   });
-  return headings;
+  return { headings, bases };
 }
 
 function slug(text: string): string {
@@ -203,9 +239,11 @@ function namedAnchors(source: string, tree: Tree): Map<string, number> {
   return anchors;
 }
 
-function anchorsForHeadings(headings: DocumentHeading[], named: ReadonlyMap<string, number>) {
+function anchorsForHeadings(
+  positions: readonly HeadingAnchorBase[],
+  named: ReadonlyMap<string, number>,
+) {
   const counts = new Map<string, number>();
-  const positions = headings.map(({ position, text }) => ({ position, base: slug(text) }));
   for (const { base } of positions) counts.set(base, (counts.get(base) ?? 0) + 1);
 
   // Reserve actual headings and explicit anchors so every copied heading link has one target.
@@ -231,8 +269,8 @@ function anchorsForHeadings(headings: DocumentHeading[], named: ReadonlyMap<stri
 }
 
 function indexHeadingLinks(content: string) {
-  const { source, tree, headings } = parseDocumentOutline(content);
-  const anchors = anchorsForHeadings(headings, namedAnchors(source, tree));
+  const { source, tree, headings, bases } = parseDocumentOutline(content);
+  const anchors = anchorsForHeadings(bases, namedAnchors(source, tree));
   for (const [position, anchor] of anchors) anchors.set(position, "#" + encodeURIComponent(anchor));
   return { headings, anchors };
 }
@@ -262,17 +300,23 @@ export function createDocumentAnchorResolver(content: string): (name: string) =>
 export function documentAnchorTargets({
   source,
   tree,
-  headings,
+  bases,
 }: ReturnType<typeof parseDocumentOutline>) {
   const named = namedAnchors(source, tree);
   const positions = new Map<string, number>();
-  for (const [position, anchor] of anchorsForHeadings(headings, named)) {
+  for (const [position, anchor] of anchorsForHeadings(bases, named)) {
     positions.set(anchor, position);
   }
   // An unnumbered link to a repeated heading still finds the first occurrence.
-  for (const heading of headings) {
-    const anchor = slug(heading.text);
-    if (anchor && !positions.has(anchor)) positions.set(anchor, heading.position);
+  const readmeTargets = new Map<string, number | null>();
+  for (const { position, base, readme } of bases) {
+    if (base && !positions.has(base)) positions.set(base, position);
+    if (readme) readmeTargets.set(readme, readmeTargets.has(readme) ? null : position);
+  }
+  for (const [alias, position] of readmeTargets) {
+    if (position !== null && !positions.has(alias) && !named.has(alias)) {
+      positions.set(alias, position);
+    }
   }
   return { named, positions };
 }

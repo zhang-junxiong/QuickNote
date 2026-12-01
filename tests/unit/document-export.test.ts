@@ -2,6 +2,8 @@
 
 import { expect, it, vi } from "vitest";
 import { renderMermaidDiagram } from "@/features/editor/markdown/diagram-render";
+import { quicknoteMarkdownParser } from "@/features/editor/markdown/markdown-extensions";
+import { renderReferenceDocument } from "@/features/editor/reference-document";
 import { isPrintPageBreak, PRINT_PAGE_BREAK } from "@/features/editor/markdown/page-break-syntax";
 import {
   renderExportDocument,
@@ -94,6 +96,100 @@ it("renders UTF-8 headings, nested lists, tasks, GFM tables and printable code",
   expect(style).toContain("overflow-wrap: anywhere");
 });
 
+it.each(["reference", "html", "pdf"] as const)(
+  "recognizes source task markers before inline links and escapes in %s",
+  async (format) => {
+    const source = [
+      String.raw`- \[x] 字面标记`,
+      "- &#91;x] 实体标记",
+      "- [X] **已做** [手册][x]",
+      "  1. [ ] 子任务",
+      "     续行 [x]",
+      "",
+      "     [x] 第二段",
+      "",
+      "- `[x]` 行内代码",
+      "",
+      "[x]: https://example.test/guide",
+    ].join("\r\n");
+    const markers: string[] = [];
+    const editorText = source.replace(/\r\n/g, "\n");
+    quicknoteMarkdownParser.parse(editorText).iterate({
+      enter({ name, from, to }) {
+        if (name === "TaskMarker") markers.push(editorText.slice(from, to));
+      },
+    });
+    expect(markers).toEqual(["[X]", "[ ]"]);
+    const render = () =>
+      format === "reference"
+        ? renderReferenceDocument({ key: "test", title: "任务", notePath, markdown: source })
+        : renderExportDocument({ title: "任务", notePath, markdown: source, format });
+    const html = await render();
+    expect(await render()).toBe(html);
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const rows = [...doc.querySelectorAll("ul > li")];
+    expect(rows[0]?.textContent?.trim()).toBe("[x] 字面标记");
+    expect(rows[1]?.textContent?.trim()).toBe("[x] 实体标记");
+    const checkboxes = [...doc.querySelectorAll('[role="checkbox"]')];
+    expect(checkboxes.map((box) => box.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+    for (const box of checkboxes) {
+      expect(box.getAttribute("aria-readonly")).toBe("true");
+      expect(box.getAttribute("aria-label")).toBe("任务状态");
+    }
+    expect(rows[2]?.textContent?.trim()).toMatch(/^☑ 已做 手册/);
+    expect(rows[2]?.querySelector("strong")?.textContent).toBe("已做");
+    const child = doc.querySelector("ol > li");
+    expect(child?.textContent?.trim()).toMatch(/^☐ 子任务/);
+    expect(child?.querySelector("p:last-child")?.textContent).toBe("x 第二段");
+    expect([...doc.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
+      "手册",
+      "x",
+      "x",
+    ]);
+    expect(doc.querySelector("code")?.textContent).toBe("[x]");
+  },
+);
+
+it.each(["reference", "html", "pdf"] as const)(
+  "保留刚建的空任务和普通引用的区别（%s）",
+  async (format) => {
+    const source = [
+      "> 1. [X]  ",
+      "",
+      "- [ ]\t",
+      "- [x]",
+      "- [ ]",
+      "",
+      "[x]: #目的",
+      "",
+      "# 目的",
+      "",
+      "说明[^例]",
+      "",
+      "[^例]: 空任务",
+      "",
+      "    - [x]  ",
+    ].join("\r\n");
+    const html =
+      format === "reference"
+        ? await renderReferenceDocument({
+            key: "empty-tasks",
+            title: "任务",
+            notePath,
+            markdown: source,
+          })
+        : await renderExportDocument({ title: "任务", notePath, markdown: source, format });
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const states = (root: ParentNode) =>
+      [...root.querySelectorAll('[role="checkbox"]')].map((box) =>
+        box.getAttribute("aria-checked"),
+      );
+    expect(states(doc)).toEqual(["true", "false", "true"]);
+    expect(doc.querySelector('li a[href="#%E7%9B%AE%E7%9A%84"]')?.textContent).toBe("x");
+    expect(doc.body.textContent).toContain("[ ]");
+  },
+);
+
 it.each(["html", "pdf"] as const)("keeps safe table line breaks in %s output", async (format) => {
   const document = await exported(
     [
@@ -115,6 +211,36 @@ it.each(["html", "pdf"] as const)("keeps safe table line breaks in %s output", a
     '<br onclick="mustNotRun()">',
   );
   expect(document.querySelector("[onclick]")).toBeNull();
+});
+
+it("识别脚注中的真实列表标记，保留普通脚注开头的方括号", async () => {
+  const doc = await exported(
+    [
+      "注释[^清单] 和说明[^正文]",
+      "",
+      "[^清单]: - [X] [手册][x]",
+      String.raw`    - \[x] 字面标记`,
+      "",
+      "[^正文]: [ ] 说明文字",
+      "",
+      "[x]: https://example.test/guide",
+    ].join("\r\n"),
+  );
+  const list = doc.querySelector('[data-quicknote-footnote="清单"] ul');
+  expect([...list!.querySelectorAll("li")].map((item) => item.textContent)).toEqual([
+    "☑ 手册",
+    "[x] 字面标记",
+  ]);
+  expect(list?.querySelector("a")?.getAttribute("href")).toBe("https://example.test/guide");
+  expect(doc.querySelector('[data-quicknote-footnote="正文"] p')?.textContent).toBe("[ ] 说明文字");
+});
+
+it("keeps a task in the first visible list paragraph after a reference definition", async () => {
+  const markdown = ["- [手册]: https://example.test/guide", "", "  [x] 已读 [手册]"].join("\n");
+  expect(quicknoteMarkdownParser.parse(markdown).toString()).toContain("Task(TaskMarker");
+  const doc = await exported(markdown);
+  expect(doc.querySelector("li")?.textContent?.trim()).toBe("☑ 已读 手册");
+  expect(doc.querySelector("li a")?.getAttribute("href")).toBe("https://example.test/guide");
 });
 
 it.each(["html", "pdf"] as const)("exports a standalone print separator in %s", async (format) => {

@@ -434,8 +434,13 @@ onMounted(() => {
                 </p>
                 <p>
                   <kbd>Ctrl+D</kbd> 选择光标处的词，<kbd>Ctrl+Shift+D</kbd> 删除词或已选文字。
-                  <kbd>Ctrl+J</kbd> 滚回选区。用 <kbd>Ctrl+=</kbd> 或
-                  <kbd>Ctrl+-</kbd> 调整标题级别。
+                  <kbd>Ctrl+J</kbd> 滚回选区。
+                </p>
+                <p>
+                  在正文或标题按 <kbd>Ctrl+1</kbd> 至 <kbd>Ctrl+6</kbd> 可直接设置标题级别，
+                  <kbd>Ctrl+0</kbd> 恢复正文。也可用 <kbd>Ctrl+=</kbd> 或
+                  <kbd>Ctrl+-</kbd> 逐级调整。
+                  用等号或短横线标记的单行标题也能转换。选中多行时，代码围栏和 YAML 文档头保留原文。
                 </p>
                 <p>
                   在行内正文把鼠标停在段落或列表项上，拖动左侧把手可跨过多个同级内容块。列表项及其子项会一起移动。

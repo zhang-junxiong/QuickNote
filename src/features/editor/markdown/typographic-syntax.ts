@@ -1,5 +1,6 @@
 import type { DelimiterType, MarkdownConfig, MarkdownParser } from "@lezer/markdown";
 import type { Delimiter, MarkdownIt, StateInline, Token } from "markdown-it";
+import { useMarkdownCjkStrong } from "./cjk-strong";
 
 export const typographicNodeTags = {
   Highlight: "mark",
@@ -200,6 +201,7 @@ function resolvePairs(state: StateInline, delimiters: Delimiter[]) {
 
 /** Render only semantic typography tags through MarkdownIt's own inline parser. */
 export function useMarkdownTypography(parser: MarkdownIt) {
+  useMarkdownCjkStrong(parser);
   const activeScripts = new WeakSet<StateInline>();
   parser.inline.ruler.before("escape", "quicknote_typography", (state, silent) => {
     const { src, pos, posMax } = state;

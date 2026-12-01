@@ -21,6 +21,7 @@ import {
 } from "@/features/editor/markdown/link-utils";
 import type { EditorLinkRequest } from "@/features/editor/markdown/link-picker-edit";
 import { renderTableInline } from "@/features/editor/markdown/table-inline";
+import { renderDocumentBody } from "@/features/export/document-export";
 import {
   decodeDocumentFragment,
   describeDocumentHeadings,
@@ -242,6 +243,62 @@ it("reads named anchors as text only and skips tags inside code or comments", ()
   expect(documentAnchorPosition(source, "bad")).toBeNull();
   expect(decodeDocumentFragment("%FF")).toBeNull();
 });
+
+it("recognizes README fragments with repeated spaces and displays literal code in headings", () => {
+  const source = [
+    "# 使用  **Markdown**  [API](guide.md)", "",
+    "# 配置 `a&amp;b` 和 &amp; 路径", "",
+    "# 符号 `\\_原文\\_`",
+  ].join("\r\n");
+  const normalized = source.replace(/\r\n/g, "\n");
+  const copied = [...documentHeadingAnchors(source).values()].map(decodeURIComponent);
+  expect(copied).toEqual(["#使用-markdown-api", "#配置-ab-和-路径", "#符号-_原文_"]);
+  expect(documentHeadings(source).map(({ text }) => text)).toEqual([
+    "使用 Markdown API", "配置 a&amp;b 和 & 路径", "符号 \\_原文\\_",
+  ]);
+  expect(documentAnchorPosition(source, "使用--markdown--api")).toBe(0);
+  expect(documentAnchorPosition(source, "配置-aampb-和--路径")).toBe(normalized.indexOf("# 配置"));
+  expect(documentAnchorPosition(source, "配置-ab-和-路径")).toBe(normalized.indexOf("# 配置"));
+
+  const fragment = encodeURIComponent("使用--markdown--api");
+  const target = resolveWorkspaceMarkdownLink("手册/README.md", `../资料/参考%20说明.md#${fragment}`)!;
+  expect(target.relativePath).toBe("资料/参考 说明.md");
+  editor = createCodeMirrorAdapter({ parent: document.body, initial: source });
+  editor.setSelection(normalized.length);
+  expect(editor.jumpToAnchor(target.fragment!)).toBe(true);
+  expect(editor.getSelection()).toEqual({ from: 0, to: 0 });
+  expect(editor.getSourceValue()).toBe(source);
+});
+
+it("keeps named anchors and existing duplicate heading addresses ahead of README aliases", () => {
+  const source = [
+    "<a id='a--b'></a>", "", "# A  B", "", "# 示例", "", "# 示例", "",
+    "# A--C", "", "# A  C", "", "# D  E", "", "# D  E",
+  ].join("\n");
+  expect(documentAnchorPosition(source, "a--b")).toBe(0);
+  expect(documentAnchorPosition(source, "a-b")).toBe(source.indexOf("# A  B"));
+  expect(documentAnchorPosition(source, "示例-1")).toBe(source.indexOf("# 示例"));
+  expect(documentAnchorPosition(source, "示例-2")).toBe(source.lastIndexOf("# 示例"));
+  expect(documentAnchorPosition(source, "a--c")).toBe(source.indexOf("# A--C"));
+  expect(documentAnchorPosition(source, "d--e")).toBeNull();
+});
+
+it.each(["html", "reference"] as const)(
+  "%s maps README fragments to the existing heading IDs without modifying the Markdown",
+  async (format) => {
+    const markdown = [
+      "# 使用  **Markdown**  API", "", "# 配置 `a&amp;b`", "",
+      "[空格](#使用--markdown--api) [代码](./README.md#配置-aampb) [旧地址](#配置-ab)",
+    ].join("\n");
+    const body = await renderDocumentBody({ markdown, format, notePath: "手册/README.md" });
+    const doc = new DOMParser().parseFromString(body, "text/html");
+    const ids = [...doc.querySelectorAll("h1")].map((node) => node.id);
+    expect(ids).toEqual(["使用-markdown-api", "配置-ab"]);
+    expect(doc.querySelector("code")?.textContent).toBe("a&amp;b");
+    const targets = [...doc.querySelectorAll("a")].map((a) => decodeURIComponent(a.hash.slice(1)));
+    expect(targets).toEqual([ids[0], ids[1], ids[1]]);
+  },
+);
 
 it("every copied heading fragment round-trips despite duplicate and explicit anchor collisions", () => {
   const content = [

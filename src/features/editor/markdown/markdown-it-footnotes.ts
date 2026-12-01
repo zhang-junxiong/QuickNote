@@ -1,4 +1,5 @@
 import type { Env, MarkdownIt, StateCore, Token } from "markdown-it";
+import { prepareMarkdownTasks } from "./markdown-it-tasks";
 import {
   footnoteHasLinkSuffix,
   normalizeFootnoteLabel,
@@ -94,11 +95,12 @@ function renderEndnotes(state: StateCore, remaining = Infinity): boolean {
     if (remaining < 0) return false;
     const env: Env = { ...state.env, [contextKey]: { ...data, inDefinition: true } };
     state.md.block.parse(endnote.definition.body, state.md, env, endnote.body);
+    prepareMarkdownTasks(state, endnote.body, endnote.definition.body);
     for (const token of endnote.body) {
       // Definition content keeps its Markdown rendering but is outside the main outline.
       token.map = null;
       if (token.type !== "inline") continue;
-      token.children = [];
+      token.children ??= [];
       state.md.inline.parse(token.content, state.md, env, token.children);
     }
     assignReferences(endnote.body);

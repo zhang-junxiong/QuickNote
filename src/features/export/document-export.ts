@@ -15,6 +15,7 @@ import {
 import { useMarkdownMath } from "@/features/editor/markdown/markdown-it-math";
 import { useMarkdownFrontMatter } from "@/features/editor/markdown/markdown-it-front-matter";
 import { useMarkdownFootnotes } from "@/features/editor/markdown/markdown-it-footnotes";
+import { useMarkdownTasks } from "@/features/editor/markdown/markdown-it-tasks";
 import { useMarkdownNoteImages } from "@/features/editor/markdown/markdown-it-note-images";
 import {
   printPageBreakToken,
@@ -65,6 +66,7 @@ const parser = new MarkdownIt({ html: true, breaks: true, linkify: true });
 useMarkdownFrontMatter(parser);
 useMarkdownMath(parser);
 useMarkdownFootnotes(parser);
+useMarkdownTasks(parser);
 useMarkdownTypography(parser);
 installMarkdownItCallouts(parser);
 useMarkdownNoteImages(parser);
@@ -406,7 +408,7 @@ export async function renderDocumentBody({
 
   const imageLinks = new Set<string>();
   const headingNumbers = new Map<Token, string>();
-  for (const [index, token] of tokens.entries()) {
+  for (const token of tokens) {
     if (token.type === "heading_open" && token.map) {
       const heading = headings.get(token.map[0]);
       const id = heading?.fragment && decodeDocumentFragment(heading.fragment.slice(1));
@@ -416,17 +418,6 @@ export async function renderDocumentBody({
       }
     }
     const inline = token.children ?? [];
-    if (
-      tokens[index - 1]?.type === "paragraph_open" &&
-      tokens[index - 2]?.type === "list_item_open"
-    ) {
-      const task = inline[0];
-      if (task?.type === "text") {
-        task.content = task.content.replace(/^\[([ xX])\](?=\s)/, (_, marker: string) =>
-          marker === " " ? "☐" : "☑",
-        );
-      }
-    }
     let inertAnchorOpen = false;
     for (const child of inline) {
       if (child.type === "link_open") {

@@ -3,11 +3,29 @@ import { EditorState } from "@codemirror/state";
 import { markdown } from "@codemirror/lang-markdown";
 import { GFM } from "@lezer/markdown";
 import type { DecorationSet } from "@codemirror/view";
+import { quicknoteMarkdownParser } from "@/features/editor/markdown/markdown-extensions";
 import {
   buildBlockDecorations,
   buildInlineDecorations,
 } from "@/features/editor/markdown/inline-render";
 import { markdownFixtures } from "../fixtures/markdown-fixtures";
+
+it("keeps later task-like paragraphs literal in whole and discontinuous Markdown input", () => {
+  const source = "> - [ ] 首项\n>\n>   [X]\t后续";
+  const tree = quicknoteMarkdownParser.parse(source);
+  expect(tree.resolveInner(source.indexOf("[ ]") + 1, 1).name).toBe("TaskMarker");
+  expect(tree.resolveInner(source.indexOf("[X]") + 1, 1).name).toBe("Link");
+
+  // A skipped input range can expose a marker which does not start a physical
+  // line in the full document. Partial input must use the parser's syntax tree.
+  const segmented = "- 段落\n\n  OMIT[x] 后续";
+  const excluded = segmented.indexOf("OMIT");
+  const partial = quicknoteMarkdownParser.parse(segmented, [], [
+    { from: 0, to: excluded },
+    { from: excluded + 4, to: segmented.length },
+  ]);
+  expect(partial.resolveInner(segmented.indexOf("[x]") + 1, 1).name).toBe("Link");
+});
 
 function stateOf(text: string, selection = 0, head = selection): EditorState {
   return EditorState.create({

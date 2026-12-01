@@ -66,6 +66,8 @@
 
 列表命令可处理当前行或选中的多行。对同一类型再按一次可移除列表标记。列表中按 Enter 继续同层，按 Tab 将当前项缩进到上一项下，按 Shift+Tab 返回上一级。Ctrl+[ 和 Ctrl+] 也可在列表中调整层级。
 
+在普通正文或标题按 `Ctrl+1` 至 `Ctrl+6` 可直接设置标题级别，`Ctrl+0` 恢复正文。可以一次选多行，代码围栏和 YAML 文档头保留原文。若原段落写着 `发布 #`，转为标题后末尾的 `#` 仍然可见。用 `===` 或 `---` 标记的单行标题也可直接转换。多行下划线式标题可在一级、二级和正文之间切换；更高等级需要先将标题文字合并到一行。
+
 在行内模式中，右键选择「上移当前内容」或「下移当前内容」，也可按 `Alt+↑` 或 `Alt+↓`。段落的所有行、代码围栏和列表项的子内容一起移动，保留选区。到达同层首尾，或选区跨层时，移动会停止。用 `Ctrl+Z` 一次撤销。 [Typora 移动段落参考](https://support.typora.io/What%27s-New-1.11/#move-row-up--down)
 
 在行内模式把鼠标停在段落、代码块或列表项上，拖动左侧把手可移到其他同级内容块前后。拖到编辑区上下边缘时，正文会自动滚动。出现插入线后松开鼠标即可移动，按 `Esc` 可取消。列表项连同子项一起移动，有序列表保留当前层的编号顺序。按 `Ctrl+Z` 可一次撤销。 [Typora 内容块移动参考](https://docs.typora.io/guide/editing#moving-blocks)
@@ -228,6 +230,8 @@
 外部文档可用工具栏「大纲」或 `Ctrl+Shift+1` 浏览和筛选当前编辑内容的标题。大纲跟随阅读位置，窄窗口显示在编辑区上方。 [Typora 大纲交互](https://support.typora.io/Outline/#navigation-with-outline-panel)
 
 在独立 Markdown 窗口按 `Ctrl+P`，或点工具栏「定位标题」，可直接按标题或上级章节名称搜索本篇。同名标题会显示上级章节和出现顺序。用方向键和 `Enter` 跳转，`Alt+←` 返回原位置。按 `Esc` 关闭搜索并继续原处编辑。
+
+打开仓库 README 时，来自 GitHub 的章节链接可能用连续的连字符表示标题里的连续空格。例如 `# 使用  Markdown  API` 可以通过 `#使用--markdown--api` 跳转。QuickNote 在这种地址能唯一定位时接受它；遇到与已有章节地址重名的情况，仍按原地址跳转。标题里的行内代码按文字显示，包括源码中的 `&amp;`。 [GitHub 章节链接规则](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#section-links)
 
 清除筛选后，拖动标题右侧的把手，可把整节移到同一父标题下的另一个同级标题之前或之后。也可聚焦标题，按 `Alt+↑` / `Alt+↓` 移动一节。正文和子标题随章节一起移动，`Ctrl+Z` 一次撤销。移动会改变链接指向或 Markdown 结构时，QuickNote 会提示并保留原文。 [Typora 章节移动参考](https://docs.typora.io/guide/editing#moving-blocks)
 

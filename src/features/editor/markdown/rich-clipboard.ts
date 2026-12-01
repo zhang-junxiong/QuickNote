@@ -13,6 +13,7 @@ import { useMarkdownMath } from "./markdown-it-math";
 import { useMarkdownNoteImages } from "./markdown-it-note-images";
 import { printPageBreakToken, useMarkdownPageBreaks } from "./markdown-it-page-break";
 import { tableBreakTagEnd, useMarkdownTableBreaks } from "./markdown-it-table-break";
+import { taskMarkerToken, useMarkdownTasks } from "./markdown-it-tasks";
 import {
   formatNoteImage,
   parseMarkdownNoteImage,
@@ -54,6 +55,7 @@ installMarkdownItCallouts(markdown);
 useMarkdownNoteImages(markdown);
 useMarkdownPageBreaks(markdown);
 useMarkdownTableBreaks(markdown, tableCellBreakSpans);
+useMarkdownTasks(markdown);
 markdown.validateLink = safeHref;
 export function portableClipboardImageHtml(
   image: NoteImage,
@@ -86,25 +88,10 @@ markdown.renderer.rules.image = (tokens, index, options, env) => {
 };
 markdown.renderer.rules[printPageBreakToken] = () =>
   `<div ${pageBreakAttribute}="true">分页符</div>\n`;
-markdown.renderer.rules.qn_clipboard_task = (tokens, index) => {
+markdown.renderer.rules[taskMarkerToken] = (tokens, index) => {
   const state = tokens[index]?.content === "checked" ? "checked" : "unchecked";
   return `<span ${taskAttribute}="${state}">${taskGlyphs[state]}</span> `;
 };
-markdown.core.ruler.before("inline", "quicknote_task_prefix", ({ tokens }) => {
-  for (const [index, token] of tokens.entries()) {
-    if (
-      token.type !== "inline" ||
-      tokens[index - 1]?.type !== "paragraph_open" ||
-      tokens[index - 2]?.type !== "list_item_open"
-    )
-      continue;
-    // Consume the raw task prefix before inline links, escapes, or entities are parsed.
-    const check = /^\[([ xX])\][ \t]+/.exec(token.content);
-    if (!check) continue;
-    token.attrSet(taskAttribute, check[1] === " " ? "unchecked" : "checked");
-    token.content = token.content.slice(check[0].length);
-  }
-});
 markdown.core.ruler.push("quicknote_list_markers", (state) => {
   const { tokens } = state;
   let depth = 0;
@@ -118,13 +105,6 @@ markdown.core.ruler.push("quicknote_list_markers", (state) => {
       depth += 1;
     } else if (token.type === "ordered_list_close" || token.type === "bullet_list_close") {
       depth -= 1;
-    } else if (token.type === "inline" && token.children) {
-      const task = token.attrGet(taskAttribute);
-      if (task === "checked" || task === "unchecked") {
-        const marker = new state.Token("qn_clipboard_task", "span", 0);
-        marker.content = task;
-        token.children.unshift(marker);
-      }
     }
   }
 });

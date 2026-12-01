@@ -2,6 +2,14 @@
 
 状态定义：`[ ]` 未开始；`[-]` 进行中；`[x]` 已完成；`[!]` 阻塞/需决策。
 
+## Markdown 写作与互通体验
+
+- [x] 从本地发布门禁 `21fa875` 的独立副本验证中文笔记的写作、只读对照、HTML 导出、撤销和重开。覆盖标题转换、GFM 任务列表和中文标点处的加粗。
+- [x] 在含相对路径、同名章节、中文和连续空格的 README 中核对同文跳转、跨文件定位、旧地址与导出章节。已有手写锚点及重名章节保留原目标。
+- [ ] 用同一份长文测试列表续写、表格、代码、公式和图片在写作、导航与发布时的衔接，记录可复现的差异及实际操作步骤。
+
+日常编辑参照 [Typora 的 Markdown 说明](https://support.typora.io/Markdown-Reference/)，仓库 README 和任务单参照 [GitHub 写作语法](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax) 与 [Gitee 开源指北的 Issue 示例](https://gitee.com/opensource-guide/guide/participating/first-issue.html)。用 [VS Code 的 Markdown 文档导航](https://code.visualstudio.com/docs/languages/markdown) 对照章节定位与链接输入流程。
+
 ## 本地发布验证（2026-12-01）
 
 - [x] 从 E3 冻结提交 `bedd924` 复现独立窗口第一次保存等待回执时再次手动保存会遗漏最新请求。覆盖继续编辑、撤销回原文和首次写入失败后重试。
