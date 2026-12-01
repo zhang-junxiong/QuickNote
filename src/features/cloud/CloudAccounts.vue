@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import { cloudService } from "@/services/cloud.service";
 import { normalizeApiError } from "@/services/ipc";
+import { syncService } from "@/services/sync.service";
 import { systemService } from "@/services/system.service";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -13,12 +14,23 @@ import type {
   CloudOrganization,
   CloudProviderInfo,
   CloudRepository,
+  SyncMode,
 } from "@/types/api";
 
+type RemoteSelection = { accountId: string; workspaceId: string };
+
+const props = withDefaults(defineProps<{ embedded?: boolean; legacyControls?: boolean }>(), {
+  embedded: false,
+  legacyControls: true,
+});
 const toast = useToastStore();
 const workspace = useWorkspaceStore();
 
-const provider = ref<CloudProviderInfo | null>(null);
+const providers = ref<CloudProviderInfo[]>([]);
+const provider = computed(() => providers.value.find((item) => item.id === "github"));
+const giteeProviderReady = computed(() =>
+  providers.value.some((item) => item.id === "gitee" && item.configured),
+);
 const accounts = ref<CloudAccount[]>([]);
 const selectedAccountId = ref<string | null>(null);
 const organizations = ref<CloudOrganization[]>([]);
@@ -27,10 +39,17 @@ const repoWarnings = ref<string[]>([]);
 const repoSearch = ref("");
 const loadingRepos = ref(false);
 const binding = ref<CloudBinding | null>(null);
+const workspaceSyncMode = ref<SyncMode>("disabled");
+const changingMode = ref(false);
 const bindingBusy = ref(false);
-const bindTarget = ref<CloudRepository | null>(null);
+const bindTarget = ref<{ repo: CloudRepository; selection: RemoteSelection } | null>(null);
 const bindBranch = ref("main");
 const bindWarnings = ref<string[]>([]);
+let repositoryRequest = 0;
+
+const giteeLoginOpen = ref(false);
+const giteeToken = ref("");
+const giteeLoginBusy = ref(false);
 
 const login = ref<CloudLoginStart | null>(null);
 const loginStatus = ref("正在启动 GitHub 授权…");
@@ -41,7 +60,7 @@ let loginTimer: number | null = null;
 let pollTimer: number | null = null;
 let pollInFlight = false;
 
-const showCreate = ref(false);
+const createSelection = shallowRef<RemoteSelection | null>(null);
 const createBusy = ref(false);
 const createForm = reactive({
   ownerType: "user" as "user" | "organization",
@@ -55,9 +74,49 @@ const selectedAccount = computed(
   () => accounts.value.find((account) => account.id === selectedAccountId.value) ?? null,
 );
 const providerReady = computed(() => provider.value?.configured === true);
-const canCreateOrg = computed(
-  () => provider.value?.createOrgRepo === true && organizations.value.length > 0,
+const canRequestRepositories = computed(
+  () =>
+    props.legacyControls &&
+    workspaceSyncMode.value === "enabled" &&
+    selectedAccount.value?.status === "active",
 );
+const canCreateOrg = computed(
+  () =>
+    providers.value.some(
+      (item) => item.id === selectedAccount.value?.provider && item.createOrgRepo,
+    ) && organizations.value.length > 0,
+);
+
+function accountPlatform(id: string): string {
+  return providers.value.find((item) => item.id === id)?.name ?? id;
+}
+
+function remoteSelection(): RemoteSelection | null {
+  const workspaceId = workspace.currentWorkspaceId;
+  const accountId = selectedAccountId.value;
+  return canRequestRepositories.value && workspaceId && accountId
+    ? { workspaceId, accountId }
+    : null;
+}
+
+function isSelected(selection: RemoteSelection): boolean {
+  return (
+    canRequestRepositories.value &&
+    workspace.currentWorkspaceId === selection.workspaceId &&
+    selectedAccountId.value === selection.accountId
+  );
+}
+
+function clearRepositories() {
+  repositoryRequest += 1;
+  repositories.value = [];
+  organizations.value = [];
+  loadingRepos.value = false;
+  repoWarnings.value = [];
+  bindTarget.value = null;
+  bindWarnings.value = [];
+  createSelection.value = null;
+}
 
 function fail(prefix: string, error: unknown) {
   toast.error(`${prefix}：${normalizeApiError(error).message}`);
@@ -86,8 +145,7 @@ function openInstall() {
 
 async function loadProvider() {
   try {
-    const providers = await cloudService.providers();
-    provider.value = providers.find((item) => item.id === "github") ?? providers[0] ?? null;
+    providers.value = await cloudService.providers();
   } catch (error) {
     fail("读取云端 Provider 失败", error);
   }
@@ -96,63 +154,82 @@ async function loadProvider() {
 async function loadAccounts() {
   try {
     accounts.value = await cloudService.accounts();
-    const firstAccount = accounts.value[0];
-    if (!selectedAccountId.value && firstAccount) {
-      selectedAccountId.value = firstAccount.id;
-    }
-    if (selectedAccountId.value) {
-      await loadRepositories();
-      await loadOrganizations();
+    if (!selectedAccount.value) {
+      selectedAccountId.value =
+        accounts.value.find((account) => account.id === binding.value?.accountId)?.id ??
+        accounts.value[0]?.id ??
+        null;
     }
   } catch (error) {
     fail("读取云端账号失败", error);
   }
 }
 
-async function loadBinding() {
-  if (!workspace.configured) {
-    binding.value = null;
-    return;
-  }
+async function loadWorkspace() {
+  const workspaceId = workspace.currentWorkspaceId;
+  clearRepositories();
+  binding.value = null;
+  workspaceSyncMode.value = "disabled";
+  if (!workspaceId || !props.legacyControls) return;
   try {
-    binding.value = await cloudService.binding();
-  } catch {
-    binding.value = null;
+    const [status, currentBinding] = await Promise.all([
+      syncService.getStatus(workspaceId),
+      cloudService.binding(workspaceId),
+    ]);
+    if (workspace.currentWorkspaceId !== workspaceId || !props.legacyControls) return;
+    binding.value = currentBinding;
+    workspaceSyncMode.value = status.syncMode;
+    if (currentBinding?.accountId) selectedAccountId.value = currentBinding.accountId;
+  } catch (error) {
+    if (workspace.currentWorkspaceId === workspaceId && props.legacyControls) {
+      fail("读取工作区绑定失败", error);
+    }
   }
 }
 
-async function loadOrganizations() {
-  if (!selectedAccountId.value) return;
+async function changeSyncMode(mode: SyncMode) {
+  const workspaceId = workspace.currentWorkspaceId;
+  if (!workspaceId) return;
+  changingMode.value = true;
   try {
-    organizations.value = await cloudService.organizations(selectedAccountId.value);
-  } catch {
-    organizations.value = [];
+    await syncService.setMode(mode, workspaceId);
+    if (workspace.currentWorkspaceId === workspaceId) await loadWorkspace();
+  } catch (error) {
+    fail("更新同步状态失败", error);
+  } finally {
+    changingMode.value = false;
   }
 }
 
 async function loadRepositories() {
-  if (!selectedAccountId.value) return;
+  const selection = remoteSelection();
+  if (!selection) return;
+  const { accountId, workspaceId } = selection;
+  const request = ++repositoryRequest;
   loadingRepos.value = true;
   try {
-    const page = await cloudService.repositories(selectedAccountId.value, {
+    const page = await cloudService.repositories(accountId, {
+      workspaceId,
       search: repoSearch.value.trim() || undefined,
     });
+    if (!isSelected(selection) || request !== repositoryRequest) return;
     repositories.value = page.items;
     repoWarnings.value = page.warnings;
   } catch (error) {
-    fail("读取 GitHub 仓库失败", error);
-    repositories.value = [];
+    if (isSelected(selection) && request === repositoryRequest) {
+      fail("读取仓库失败", error);
+      repositories.value = [];
+      await loadAccounts();
+    }
   } finally {
-    loadingRepos.value = false;
+    if (request === repositoryRequest) loadingRepos.value = false;
   }
 }
 
 function selectAccount(accountId: string) {
+  clearRepositories();
   selectedAccountId.value = accountId;
-  bindTarget.value = null;
-  bindWarnings.value = [];
   void loadRepositories();
-  void loadOrganizations();
 }
 
 function stopLoginTimers() {
@@ -168,28 +245,27 @@ function stopLoginTimers() {
 
 async function pollLogin() {
   if (!login.value || pollInFlight) return;
+  const sessionId = login.value.sessionId;
   pollInFlight = true;
   try {
-    const result = await cloudService.pollGithubLogin(login.value.sessionId);
+    const result = await cloudService.pollGithubLogin(sessionId);
+    if (login.value?.sessionId !== sessionId) return;
     if (result.interval) login.value.interval = result.interval;
     if (result.message) loginStatus.value = result.message;
     if (result.status === "success") {
       stopLoginTimers();
       loginStatus.value = `已连接 GitHub：${result.account?.login ?? ""}`;
       toast.success(`GitHub 登录成功：${result.account?.login ?? ""}`);
-      await loadAccounts();
-      if (result.account) {
-        selectedAccountId.value = result.account.id;
-        await loadRepositories();
-        await loadOrganizations();
-      }
       login.value = null;
+      await loadAccounts();
+      if (result.account) selectAccount(result.account.id);
     } else if (result.status !== "pending") {
       stopLoginTimers();
       loginError.value = result.message ?? "GitHub 授权失败";
       login.value = null;
     }
   } catch (error) {
+    if (login.value?.sessionId !== sessionId) return;
     stopLoginTimers();
     loginError.value = normalizeApiError(error).message;
     login.value = null;
@@ -243,16 +319,42 @@ async function copyUserCode() {
 }
 
 async function cancelLogin() {
-  if (login.value) {
+  const sessionId = login.value?.sessionId;
+  stopLoginTimers();
+  login.value = null;
+  loginError.value = null;
+  loginStatus.value = "已取消授权";
+  if (sessionId) {
     try {
-      await cloudService.cancelGithubLogin(login.value.sessionId);
+      await cloudService.cancelGithubLogin(sessionId);
     } catch {
       // 会话可能已过期，忽略。
     }
   }
-  stopLoginTimers();
-  login.value = null;
-  loginStatus.value = "已取消授权";
+}
+
+function closeGiteeLogin() {
+  if (giteeLoginBusy.value) return;
+  giteeToken.value = "";
+  giteeLoginOpen.value = false;
+}
+
+async function addGiteeAccount() {
+  const token = giteeToken.value.trim();
+  if (!token || giteeLoginBusy.value) return;
+  giteeToken.value = "";
+  giteeLoginBusy.value = true;
+  try {
+    const account = await cloudService.addGiteeAccount(token);
+    giteeLoginOpen.value = false;
+    await loadAccounts();
+    selectAccount(account.id);
+    toast.success(`已连接 Gitee 账号 ${account.login}`);
+  } catch (error) {
+    fail("连接 Gitee 账号失败", error);
+  } finally {
+    giteeLoginBusy.value = false;
+  }
 }
 
 async function logout(account: CloudAccount) {
@@ -260,43 +362,46 @@ async function logout(account: CloudAccount) {
     await cloudService.logoutAccount(account.id);
     if (selectedAccountId.value === account.id) {
       selectedAccountId.value = null;
-      repositories.value = [];
+      clearRepositories();
     }
     await loadAccounts();
-    toast.success(`已退出 GitHub 账号 ${account.login}`);
+    toast.success(`已退出 ${accountPlatform(account.provider)} 账号 ${account.login}`);
   } catch (error) {
     fail("退出账号失败", error);
   }
 }
 
 function startBind(repo: CloudRepository) {
+  const selection = remoteSelection();
+  if (!selection || repo.provider !== selectedAccount.value?.provider) return;
   if (repoReadOnly(repo)) {
     toast.error("该仓库为只读，不能绑定为双向同步仓库");
     return;
   }
-  bindTarget.value = repo;
+  bindTarget.value = { repo, selection };
   bindBranch.value = repo.defaultBranch || "main";
   bindWarnings.value = [];
 }
 
 async function bindWorkspace() {
-  if (!bindTarget.value || !selectedAccountId.value) return;
-  if (!workspace.configured) {
-    toast.error("请先选择本地笔记目录");
-    return;
-  }
+  const target = bindTarget.value;
+  if (!target || !isSelected(target.selection) || bindingBusy.value) return;
+  const { repo, selection } = target;
   bindingBusy.value = true;
   bindWarnings.value = [];
   try {
     const result = await cloudService.bindWorkspace({
-      accountId: selectedAccountId.value,
-      owner: bindTarget.value.owner,
-      repo: bindTarget.value.name,
-      branch: bindBranch.value.trim() || bindTarget.value.defaultBranch || "main",
+      ...selection,
+      owner: repo.owner,
+      repo: repo.name,
+      branch: bindBranch.value.trim() || repo.defaultBranch || "main",
       overwrite: binding.value !== null,
     });
-    binding.value = result.binding;
-    bindWarnings.value = result.warnings;
+    if (workspace.currentWorkspaceId === selection.workspaceId) {
+      binding.value = result.binding;
+      bindWarnings.value = result.warnings;
+      bindTarget.value = null;
+    }
     toast.success(`已绑定 ${result.binding.repository?.fullName ?? result.binding.remoteUrl}`);
   } catch (error) {
     fail("绑定仓库失败", error);
@@ -306,28 +411,48 @@ async function bindWorkspace() {
 }
 
 async function unbind() {
+  const workspaceId = workspace.currentWorkspaceId;
+  if (!workspaceId || bindingBusy.value) return;
   if (!window.confirm("解绑后不会删除本地笔记与 .git；确定解绑当前工作区？")) return;
+  bindingBusy.value = true;
   try {
-    await cloudService.unbind();
-    binding.value = null;
-    bindTarget.value = null;
+    await cloudService.unbind(workspaceId);
+    if (workspace.currentWorkspaceId === workspaceId) await loadWorkspace();
     toast.success("已解绑当前工作区");
   } catch (error) {
     fail("解绑失败", error);
+  } finally {
+    bindingBusy.value = false;
   }
 }
 
-function openCreateDialog() {
+async function openCreateDialog() {
+  const selection = remoteSelection();
+  if (!selection) return;
   createForm.ownerType = "user";
   createForm.organization = "";
   createForm.name = "quicknote-notes";
   createForm.description = "";
   createForm.branch = "main";
-  showCreate.value = true;
+  organizations.value = [];
+  createSelection.value = selection;
+  if (
+    !providers.value.some(
+      (item) => item.id === selectedAccount.value?.provider && item.createOrgRepo,
+    )
+  )
+    return;
+  try {
+    const items = await cloudService.organizations(selection.accountId, selection.workspaceId);
+    if (createSelection.value === selection) organizations.value = items;
+  } catch {
+    if (createSelection.value === selection) organizations.value = [];
+  }
 }
 
 async function createRepository() {
-  if (!selectedAccountId.value) return;
+  const selection = createSelection.value;
+  if (!selection || !isSelected(selection) || createBusy.value) return;
   const name = createForm.name.trim();
   if (!name) {
     toast.error("请填写仓库名称");
@@ -335,7 +460,7 @@ async function createRepository() {
   }
   createBusy.value = true;
   try {
-    const repo = await cloudService.createRepository(selectedAccountId.value, {
+    const repo = await cloudService.createRepository(selection.accountId, selection.workspaceId, {
       ownerType: createForm.ownerType,
       organization: createForm.ownerType === "organization" ? createForm.organization : undefined,
       name,
@@ -343,13 +468,14 @@ async function createRepository() {
       private: true,
       defaultBranch: createForm.branch.trim() || "main",
     });
-    showCreate.value = false;
+    if (createSelection.value === selection) createSelection.value = null;
     toast.success(`已创建私有仓库 ${repo.fullName}`);
-    await loadRepositories();
-    const created = repositories.value.find((item) => item.fullName === repo.fullName);
-    if (created) startBind(created);
+    if (isSelected(selection)) {
+      await loadRepositories();
+      if (isSelected(selection)) startBind(repo);
+    }
   } catch (error) {
-    fail("创建 GitHub 私有仓库失败", error);
+    fail("创建私有仓库失败", error);
   } finally {
     createBusy.value = false;
   }
@@ -358,22 +484,22 @@ async function createRepository() {
 onMounted(async () => {
   await workspace.refreshStatus();
   await loadProvider();
+  await loadWorkspace();
   await loadAccounts();
-  await loadBinding();
 });
 
-onUnmounted(stopLoginTimers);
+watch([() => workspace.currentWorkspaceId, () => props.legacyControls], loadWorkspace);
+onUnmounted(() => {
+  clearRepositories();
+  giteeToken.value = "";
+  void cancelLogin();
+});
 </script>
 
 <template>
-  <div class="cloud-page">
-    <header class="cloud-header">
-      <div>
-        <h1>云端账户</h1>
-        <p class="muted">
-          使用 GitHub App Device Flow 授权；Token 只保存在 Windows 凭据管理器，不会写入笔记仓库。
-        </p>
-      </div>
+  <div class="cloud-page" :class="{ embedded: props.embedded }">
+    <header v-if="!props.embedded" class="cloud-header">
+      <h1>云端账户</h1>
       <div class="row">
         <RouterLink class="btn" to="/">返回笔记</RouterLink>
         <RouterLink class="btn" to="/sync">同步中心</RouterLink>
@@ -387,27 +513,28 @@ onUnmounted(stopLoginTimers);
         <p class="muted small">
           {{ provider.message ?? "请设置 GITHUB_APP_CLIENT_ID 后重启 QuickNote。" }}
         </p>
-        <p class="muted small">
-          该值只是 GitHub App 的公开 Client ID，不是 Client Secret 或 Private Key。
-        </p>
       </div>
     </div>
 
-    <div class="cloud-grid">
+    <div class="cloud-grid" :class="{ 'accounts-only': !props.legacyControls }">
       <section class="panel">
         <div class="panel-title-row">
-          <h2>GitHub 账号</h2>
-          <button
-            class="btn btn-primary"
-            :disabled="loginBusy || !providerReady"
-            @click="beginLogin"
-          >
-            <AppIcon name="plus" :size="14" />
-            添加 GitHub 账号
-          </button>
+          <h2>账号</h2>
+          <div class="row">
+            <button class="btn" :disabled="loginBusy || !providerReady" @click="beginLogin">
+              添加 GitHub 账号
+            </button>
+            <button
+              class="btn"
+              :disabled="!giteeProviderReady || giteeLoginBusy"
+              @click="giteeLoginOpen = true"
+            >
+              添加 Gitee 账号
+            </button>
+          </div>
         </div>
         <div v-if="!accounts.length" class="empty-box">
-          <p class="muted">尚未登录 GitHub。点击“添加 GitHub 账号”开始授权。</p>
+          <p class="muted">选择要添加的账号。</p>
         </div>
         <div v-else class="account-list">
           <div
@@ -420,11 +547,17 @@ onUnmounted(stopLoginTimers);
             @click="selectAccount(account.id)"
             @keyup.enter="selectAccount(account.id)"
           >
-            <img v-if="account.avatarUrl" :src="account.avatarUrl" alt="" class="avatar" />
-            <span v-else class="avatar placeholder">GH</span>
+            <span class="avatar placeholder" aria-hidden="true">{{
+              account.provider === "gitee" ? "GT" : "GH"
+            }}</span>
             <span class="account-main">
               <strong>{{ account.login }}</strong>
-              <span class="muted small">{{ account.displayName ?? "GitHub" }}</span>
+              <span class="muted small"
+                >{{ accountPlatform(account.provider)
+                }}<template v-if="account.displayName && account.displayName !== account.login">
+                  · {{ account.displayName }}</template
+                ></span
+              >
             </span>
             <span
               class="pill"
@@ -433,25 +566,46 @@ onUnmounted(stopLoginTimers);
               {{ accountStatusLabel(account) }}
             </span>
             <span class="muted small">{{ account.bindingCount }} 个绑定</span>
-            <button class="btn btn-ghost small" type="button" @click.stop="logout(account)">
+            <button
+              class="btn btn-ghost small"
+              type="button"
+              title="移除本机凭据，保留工作区绑定"
+              @click.stop="logout(account)"
+            >
               退出
             </button>
           </div>
         </div>
-        <p class="muted small">
-          同一 GitHub 账号重复登录会更新原账号；不同账号的 Token 与刷新锁彼此隔离。
-        </p>
       </section>
 
-      <section class="panel">
+      <section v-if="props.legacyControls" class="panel">
         <h2>当前笔记库绑定</h2>
+        <div v-if="workspace.configured" class="row">
+          <span class="pill" :class="{ ok: workspaceSyncMode === 'enabled' }">
+            {{
+              workspaceSyncMode === "enabled"
+                ? "同步已启用"
+                : workspaceSyncMode === "paused"
+                  ? "同步已暂停"
+                  : "同步未启用"
+            }}
+          </span>
+          <button
+            v-if="workspaceSyncMode !== 'enabled'"
+            class="btn"
+            :disabled="changingMode"
+            @click="changeSyncMode('enabled')"
+          >
+            {{ workspaceSyncMode === "paused" ? "恢复当前工作区同步" : "启用当前工作区同步" }}
+          </button>
+        </div>
         <div v-if="!workspace.configured" class="empty-box">
           <p class="muted">请先选择本地笔记目录。</p>
         </div>
         <template v-else-if="binding">
           <dl class="kv">
             <dt>平台</dt>
-            <dd>{{ binding.provider }}</dd>
+            <dd>{{ accountPlatform(binding.provider) }}</dd>
             <dt>账号</dt>
             <dd>{{ binding.accountLogin ?? binding.accountId ?? "PAT" }}</dd>
             <dt>仓库</dt>
@@ -459,60 +613,70 @@ onUnmounted(stopLoginTimers);
             <dt>分支</dt>
             <dd>{{ binding.branch }}</dd>
             <dt>模式</dt>
-            <dd>{{ binding.mode === "oauth" ? "GitHub OAuth" : "手动 PAT" }}</dd>
+            <dd>{{ binding.mode === "oauth" ? "GitHub 设备授权" : "私人令牌" }}</dd>
             <dt>最近同步</dt>
             <dd>{{ formatTime(binding.lastSyncAt) }}</dd>
           </dl>
           <div class="row">
-            <RouterLink class="btn btn-primary" to="/sync">打开同步中心</RouterLink>
+            <RouterLink class="btn btn-primary" to="/sync">前往同步</RouterLink>
             <button class="btn" :disabled="bindingBusy" @click="unbind">解绑当前工作区</button>
           </div>
         </template>
         <div v-else class="empty-box">
-          <p class="muted">当前笔记库尚未绑定远端仓库，请在下方选择或创建仓库。</p>
+          <p class="muted">当前笔记库没有云端账号绑定。</p>
         </div>
       </section>
     </div>
 
-    <section class="panel">
+    <section v-if="props.legacyControls" class="panel">
       <div class="panel-title-row">
-        <h2>GitHub 仓库</h2>
+        <h2>{{ selectedAccount ? accountPlatform(selectedAccount.provider) : "云端" }}仓库</h2>
         <div class="row">
           <input
             v-model="repoSearch"
             class="search-input"
             type="search"
             placeholder="搜索仓库名称或描述"
+            :disabled="!canRequestRepositories"
             @keyup.enter="loadRepositories"
           />
           <button
             class="btn"
-            :disabled="!selectedAccountId || loadingRepos"
+            :disabled="!canRequestRepositories || loadingRepos"
             @click="loadRepositories"
           >
             {{ loadingRepos ? "加载中…" : "刷新" }}
           </button>
-          <button class="btn btn-primary" :disabled="!selectedAccountId" @click="openCreateDialog">
+          <button
+            class="btn btn-primary"
+            :disabled="!canRequestRepositories || createBusy"
+            @click="openCreateDialog"
+          >
             创建私有仓库
           </button>
         </div>
       </div>
-      <p v-if="!selectedAccountId" class="muted small">请先选择一个 GitHub 账号。</p>
+      <p v-if="workspaceSyncMode !== 'enabled'" class="muted small">
+        启用当前工作区同步后可查询或创建仓库。
+      </p>
+      <p v-else-if="!selectedAccount" class="muted small">请先选择一个账号。</p>
+      <p v-else-if="selectedAccount.status !== 'active'" class="muted small">
+        请重新授权所选账号。
+      </p>
       <ul v-if="repoWarnings.length" class="warnings">
         <li v-for="warning in repoWarnings" :key="warning">{{ warning }}</li>
       </ul>
-      <div v-if="selectedAccount && !repositories.length && !loadingRepos" class="empty-box">
+      <div v-if="canRequestRepositories && !repositories.length && !loadingRepos" class="empty-box">
         <p class="muted">
-          没有读取到仓库。若尚未安装 GitHub App 或未选择仓库，请先
+          点击「刷新」查询该账号的仓库。
           <button
-            v-if="provider?.installUrl"
+            v-if="selectedAccount?.provider === 'github' && provider?.installUrl"
             class="btn btn-ghost small"
             type="button"
             @click="openInstall"
           >
             安装并授权仓库
           </button>
-          <span v-else>安装并授权仓库</span>。
         </p>
       </div>
       <div v-else class="repo-list">
@@ -530,7 +694,11 @@ onUnmounted(stopLoginTimers);
               默认分支 {{ repo.defaultBranch }} · 更新于 {{ formatTime(repo.updatedAt) }}
             </p>
           </div>
-          <button class="btn" :disabled="repoReadOnly(repo)" @click="startBind(repo)">
+          <button
+            class="btn"
+            :disabled="!canRequestRepositories || repoReadOnly(repo) || bindingBusy"
+            @click="startBind(repo)"
+          >
             选择绑定
           </button>
         </div>
@@ -538,7 +706,8 @@ onUnmounted(stopLoginTimers);
 
       <div v-if="bindTarget" class="bind-box">
         <h3>绑定到当前笔记库</h3>
-        <p class="mono">{{ bindTarget.fullName }}</p>
+        <p class="mono">{{ bindTarget.repo.fullName }}</p>
+        <p v-if="binding" class="muted small">确认后将替换当前工作区的绑定。</p>
         <label class="field">
           <span>分支</span>
           <input v-model="bindBranch" type="text" spellcheck="false" placeholder="main" />
@@ -559,10 +728,7 @@ onUnmounted(stopLoginTimers);
     <div v-if="login || loginError" class="modal-overlay">
       <div class="modal-card" role="dialog" aria-modal="true">
         <header>
-          <div>
-            <h2>使用 GitHub 登录</h2>
-            <p class="muted small">QuickNote 使用 GitHub App Device Flow，不需要 Client Secret。</p>
-          </div>
+          <h2>使用 GitHub 登录</h2>
           <button class="icon-btn" title="关闭" @click="cancelLogin">×</button>
         </header>
         <div v-if="login" class="device-code-box">
@@ -592,14 +758,67 @@ onUnmounted(stopLoginTimers);
       </div>
     </div>
 
-    <div v-if="showCreate" class="modal-overlay">
+    <div v-if="giteeLoginOpen" class="modal-overlay">
+      <form
+        class="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="gitee-login-title"
+        @submit.prevent="addGiteeAccount"
+      >
+        <header>
+          <h2 id="gitee-login-title">添加 Gitee 账号</h2>
+          <button
+            class="icon-btn"
+            type="button"
+            title="关闭"
+            :disabled="giteeLoginBusy"
+            @click="closeGiteeLogin"
+          >
+            ×
+          </button>
+        </header>
+        <label class="field">
+          <span>Gitee 私人令牌</span>
+          <input
+            v-model="giteeToken"
+            type="password"
+            autocomplete="off"
+            spellcheck="false"
+            :disabled="giteeLoginBusy"
+          />
+        </label>
+        <div class="row">
+          <button
+            class="btn btn-primary"
+            type="submit"
+            :disabled="giteeLoginBusy || !giteeToken.trim()"
+          >
+            {{ giteeLoginBusy ? "校验中…" : "验证并保存" }}
+          </button>
+          <button
+            class="btn"
+            type="button"
+            @click="systemService.openUrl('https://gitee.com/profile/personal_access_tokens')"
+          >
+            打开 Gitee 令牌管理
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <div v-if="createSelection" class="modal-overlay">
       <div class="modal-card" role="dialog" aria-modal="true">
         <header>
-          <div>
-            <h2>创建 GitHub 私有仓库</h2>
-            <p class="muted small">默认私有、不初始化 README，创建后由 QuickNote 首次推送。</p>
-          </div>
-          <button class="icon-btn" title="关闭" @click="showCreate = false">×</button>
+          <h2>创建 {{ accountPlatform(selectedAccount?.provider ?? "") }} 私有仓库</h2>
+          <button
+            class="icon-btn"
+            title="关闭"
+            :disabled="createBusy"
+            @click="createSelection = null"
+          >
+            ×
+          </button>
         </header>
         <div class="form-grid">
           <label>
@@ -622,10 +841,11 @@ onUnmounted(stopLoginTimers);
             <span>仓库名称</span>
             <input v-model="createForm.name" type="text" spellcheck="false" maxlength="100" />
           </label>
-          <label>
+          <label v-if="selectedAccount?.provider !== 'gitee'">
             <span>默认分支</span>
             <input v-model="createForm.branch" type="text" spellcheck="false" placeholder="main" />
           </label>
+
           <label class="span-2">
             <span>描述（可选）</span>
             <input v-model="createForm.description" type="text" maxlength="200" />
@@ -638,7 +858,7 @@ onUnmounted(stopLoginTimers);
           <button class="btn btn-primary" :disabled="createBusy" @click="createRepository">
             {{ createBusy ? "创建中…" : "创建私有仓库" }}
           </button>
-          <button class="btn" :disabled="createBusy" @click="showCreate = false">取消</button>
+          <button class="btn" :disabled="createBusy" @click="createSelection = null">取消</button>
         </div>
       </div>
     </div>
@@ -654,6 +874,15 @@ onUnmounted(stopLoginTimers);
   padding: var(--space-5);
   background: var(--color-bg);
   overflow-y: auto;
+}
+
+/* 嵌入「云同步」统一入口时，页面外壳与滚动交给父级。 */
+.cloud-page.embedded {
+  min-height: 0;
+  flex: 1;
+  padding: 0;
+  background: transparent;
+  overflow: visible;
 }
 
 .cloud-header {
@@ -676,6 +905,10 @@ onUnmounted(stopLoginTimers);
   display: grid;
   gap: var(--space-4);
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.cloud-grid.accounts-only {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .panel {
@@ -746,7 +979,7 @@ onUnmounted(stopLoginTimers);
   place-items: center;
   background: var(--color-surface-muted);
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -793,7 +1026,7 @@ onUnmounted(stopLoginTimers);
   flex-direction: column;
   gap: 4px;
   margin: var(--space-2) 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-text-muted);
 }
 
@@ -823,7 +1056,7 @@ onUnmounted(stopLoginTimers);
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-text-muted);
 }
 
@@ -866,7 +1099,7 @@ onUnmounted(stopLoginTimers);
   border: 1px solid var(--color-border);
   border-radius: 999px;
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -884,7 +1117,7 @@ onUnmounted(stopLoginTimers);
   margin: var(--space-2) 0;
   padding-left: 18px;
   color: var(--color-warning);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .empty-box {
@@ -968,7 +1201,7 @@ onUnmounted(stopLoginTimers);
 }
 
 .small {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .muted {

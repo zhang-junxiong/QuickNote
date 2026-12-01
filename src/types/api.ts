@@ -1,3 +1,5 @@
+import type { EditorFormatShortcuts } from "@/features/editor/format-shortcuts";
+
 export const ERROR_CODES = [
   "WORKSPACE_NOT_CONFIGURED",
   "WORKSPACE_INVALID",
@@ -34,6 +36,17 @@ export const ERROR_CODES = [
   "CLOUD_NETWORK_ERROR",
   "CLOUD_UNSUPPORTED",
   "CLOUD_ACCOUNT_HAS_BINDINGS",
+  "AI_DISABLED",
+  "AI_SCOPE_DENIED",
+  "AI_CREDENTIAL_MISSING",
+  "AI_AUTHENTICATION_FAILED",
+  "AI_BUDGET_EXCEEDED",
+  "AI_RATE_LIMITED",
+  "AI_QUOTA_EXCEEDED",
+  "AI_NETWORK_ERROR",
+  "AI_TIMEOUT",
+  "AI_PROVIDER_ERROR",
+  "AI_INVALID_RESPONSE",
   "OPERATION_CANCELLED",
   "IO_ERROR",
   "INTERNAL_ERROR",
@@ -55,6 +68,15 @@ export interface AppConfig {
   theme: string;
   sidebarCollapsed: boolean;
   editorFontSize: number;
+  editorAutoPairBrackets?: boolean;
+  editorAutoPairMarkdown?: boolean;
+  editorChineseTypingSpacing?: boolean;
+  editorChineseTypingCornerQuotes?: boolean;
+  editorCodeLineNumbers?: boolean;
+  editorCodeWrapLongLines?: boolean;
+  editorHeadingNumbering?: boolean;
+  editorFormatShortcuts?: EditorFormatShortcuts;
+  windowZoom?: number;
   quickCaptureShortcut: string;
   giteeRemoteUrl: string | null;
   giteeUsername: string | null;
@@ -68,6 +90,14 @@ export interface ConfigPatch {
   theme?: ThemeMode;
   sidebarCollapsed?: boolean;
   editorFontSize?: number;
+  editorAutoPairBrackets?: boolean;
+  editorAutoPairMarkdown?: boolean;
+  editorChineseTypingSpacing?: boolean;
+  editorChineseTypingCornerQuotes?: boolean;
+  editorCodeLineNumbers?: boolean;
+  editorCodeWrapLongLines?: boolean;
+  editorHeadingNumbering?: boolean;
+  editorFormatShortcuts?: EditorFormatShortcuts;
   quickCaptureShortcut?: string;
   giteeRemoteUrl?: string;
   giteeUsername?: string;
@@ -85,6 +115,189 @@ export interface WorkspaceStatus {
   configured: boolean;
   root: string | null;
   exists: boolean;
+  id?: string | null;
+  name?: string | null;
+  state?: string | null;
+}
+
+export type WorkspaceState = "active" | "missing";
+
+/** 工作区注册记录：`id` 为本机 UUID，`lineageId` 为跨设备共享身份。 */
+export interface WorkspaceRecord {
+  id: string;
+  root: string;
+  name: string;
+  state: WorkspaceState;
+  lineageId: string | null;
+  lastOpenedAt: string | null;
+  isCurrent: boolean;
+}
+
+export interface LegacyPendingItem {
+  pathHash: string;
+  path: string;
+  kinds: string[];
+  entryCount: number;
+  bytes: number;
+  recordedOwner: string | null;
+  reason: string;
+  ignored: boolean;
+}
+
+export interface WorkspaceDeletePreview {
+  id: string;
+  root: string;
+  name: string;
+  markdownCount: number;
+  entryCount: number;
+  totalBytes: number;
+  /** 绑定目录身份与删除范围的确认令牌，删除时必须原样回传。 */
+  deleteToken: string;
+  canDelete: boolean;
+  warnings: string[];
+}
+
+export interface WorkspaceDeleteResult {
+  id: string;
+  root: string;
+  deleted: boolean;
+  warnings: string[];
+}
+
+export interface WorkspaceFileRoute {
+  kind: "workspace" | "external";
+  absolutePath: string;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  relativePath: string | null;
+}
+
+export interface ExternalDocument {
+  id: string;
+  path: string;
+  name: string;
+  content: string;
+  revision: string;
+  modifiedAt: string | null;
+}
+
+export interface ExternalOpenResult {
+  id: string;
+  path: string;
+  name: string;
+  /** 是否复用了已存在的外部会话。 */
+  reused: boolean;
+}
+
+export type ExternalLinkResult =
+  ({ kind: "external" } & ExternalOpenResult) | { kind: "workspace" };
+
+export interface ExternalReadingPoint {
+  id: string;
+  point: string;
+}
+
+export type ReadingTarget =
+  ({ kind: "external" } & ExternalReadingPoint) | { kind: "workspace"; point: string };
+
+export type ExternalReadingAction =
+  | { kind: "link"; fragment: string | null; origin: ReadingTarget }
+  | {
+      kind: "restore";
+      point: string;
+      origin: ReadingTarget;
+      direction: "back" | "forward";
+    };
+
+export type WorkspaceOpenRequest =
+  | {
+      kind: "link";
+      path: string;
+      workspaceId: string;
+      fragment: string | null;
+      origin: ExternalReadingPoint | null;
+    }
+  | {
+      kind: "restore";
+      point: string;
+      direction: "back" | "forward";
+      origin: ExternalReadingPoint;
+    };
+
+export interface WorkspaceRelativeLinkPreview {
+  token: string;
+  path: string;
+  workspaceName: string | null;
+}
+
+export type WorkspaceRelativeLinkResult =
+  | { kind: "external" }
+  | {
+      kind: "workspace";
+      workspaceId: string;
+      workspaceRoot: string;
+      relativePath: string;
+      fragment: string | null;
+    };
+
+export interface ImportExternalResult {
+  document: NoteDocument;
+  sourcePath: string;
+  copiedAttachments: string[];
+  warnings: string[];
+}
+
+export interface ImportAttachmentPreview {
+  source: string;
+  target: string;
+  link: string;
+  /** 目标附件名因重名自动追加了后缀。 */
+  renamed: boolean;
+}
+
+export interface ImportPreview {
+  workspaceId: string;
+  workspaceName: string;
+  targetParent: string;
+  targetDirectory: string;
+  title: string;
+  plannedRelativePath: string;
+  /** 目标笔记因重名自动追加了后缀。 */
+  renamed: boolean;
+  attachments: ImportAttachmentPreview[];
+  warnings: string[];
+  /** 确认时必须原样回传；目标、来源或附件变化会使预览失效。 */
+  previewToken: string;
+}
+
+export interface BackupCreateResult {
+  path: string;
+  bytes: number;
+  entries: number;
+  includeGit: boolean;
+  lineageId: string | null;
+  warnings: string[];
+}
+
+export interface BackupInspection {
+  path: string;
+  formatVersion: number;
+  createdAt: string;
+  workspaceLineageId: string | null;
+  includeGit: boolean;
+  entries: number;
+  totalBytes: number;
+  archiveBytes: number;
+  warnings: string[];
+}
+
+export interface BackupRestoreResult {
+  path: string;
+  entries: number;
+  totalBytes: number;
+  workspaceLineageId: string | null;
+  gitRestored: boolean;
+  warnings: string[];
 }
 
 export interface WorkspaceEntry {
@@ -160,12 +373,30 @@ export interface AssetInfo {
   bytes: number;
 }
 
+export interface SearchOptions {
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  regexp: boolean;
+}
+
+export interface SearchTextRange {
+  from: number;
+  to: number;
+}
+
+export interface SearchContentMatch extends SearchTextRange {
+  text: string;
+}
+
 export interface SearchHit {
   relativePath: string;
   title: string;
   snippet: string;
   modifiedAt: string | null;
   matchInTitle: boolean;
+  contentMatch?: SearchContentMatch;
+  titleMatch?: SearchTextRange;
+  snippetMatch?: SearchTextRange;
 }
 
 export interface HealthInfo {
@@ -201,6 +432,8 @@ export interface WriteNoteInput {
   relativePath: string;
   content: string;
   expectedRevision: string;
+  /** 会话打开时所属的工作区根目录；Rust 写入口据此拒绝重定位后的迟到保存。 */
+  expectedWorkspaceRoot?: string | null;
 }
 
 export type SyncChangeKind = "added" | "modified" | "deleted" | "renamed" | "conflict";
@@ -213,7 +446,10 @@ export interface RemoteInfo {
   isEmpty: boolean;
 }
 
+export type SyncMode = "disabled" | "enabled" | "paused";
+
 export interface SyncStatus {
+  syncMode: SyncMode;
   configured: boolean;
   remoteUrl: string | null;
   branch: string;
@@ -339,6 +575,7 @@ export interface CloudBindingResult {
 }
 
 export interface CloudSyncStatus {
+  accountStatus: CloudAccount["status"] | null;
   bindingMode: string | null;
   accountLogin: string | null;
   repositoryFullName: string | null;
@@ -355,13 +592,43 @@ export interface SyncChange {
   oldPath: string | null;
 }
 
+export interface TeamBinding {
+  id: string;
+  accountId: string;
+  accountLogin: string;
+  repositoryId: string;
+  owner: string;
+  repository: string;
+  branch: string;
+  remoteDirectory: string;
+  remoteUrl: string;
+}
+
+export interface TeamPreview {
+  revision: string;
+  localChanges: SyncChange[];
+  remoteChanges: SyncChange[];
+  conflicts: SyncChange[];
+  canExecute: boolean;
+  remoteHead: string;
+}
+
+export interface TeamResult {
+  uploaded: number;
+  downloaded: number;
+  message: string;
+}
+
 export interface SyncPreview {
+  revision: string | null;
   configured: boolean;
   remoteUrl: string | null;
   branch: string;
   deviceName: string;
   repoInitialized: boolean;
   requiresInit: boolean;
+  initialPull?: boolean;
+  availableFolders?: string[];
   remoteEmpty: boolean;
   localChanges: SyncChange[];
   remoteChanges: SyncChange[];
@@ -373,6 +640,8 @@ export interface SyncPreview {
   warnings: string[];
   lastSyncAt: string | null;
 }
+
+export type SyncFolderScope = string[] | null;
 
 export interface SyncResult {
   success: boolean;
@@ -403,6 +672,7 @@ export interface SyncRecord {
 }
 
 export interface ConflictDetail {
+  revision: string | null;
   path: string;
   localContent: string | null;
   remoteContent: string | null;

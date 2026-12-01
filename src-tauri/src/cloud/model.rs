@@ -296,6 +296,7 @@ pub struct CloudBindingResult {
 pub struct CloudSyncStatus {
     pub binding_mode: Option<String>,
     pub account_login: Option<String>,
+    pub account_status: Option<AccountStatus>,
     pub repository_full_name: Option<String>,
     pub provider: Option<String>,
     pub remote_url: Option<String>,

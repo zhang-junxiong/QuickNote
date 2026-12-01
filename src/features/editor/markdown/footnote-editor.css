@@ -1,0 +1,35 @@
+.qn-footnote-ref,
+.qn-footnote-definition {
+  color: var(--color-text-muted);
+}
+
+.qn-footnote-ref {
+  vertical-align: super;
+  line-height: 0;
+  margin-inline: 0.08em;
+}
+
+.qn-footnote-ref button,
+.qn-footnote-definition button {
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 0 0.22em;
+  background: transparent;
+  color: var(--color-primary, #5b4fe9);
+  font: inherit;
+  line-height: 1.2;
+  min-inline-size: 1em;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.13em;
+}
+
+.qn-footnote-ref button:hover,
+.qn-footnote-definition button:hover {
+  background: var(--color-surface-muted);
+}
+
+.qn-footnote-unresolved {
+  text-decoration: underline dotted var(--color-text-muted);
+  text-underline-offset: 0.16em;
+}

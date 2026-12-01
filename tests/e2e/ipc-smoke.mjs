@@ -52,6 +52,9 @@ await page.evaluate(() => {
   location.hash = "#/settings";
 });
 await page.getByRole("heading", { name: "设置" }).waitFor();
+if (!(await page.locator("details.dev-panel").evaluate((element) => element.open))) {
+  await page.locator("details.dev-panel summary").click();
+}
 await page.getByRole("button", { name: "运行前后端自检" }).click();
 await page.locator(".diagnostics").waitFor();
 const diagnostics = await page.locator(".diagnostics pre").allInnerTexts();
@@ -103,8 +106,8 @@ record(
 
 const notConfigured = await invoke("sync_execute", {});
 record(
-  "未配置同步返回明确错误",
-  notConfigured.ok === false && notConfigured.error?.code === "SYNC_NOT_CONFIGURED",
+  "未启用同步返回明确错误",
+  notConfigured.ok === false && notConfigured.error?.code === "SYNC_DISABLED",
   notConfigured.error,
 );
 

@@ -1,0 +1,162 @@
+import MarkdownIt from "markdown-it";
+import {
+  linkReferenceKey,
+  referenceKey,
+  resolveWorkspaceDocumentLink,
+  resolveWorkspaceRelativePath,
+} from "./link-utils";
+import { quicknoteMarkdownParser } from "./markdown-extensions";
+import { escapeImageAttribute, parseNoteImageTag } from "./note-image";
+
+const unescape = new MarkdownIt().utils.unescapeAll;
+const destinations = new Set(["Image", "Link", "LinkReference"]);
+
+function directory(path: string) {
+  return path.split("/").slice(0, -1);
+}
+
+function encodeSegment(part: string) {
+  return encodeURIComponent(part).replace(
+    /[!'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+function encodeDestinationSyntax(part: string) {
+  return part.replace(/[&<>"()|\\\s\p{C}]/gu, (char) =>
+    char === "&" ? "&amp;" : encodeSegment(char),
+  );
+}
+
+function isAbsoluteDestination(path: string) {
+  return /^(?:[/\\]|%(?:2f|5c)|[a-z][\da-z+.-]*:)/i.test(path.trimStart());
+}
+
+function relativeFrom(parent: string[], target: string[]) {
+  let shared = 0;
+  while (
+    shared < parent.length &&
+    shared < target.length &&
+    parent[shared]!.toLowerCase() === target[shared]!.toLowerCase()
+  ) {
+    shared += 1;
+  }
+  return [
+    ...Array<string>(parent.length - shared).fill(".."),
+    ...target.slice(shared).map(encodeSegment),
+  ].join("/");
+}
+
+/** Rebase links and images when saving a copy in a different directory. */
+export function rebaseNoteLinks(markdown: string, sourceNote: string, targetParent: string): string {
+  return rebaseLinks(markdown, sourceNote, targetParent, false).content;
+}
+
+/** The native move must verify inferred self-links against the original directory. */
+export function rebaseMovedNoteLinks(markdown: string, sourceNote: string, targetParent: string) {
+  return rebaseLinks(markdown, sourceNote, targetParent, true);
+}
+
+function rebaseLinks(
+  markdown: string,
+  sourceNote: string,
+  targetParent: string,
+  moving: boolean,
+) {
+  const sourceParent = directory(sourceNote);
+  const dest = targetParent ? targetParent.split("/") : [];
+  let rewriteExtensionlessSelfLinks = false;
+  if (sourceParent.join("/").toLowerCase() === targetParent.toLowerCase()) {
+    return { content: markdown, rewriteExtensionlessSelfLinks };
+  }
+  const sourcePath = sourceNote.toLowerCase();
+  const sourceStem = sourcePath.replace(/\.(?:md|markdown)$/, "");
+
+  function rebaseDestination(url: string, inferSelf = false) {
+    const boundary = url.search(/[?#]/);
+    const path = boundary < 0 ? url : url.slice(0, boundary);
+    if (!path || isAbsoluteDestination(path)) return null;
+    const suffix = boundary < 0 ? "" : url.slice(boundary);
+    const trailingSlash = path.endsWith("/");
+    const resolved = resolveWorkspaceRelativePath(sourceNote, path.replace(/\/$/, ""));
+    if (resolved) {
+      if (moving && !trailingSlash) {
+        const resolvedPath = resolved.toLowerCase();
+        const inferredSelf =
+          inferSelf &&
+          resolvedPath === sourceStem &&
+          resolveWorkspaceDocumentLink(sourceNote, url)?.inferMarkdownExtension === true;
+        if (resolvedPath === sourcePath || inferredSelf) {
+          rewriteExtensionlessSelfLinks ||= inferredSelf;
+          return encodeSegment(sourceNote.slice(sourceNote.lastIndexOf("/") + 1)) + suffix;
+        }
+      }
+      const rebased = relativeFrom(dest, resolved.split("/")) || ".";
+      return rebased + (trailingSlash ? "/" : "") + suffix;
+    }
+    // Keep an unresolved relative target anchored to the original directory, too.
+    // In particular, a path escaping the source must not become local at another depth.
+    const sourcePrefix = relativeFrom(dest, sourceParent);
+    return [sourcePrefix, path].filter(Boolean).join("/") + suffix;
+  }
+
+  const tree = quicknoteMarkdownParser.parse(markdown);
+  const imageReferences = new Set<string>();
+  if (moving) {
+    tree.iterate({
+      enter({ name, node }) {
+        if (name !== "Image" || node.getChild("URL")) return;
+        const key = linkReferenceKey(node, (from, to) => markdown.slice(from, to));
+        if (key) imageReferences.add(key);
+      },
+    });
+  }
+
+  const replacements: Array<{ from: number; to: number; insert: string }> = [];
+  tree.iterate({
+    enter({ name, node }) {
+      if (name === "QuickNoteImage") {
+        const image = parseNoteImageTag(markdown.slice(node.from, node.to));
+        if (image) {
+          const insert = rebaseDestination(image.src);
+          if (insert !== null) {
+            replacements.push({
+              from: node.from + image.srcFrom,
+              to: node.from + image.srcTo,
+              insert: escapeImageAttribute(insert),
+            });
+          }
+        }
+        return;
+      }
+      const parent = node.parent;
+      if (name !== "URL" || !parent || !destinations.has(parent.name)) return;
+      const label = parent.name === "LinkReference" ? parent.getChild("LinkLabel") : null;
+      const inferSelf =
+        parent.name === "Link" ||
+        (label !== null &&
+          !imageReferences.has(referenceKey(markdown.slice(label.from + 1, label.to - 1))));
+      const raw = markdown.slice(node.from, node.to);
+      const brackets = raw.startsWith("<") && raw.endsWith(">");
+      // Markdown entity and backslash decoding precede URL parsing. Keep percent
+      // escapes intact so %23 is still a path character, separate from a fragment.
+      const url = unescape(brackets ? raw.slice(1, -1) : raw);
+      const rebased = rebaseDestination(url, inferSelf);
+      if (rebased === null) return;
+      const insert = encodeDestinationSyntax(rebased);
+      replacements.push({
+        from: node.from,
+        to: node.to,
+        insert: brackets ? `<${insert}>` : insert,
+      });
+    },
+  });
+
+  let previousEnd = 0;
+  const parts = [];
+  for (const { from, to, insert } of replacements) {
+    parts.push(markdown.slice(previousEnd, from), insert);
+    previousEnd = to;
+  }
+  return { content: parts.join("") + markdown.slice(previousEnd), rewriteExtensionlessSelfLinks };
+}

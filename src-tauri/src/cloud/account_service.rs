@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::domain::error::{AppError, ErrorCode};
@@ -8,7 +8,9 @@ use super::model::{
     expires_soon, now_iso, AccountStatus, CloudAccount, CloudAccountDto, CloudCredential,
     CloudLoginPoll, CloudLoginStart, DeviceSession, TokenSet,
 };
-use super::provider::{AuthChallenge, LoginOutcome, ProviderId, ProviderProfile, ProviderRegistry};
+use super::provider::{
+    AuthChallenge, CloudError, LoginOutcome, ProviderId, ProviderProfile, ProviderRegistry,
+};
 use super::store::CloudStore;
 use super::vault::{SecretString, SecretVault};
 
@@ -19,6 +21,7 @@ pub struct AccountService {
     vault: Arc<dyn SecretVault>,
     registry: ProviderRegistry,
     accounts: RwLock<Vec<CloudAccount>>,
+    account_changes: Mutex<()>,
     sessions: tokio::sync::Mutex<HashMap<String, DeviceSession>>,
     refresh_locks: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -35,6 +38,7 @@ impl AccountService {
             vault,
             registry,
             accounts: RwLock::new(accounts.accounts),
+            account_changes: Mutex::new(()),
             sessions: tokio::sync::Mutex::new(HashMap::new()),
             refresh_locks: tokio::sync::Mutex::new(HashMap::new()),
         })
@@ -48,15 +52,21 @@ impl AccountService {
     }
 
     pub fn find_account(&self, account_id: &str) -> Result<CloudAccount, AppError> {
-        self.accounts_snapshot()
-            .into_iter()
+        let accounts = self
+            .accounts
+            .read()
+            .unwrap_or_else(|error| error.into_inner());
+        let account = accounts
+            .iter()
             .find(|account| account.id == account_id)
-            .ok_or_else(|| {
-                AppError::new(
-                    ErrorCode::CloudAuthRequired,
-                    "云端账号不存在，请重新登录 GitHub",
-                )
-            })
+            .ok_or_else(auth_required)?;
+        let (access_ref, refresh_ref) = credential_refs(account_id, &account.provider);
+        if account.access_credential_ref != access_ref
+            || account.refresh_credential_ref != refresh_ref
+        {
+            return Err(auth_required());
+        }
+        Ok(account.clone())
     }
 
     pub async fn begin_login(&self, provider: ProviderId) -> Result<CloudLoginStart, AppError> {
@@ -168,7 +178,7 @@ impl AccountService {
             LoginOutcome::Authorized { tokens } => {
                 let access = SecretString::new(tokens.access_token.clone());
                 let profile = handle.account.profile(&access).await?;
-                let account = self.finish_login(provider, profile, tokens).await?;
+                let account = self.finish_login(provider, profile, tokens)?;
                 self.sessions.lock().await.remove(session_id);
                 Ok(CloudLoginPoll {
                     status: "success".to_string(),
@@ -190,12 +200,36 @@ impl AccountService {
         self.sessions.lock().await.remove(session_id);
     }
 
-    async fn finish_login(
+    pub async fn add_gitee_account(
+        &self,
+        access: SecretString,
+    ) -> Result<CloudAccountDto, AppError> {
+        let provider = ProviderId::Gitee;
+        let handle = self.registry.get(provider)?;
+        let profile = handle.account.profile(&access).await?;
+        self.finish_login(
+            provider,
+            profile,
+            TokenSet {
+                access_token: access.expose().to_string(),
+                refresh_token: None,
+                expires_at: None,
+                refresh_expires_at: None,
+                scope: None,
+            },
+        )
+    }
+
+    fn finish_login(
         &self,
         provider: ProviderId,
         profile: ProviderProfile,
         tokens: TokenSet,
     ) -> Result<CloudAccountDto, AppError> {
+        let _change = self
+            .account_changes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let now = now_iso();
         let mut accounts = self.accounts_snapshot();
         let existing = accounts.iter().position(|account| {
@@ -205,6 +239,8 @@ impl AccountService {
         let id = existing
             .map(|index| accounts[index].id.clone())
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let (access_credential_ref, refresh_credential_ref) =
+            credential_refs(&id, provider.as_str());
         let account = CloudAccount {
             id: id.clone(),
             provider: provider.as_str().to_string(),
@@ -229,37 +265,57 @@ impl AccountService {
                         .collect()
                 })
                 .unwrap_or(profile.scopes),
-            access_credential_ref: format!("{id}:access"),
-            refresh_credential_ref: format!("{id}:refresh"),
+            access_credential_ref,
+            refresh_credential_ref,
         };
-        self.vault.set(
-            &account.access_credential_ref,
-            &SecretString::new(tokens.access_token.clone()),
-        )?;
-        if let Some(refresh) = &tokens.refresh_token {
-            self.vault.set(
-                &account.refresh_credential_ref,
-                &SecretString::new(refresh.clone()),
-            )?;
-        } else {
-            let _ = self.vault.delete(&account.refresh_credential_ref);
-        }
+        let previous_access = self.vault.get(&account.access_credential_ref)?;
+        let previous_refresh = self.vault.get(&account.refresh_credential_ref)?;
+        let previous_metadata = self.credentials_snapshot();
         if let Some(index) = existing {
             accounts[index] = account.clone();
         } else {
             accounts.push(account.clone());
         }
-        if let Err(error) = self.store.save_accounts(&accounts) {
-            let _ = self.vault.delete(&account.access_credential_ref);
-            let _ = self.vault.delete(&account.refresh_credential_ref);
+        let persist = || -> Result<(), AppError> {
+            self.replace_vault_secret(
+                &account.access_credential_ref,
+                Some(&SecretString::new(&tokens.access_token)),
+            )?;
+            self.replace_vault_secret(
+                &account.refresh_credential_ref,
+                tokens
+                    .refresh_token
+                    .as_ref()
+                    .map(SecretString::new)
+                    .as_ref(),
+            )?;
+            self.upsert_credential_metadata(&account, &tokens)?;
+            self.store.save_accounts(&accounts)
+        };
+        if let Err(error) = persist() {
+            let _ =
+                self.replace_vault_secret(&account.access_credential_ref, previous_access.as_ref());
+            let _ = self
+                .replace_vault_secret(&account.refresh_credential_ref, previous_refresh.as_ref());
+            let _ = self.store.save_credentials(&previous_metadata);
             return Err(error);
         }
         *self
             .accounts
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = accounts;
-        self.upsert_credential_metadata(&account, &tokens)?;
         Ok(self.account_dto(&account))
+    }
+
+    fn replace_vault_secret(
+        &self,
+        key: &str,
+        secret: Option<&SecretString>,
+    ) -> Result<(), AppError> {
+        match secret {
+            Some(value) => self.vault.set(key, value),
+            None => self.vault.delete(key),
+        }
     }
 
     fn upsert_credential_metadata(
@@ -280,16 +336,18 @@ impl AccountService {
             expires_at: tokens.expires_at.clone(),
             updated_at: now.clone(),
         });
-        credentials.push(CloudCredential {
-            id: format!("{}:refresh", account.id),
-            account_id: account.id.clone(),
-            provider: account.provider.clone(),
-            kind: "refresh".to_string(),
-            service: super::vault::CLOUD_VAULT_SERVICE.to_string(),
-            account: account.refresh_credential_ref.clone(),
-            expires_at: tokens.refresh_expires_at.clone(),
-            updated_at: now,
-        });
+        if tokens.refresh_token.is_some() || tokens.refresh_expires_at.is_some() {
+            credentials.push(CloudCredential {
+                id: format!("{}:refresh", account.id),
+                account_id: account.id.clone(),
+                provider: account.provider.clone(),
+                kind: "refresh".to_string(),
+                service: super::vault::CLOUD_VAULT_SERVICE.to_string(),
+                account: account.refresh_credential_ref.clone(),
+                expires_at: tokens.refresh_expires_at.clone(),
+                updated_at: now,
+            });
+        }
         self.store.save_credentials(&credentials)?;
         Ok(())
     }
@@ -322,26 +380,37 @@ impl AccountService {
     }
 
     pub fn logout(&self, account_id: &str) -> Result<(), AppError> {
-        let count = self.store.binding_count_for_account(account_id);
-        if count > 0 {
-            return Err(AppError::new(
-                ErrorCode::CloudAccountHasBindings,
-                format!("该账号仍绑定 {count} 个笔记库，请先解绑后再退出账号"),
-            ));
-        }
+        let _change = self
+            .account_changes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let account = self.find_account(account_id)?;
-        let _ = self.vault.delete(&account.access_credential_ref);
-        let _ = self.vault.delete(&account.refresh_credential_ref);
         let mut accounts = self.accounts_snapshot();
-        accounts.retain(|item| item.id != account_id);
+        if let Some(item) = accounts.iter_mut().find(|item| item.id == account_id) {
+            item.status = AccountStatus::Revoked;
+            item.token_expires_at = None;
+            item.refresh_expires_at = None;
+        }
         self.store.save_accounts(&accounts)?;
         *self
             .accounts
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = accounts;
+        let access_deleted = self.vault.delete(&account.access_credential_ref);
+        let refresh_deleted = self.vault.delete(&account.refresh_credential_ref);
+        access_deleted.and(refresh_deleted)?;
         let mut credentials = self.credentials_snapshot();
         credentials.retain(|credential| credential.account_id != account_id);
         self.store.save_credentials(&credentials)?;
+        if self.store.binding_count_for_account(account_id) == 0 {
+            let mut accounts = self.accounts_snapshot();
+            accounts.retain(|item| item.id != account_id);
+            self.store.save_accounts(&accounts)?;
+            *self
+                .accounts
+                .write()
+                .unwrap_or_else(|error| error.into_inner()) = accounts;
+        }
         Ok(())
     }
 
@@ -355,11 +424,19 @@ impl AccountService {
 
     pub async fn ensure_access_token(&self, account_id: &str) -> Result<SecretString, AppError> {
         let account = self.find_account(account_id)?;
-        if account.status == AccountStatus::NeedsReauth {
-            return Err(AppError::new(
-                ErrorCode::CloudAuthRequired,
-                "GitHub 登录已过期，请重新授权",
-            ));
+        require_active(&account)?;
+        if account.provider == ProviderId::Gitee.as_str() {
+            let _change = self
+                .account_changes
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let account = self.find_account(account_id)?;
+            require_active(&account)?;
+            if let Some(token) = self.vault.get(&account.access_credential_ref)? {
+                return Ok(token);
+            }
+            self.set_status(account_id, AccountStatus::NeedsReauth)?;
+            return Err(auth_required());
         }
         if let Some(expires_at) = &account.token_expires_at {
             if !expires_soon(expires_at, 5) {
@@ -373,6 +450,7 @@ impl AccountService {
         let lock = self.refresh_lock(account_id).await;
         let _guard = lock.lock().await;
         let account = self.find_account(account_id)?;
+        require_active(&account)?;
         if let Some(expires_at) = &account.token_expires_at {
             if !expires_soon(expires_at, 5) {
                 if let Some(token) = self.vault.get(&account.access_credential_ref)? {
@@ -423,13 +501,22 @@ impl AccountService {
             refresh_expires_at: refresh_expires_at.clone(),
             scope: response.scope,
         };
+        let _change = self
+            .account_changes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let current = self.find_account(account_id)?;
+        require_active(&current)?;
+        if self.vault.get(&current.refresh_credential_ref)?.as_ref() != Some(&refresh) {
+            return Err(auth_required());
+        }
         // 先保存新的 Refresh Token，再保存 Access Token，降低轮换后崩溃导致凭据丢失的风险。
         if let Some(refresh_token) = &new_refresh {
             if let Err(error) = self.vault.set(
                 &account.refresh_credential_ref,
                 &SecretString::new(refresh_token.clone()),
             ) {
-                let _ = self.mark_needs_reauth(account_id);
+                let _ = self.set_status(account_id, AccountStatus::NeedsReauth);
                 return Err(error);
             }
         }
@@ -437,7 +524,7 @@ impl AccountService {
             &account.access_credential_ref,
             &SecretString::new(access_token.clone()),
         ) {
-            let _ = self.mark_needs_reauth(account_id);
+            let _ = self.set_status(account_id, AccountStatus::NeedsReauth);
             return Err(error);
         }
         let mut accounts = self.accounts_snapshot();
@@ -457,9 +544,20 @@ impl AccountService {
     }
 
     pub fn mark_needs_reauth(&self, account_id: &str) -> Result<(), AppError> {
+        let _change = self
+            .account_changes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.set_status(account_id, AccountStatus::NeedsReauth)
+    }
+
+    fn set_status(&self, account_id: &str, status: AccountStatus) -> Result<(), AppError> {
         let mut accounts = self.accounts_snapshot();
         if let Some(index) = accounts.iter().position(|item| item.id == account_id) {
-            accounts[index].status = AccountStatus::NeedsReauth;
+            if accounts[index].status == AccountStatus::Revoked {
+                return Ok(());
+            }
+            accounts[index].status = status;
             self.store.save_accounts(&accounts)?;
             *self
                 .accounts
@@ -468,6 +566,83 @@ impl AccountService {
         }
         Ok(())
     }
+
+    pub fn require_current_credential(
+        &self,
+        account_id: &str,
+        token: &SecretString,
+    ) -> Result<(), AppError> {
+        self.with_active_credential(account_id, Some(token), |_| Ok(()))
+    }
+
+    pub fn with_active_credential<T>(
+        &self,
+        account_id: &str,
+        token: Option<&SecretString>,
+        operation: impl FnOnce(&CloudAccount) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let _change = self
+            .account_changes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let account = self.find_account(account_id)?;
+        require_active(&account)?;
+        let current = self
+            .vault
+            .get(&account.access_credential_ref)?
+            .ok_or_else(auth_required)?;
+        if token.is_some_and(|token| token != &current) {
+            return Err(auth_required());
+        }
+        operation(&account)
+    }
+
+    pub fn observe_provider_result<T>(
+        &self,
+        account: &CloudAccount,
+        token: &SecretString,
+        result: Result<T, CloudError>,
+    ) -> Result<T, AppError> {
+        if account.provider == ProviderId::Gitee.as_str()
+            && result
+                .as_ref()
+                .is_err_and(|error| error.code == ErrorCode::CloudAuthRequired)
+        {
+            let _change = self
+                .account_changes
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if self.vault.get(&account.access_credential_ref)?.as_ref() == Some(token) {
+                self.set_status(&account.id, AccountStatus::NeedsReauth)?;
+            }
+        }
+        result.map_err(Into::into)
+    }
+}
+
+fn require_active(account: &CloudAccount) -> Result<(), AppError> {
+    if account.status != AccountStatus::Active {
+        return Err(auth_required());
+    }
+    Ok(())
+}
+
+fn auth_required() -> AppError {
+    AppError::new(
+        ErrorCode::CloudAuthRequired,
+        "云端账号尚未授权或授权已失效，请重新授权",
+    )
+}
+
+fn credential_refs(account_id: &str, provider: &str) -> (String, String) {
+    // Installed GitHub accounts keep their historic references. New Gitee references include
+    // the provider so a copied account entry can't redirect a Gitee request to an OAuth secret.
+    let prefix = if provider == ProviderId::Gitee.as_str() {
+        format!("gitee:{account_id}")
+    } else {
+        account_id.to_string()
+    };
+    (format!("{prefix}:access"), format!("{prefix}:refresh"))
 }
 
 fn expired_poll(message: &str) -> CloudLoginPoll {

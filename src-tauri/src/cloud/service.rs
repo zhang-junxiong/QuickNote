@@ -8,6 +8,7 @@ use crate::git::sync::SyncOptions;
 
 use super::account_service::AccountService;
 use super::credential_service::CredentialService;
+use super::gitee_provider::GiteeProvider;
 use super::github::{GitHubClient, GitHubConfig};
 use super::github_provider::{GitHubGitCredentialProvider, GitHubProvider};
 use super::model::{
@@ -96,6 +97,18 @@ impl CloudService {
                 },
             );
         }
+        if let Ok(provider) = GiteeProvider::from_env() {
+            let provider = Arc::new(provider);
+            registry.register(
+                ProviderId::Gitee,
+                ProviderHandle {
+                    account: provider.clone(),
+                    repository: provider.clone(),
+                    git: provider.clone(),
+                    capabilities: provider.capabilities(),
+                },
+            );
+        }
         let accounts = Arc::new(AccountService::new(store.clone(), vault, registry.clone())?);
         let credentials = Arc::new(CredentialService::new(
             store.clone(),
@@ -139,6 +152,31 @@ impl CloudService {
                 self.provider_error.clone()
             },
         }
+    }
+
+    pub fn list_providers(&self) -> Vec<CloudProviderInfo> {
+        let gitee = self.registry.get(ProviderId::Gitee).ok();
+        vec![
+            self.provider_info(),
+            CloudProviderInfo {
+                id: ProviderId::Gitee.as_str().to_string(),
+                name: "Gitee".to_string(),
+                configured: gitee.is_some(),
+                device_flow: false,
+                create_personal_repo: gitee
+                    .is_some_and(|provider| provider.capabilities.create_personal_repo),
+                create_org_repo: false,
+                install_url: None,
+                message: (!self.registry.contains(ProviderId::Gitee))
+                    .then(|| "无法初始化 Gitee 客户端".to_string()),
+            },
+        ]
+    }
+
+    pub async fn add_gitee_account(&self, token: String) -> Result<CloudAccountDto, AppError> {
+        self.accounts
+            .add_gitee_account(SecretString::new(token))
+            .await
     }
 
     pub async fn begin_login(&self) -> Result<CloudLoginStart, AppError> {
@@ -195,17 +233,20 @@ impl CloudService {
             .await
     }
 
-    pub fn get_binding(&self, workspace: &WorkspaceRoot) -> Option<CloudBindingDto> {
-        self.repositories.get_binding(workspace)
+    pub fn get_binding(&self, partition: &str) -> Option<CloudBindingDto> {
+        self.repositories.get_binding(partition)
     }
 
-    pub fn binding_summary(&self, workspace: &WorkspaceRoot) -> CloudSyncStatus {
-        self.repositories.binding_summary(workspace)
+    pub fn binding_summary(&self, partition: &str) -> CloudSyncStatus {
+        self.repositories.binding_summary(partition)
     }
 
+    /// 绑定参数由命令层逐项映射，保持扁平以便与 IPC 字段一一对应。
+    #[allow(clippy::too_many_arguments)]
     pub async fn bind_workspace(
         &self,
         workspace: &WorkspaceRoot,
+        partition: &str,
         account_id: &str,
         owner: &str,
         repo: &str,
@@ -213,26 +254,67 @@ impl CloudService {
         overwrite: bool,
     ) -> Result<CloudBindingResult, AppError> {
         self.repositories
-            .bind_workspace(workspace, account_id, owner, repo, branch, overwrite)
+            .bind_workspace(
+                workspace, partition, account_id, owner, repo, branch, overwrite,
+            )
             .await
     }
 
-    pub fn unbind_workspace(&self, workspace: &WorkspaceRoot) -> Result<bool, AppError> {
-        self.repositories.unbind_workspace(workspace)
+    pub fn unbind_workspace(&self, partition: &str) -> Result<bool, AppError> {
+        self.repositories.unbind_workspace(partition)
+    }
+
+    pub fn copy_clone_binding(
+        &self,
+        source_partition: &str,
+        expected_account_id: &str,
+        expected_remote_url: &str,
+        expected_branch: &str,
+        target_partition: &str,
+    ) -> Result<CloudBindingDto, AppError> {
+        self.repositories.copy_clone_binding(
+            source_partition,
+            expected_account_id,
+            expected_remote_url,
+            expected_branch,
+            target_partition,
+        )
     }
 
     pub async fn resolve_sync_context(
         &self,
         workspace: &WorkspaceRoot,
+        partition: &str,
         config: &AppConfig,
     ) -> Result<(SyncOptions, Option<GitAuth>), AppError> {
         self.credentials
-            .resolve_sync_context(workspace, config)
+            .resolve_sync_context(workspace, partition, config)
             .await
     }
 
-    pub fn touch_binding_sync_time(&self, workspace: &WorkspaceRoot, at: &str) {
-        self.repositories.touch_binding_sync_time(workspace, at);
+    pub(crate) async fn resolve_gitee_team_context(
+        &self,
+        account_id: &str,
+        owner: &str,
+        name: &str,
+        expected_repository_id: Option<&str>,
+    ) -> Result<(String, super::model::RepositoryInfo, GitAuth), AppError> {
+        self.credentials
+            .resolve_gitee_team_context(account_id, owner, name, expected_repository_id)
+            .await
+    }
+
+    pub(crate) fn require_current_gitee_team_auth(
+        &self,
+        account_id: &str,
+        auth: &GitAuth,
+    ) -> Result<(), AppError> {
+        self.credentials
+            .require_current_gitee_team_auth(account_id, auth)
+    }
+
+    pub fn touch_binding_sync_time(&self, partition: &str, at: &str) {
+        self.repositories.touch_binding_sync_time(partition, at);
     }
 }
 
@@ -430,10 +512,10 @@ mod tests {
         assert!(!accounts_text.contains("ghr_new_refresh"));
     }
 
-    fn oauth_binding(root: &WorkspaceRoot, account_id: &str) -> WorkspaceRemoteBinding {
+    fn oauth_binding(partition: &str, account_id: &str) -> WorkspaceRemoteBinding {
         WorkspaceRemoteBinding {
             schema_version: CLOUD_SCHEMA_VERSION,
-            workspace_hash: storage::workspace_hash(root),
+            workspace_hash: partition.to_string(),
             mode: "oauth".to_string(),
             provider: PROVIDER_GITHUB.to_string(),
             account_id: Some(account_id.to_string()),
@@ -693,27 +775,60 @@ mod tests {
     }
 
     #[test]
-    fn logout_is_blocked_while_account_has_binding() {
+    fn logout_revokes_only_selected_bound_account_and_keeps_binding() {
         let temp = tempfile::tempdir().expect("临时目录");
         let workspace = temp.path().join("notes");
         std::fs::create_dir_all(&workspace).expect("工作区");
-        let root = WorkspaceRoot::new(&workspace).expect("根目录");
+        let _root = WorkspaceRoot::new(&workspace).expect("根目录");
         let store = CloudStore::new(temp.path()).expect("存储");
         store
-            .save_accounts(&[active_account("uuid-bound")])
+            .save_accounts(&[active_account("uuid-bound"), active_account("uuid-other")])
             .expect("账号");
         store
-            .save_binding(&oauth_binding(&root, "uuid-bound"))
+            .save_binding(&oauth_binding(
+                &storage::workspace_partition("workspace-a"),
+                "uuid-bound",
+            ))
             .expect("绑定");
-        let service = CloudService::with_parts(
-            temp.path(),
-            Arc::new(MemoryVault::default()),
-            None,
-            Some("测试".to_string()),
-        )
-        .expect("服务");
-        let error = service.logout("uuid-bound").expect_err("有绑定时必须拒绝");
-        assert_eq!(error.code, ErrorCode::CloudAccountHasBindings);
+        let vault = Arc::new(MemoryVault::default());
+        for subject in ["uuid-bound", "uuid-other"] {
+            vault
+                .set(
+                    &format!("{subject}:access"),
+                    &SecretString::new("test-vault-token"),
+                )
+                .unwrap();
+        }
+        let service =
+            CloudService::with_parts(temp.path(), vault.clone(), None, Some("测试".to_string()))
+                .expect("服务");
+        service.logout("uuid-bound").expect("退出保留对象绑定");
+        let binding = service
+            .get_binding(&storage::workspace_partition("workspace-a"))
+            .unwrap();
+        assert_eq!(binding.account_id.as_deref(), Some("uuid-bound"));
+        let accounts = service.list_accounts();
+        assert_eq!(
+            accounts
+                .iter()
+                .find(|account| account.id == "uuid-bound")
+                .unwrap()
+                .status,
+            AccountStatus::Revoked
+        );
+        assert_eq!(
+            accounts
+                .iter()
+                .find(|account| account.id == "uuid-other")
+                .unwrap()
+                .status,
+            AccountStatus::Active
+        );
+        assert!(vault.get("uuid-bound:access").unwrap().is_none());
+        assert!(vault.get("uuid-other:access").unwrap().is_some());
+        let error =
+            tauri::async_runtime::block_on(service.ensure_access_token("uuid-bound")).unwrap_err();
+        assert_eq!(error.code, ErrorCode::CloudAuthRequired);
     }
 
     #[test]
@@ -726,28 +841,54 @@ mod tests {
         store
             .save_accounts(&[active_account("uuid-auth")])
             .expect("账号");
+        let partition = storage::workspace_partition("workspace-a");
         store
-            .save_binding(&oauth_binding(&root, "uuid-auth"))
+            .save_binding(&oauth_binding(&partition, "uuid-auth"))
             .expect("绑定");
         let vault = Arc::new(MemoryVault::default());
         vault
             .set("uuid-auth:access", &SecretString::new("ghu_git_token"))
             .expect("Token");
-        let service = CloudService::with_parts(
-            temp.path(),
-            vault,
-            Some(github_client("http://127.0.0.1:1")),
-            None,
-        )
-        .expect("服务");
-        let (options, auth) = tauri::async_runtime::block_on(
-            service.resolve_sync_context(&root, &AppConfig::default()),
-        )
+        let server = MockServer::start(vec![
+            repo_json().to_string(),
+            repo_json().replace("\"id\": 100", "\"id\": 101"),
+            repo_json().replace("\"push\": true", "\"push\": false"),
+        ]);
+        let service =
+            CloudService::with_parts(temp.path(), vault, Some(github_client(&server.base)), None)
+                .expect("服务");
+        let (options, auth) = tauri::async_runtime::block_on(service.resolve_sync_context(
+            &root,
+            &partition,
+            &AppConfig::default(),
+        ))
         .expect("解析同步上下文");
         assert_eq!(options.remote_url, "https://github.com/octocat/notes.git");
         assert_eq!(options.branch, "main");
         let auth = auth.expect("GitAuth");
         assert_eq!(auth.username, "x-access-token");
         assert_eq!(auth.token, "ghu_git_token");
+
+        // 同名远端被替换或变为只读时，保留原绑定并停止签发 Git 凭据。
+        for _ in 0..2 {
+            let error = tauri::async_runtime::block_on(service.resolve_sync_context(
+                &root,
+                &partition,
+                &AppConfig::default(),
+            ))
+            .expect_err("远端仓库身份或写权限已变化");
+            assert_eq!(error.code, ErrorCode::CloudRepoPermissionDenied);
+        }
+
+        // 同一路径的另一个工作区身份不能读取该绑定。
+        let other = storage::workspace_partition("workspace-b");
+        assert!(service.get_binding(&other).is_none());
+        let error = tauri::async_runtime::block_on(service.resolve_sync_context(
+            &root,
+            &other,
+            &AppConfig::default(),
+        ))
+        .expect_err("其他工作区不得使用该绑定");
+        assert_eq!(error.code, ErrorCode::SyncNotConfigured);
     }
 }

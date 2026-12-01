@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { describe, expect, it, vi } from "vitest";
 import { ApiError, normalizeApiError } from "@/services/ipc";
+import { noteService } from "@/services/note.service";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 describe("normalizeApiError", () => {
   it("保留 Rust 结构化错误 DTO", () => {
@@ -34,5 +38,19 @@ describe("normalizeApiError", () => {
     const error = normalizeApiError(null);
     expect(error.code).toBe("UNKNOWN");
     expect(error.message).toBe("未知错误");
+  });
+});
+
+it("只有 Wiki 来源读取在 note_read IPC 请求中携带 viaWiki", async () => {
+  await noteService.read("Inbox/a.md", "ws-a");
+  await noteService.read("Inbox/a.md", "ws-a", { viaWiki: true });
+  expect(invoke).toHaveBeenNthCalledWith(1, "note_read", {
+    relativePath: "Inbox/a.md",
+    workspaceId: "ws-a",
+  });
+  expect(invoke).toHaveBeenNthCalledWith(2, "note_read", {
+    relativePath: "Inbox/a.md",
+    workspaceId: "ws-a",
+    viaWiki: true,
   });
 });

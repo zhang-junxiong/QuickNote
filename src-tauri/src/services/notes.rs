@@ -1,3 +1,5 @@
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -5,7 +7,8 @@ use sha2::{Digest, Sha256};
 use crate::domain::dto::{NoteDocument, NoteStat, NoteSummary, MAX_NOTE_BYTES};
 use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::atomic;
-use crate::filesystem::paths::{validate_relative, WorkspaceRoot};
+use crate::filesystem::paths::{directory_identity, validate_relative, WorkspaceRoot};
+use crate::services::wiki_model;
 use crate::services::workspace::{format_system_time, scan};
 
 const DEFAULT_FOLDER: &str = "Inbox";
@@ -53,15 +56,86 @@ pub fn read(root: &WorkspaceRoot, relative_path: &str) -> Result<NoteDocument, A
         .with_details(format!("{} 字节", metadata.len())));
     }
     let bytes = std::fs::read(&full)?;
+    note_document(relative_path, bytes, metadata.modified().ok())
+}
+
+fn missing_markdown_target() -> AppError {
+    AppError::new(
+        ErrorCode::WorkspaceNotFound,
+        "未找到链接目标（.md 或 .markdown）",
+    )
+}
+
+pub(crate) fn infer_markdown_file(
+    absolute: &Path,
+    basename: &str,
+    root: &WorkspaceRoot,
+) -> Result<PathBuf, AppError> {
+    let parent = absolute
+        .parent()
+        .ok_or_else(|| AppError::invalid_argument("链接缺少父目录"))?
+        .canonicalize()
+        .map_err(|error| match error.kind() {
+            ErrorKind::NotFound => missing_markdown_target(),
+            _ => error.into(),
+        })?;
+    let outside = || AppError::new(ErrorCode::PathOutsideWorkspace, "链接目标不在工作区内");
+    if !parent.starts_with(root.path()) {
+        return Err(outside());
+    }
+    let mut found = None;
+    for extension in ["md", "markdown"] {
+        let candidate = parent.join(basename).with_extension(extension);
+        match candidate.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() || metadata.file_type().is_symlink() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
+        let canonical = candidate.canonicalize()?;
+        if !canonical.starts_with(root.path()) {
+            return Err(outside());
+        }
+        if !canonical.metadata()?.is_file() {
+            continue;
+        }
+        if found.replace(canonical).is_some() {
+            return Err(AppError::new(
+                ErrorCode::NoteAlreadyExists,
+                "存在同名的 .md 和 .markdown 笔记，请在链接中写明扩展名",
+            ));
+        }
+    }
+    found.ok_or_else(missing_markdown_target)
+}
+
+pub fn read_wiki_source(
+    root: &WorkspaceRoot,
+    relative_path: &str,
+) -> Result<NoteDocument, AppError> {
+    let resolved = wiki_model::source_note_path(root, relative_path)?;
+    let opened = wiki_model::open_limited(&resolved)?;
+    let modified = opened.metadata()?.modified().ok();
+    note_document(
+        relative_path,
+        wiki_model::read_limited_file(opened)?,
+        modified,
+    )
+}
+
+fn note_document(
+    relative_path: &str,
+    bytes: Vec<u8>,
+    modified: Option<std::time::SystemTime>,
+) -> Result<NoteDocument, AppError> {
     let revision = revision_of(&bytes);
     let content = String::from_utf8(bytes)
         .map_err(|_| AppError::new(ErrorCode::IoError, "笔记不是 UTF-8 编码，无法读取"))?;
-    let modified_at = metadata.modified().ok().map(format_system_time);
     Ok(NoteDocument {
         relative_path: relative_path.to_string(),
         content,
         revision,
-        modified_at,
+        modified_at: modified.map(format_system_time),
     })
 }
 
@@ -100,6 +174,320 @@ pub fn create(
     read(root, &relative_path)
 }
 
+/// 在预览确认的精确路径创建笔记；目标已存在时失败，不自动改名。
+/// 用于外部导入等“用户已确认目标”的写入，避免确认后改写到未预览的文件名。
+pub fn create_at(
+    root: &WorkspaceRoot,
+    relative_path: &str,
+    content: &str,
+) -> Result<NoteDocument, AppError> {
+    ensure_markdown(relative_path)?;
+    validate_relative(relative_path)?;
+    if content.len() as u64 > MAX_NOTE_BYTES {
+        return Err(AppError::new(
+            ErrorCode::InvalidArgument,
+            "笔记内容超过 8MB，无法创建",
+        ));
+    }
+    let target = root.resolve_for_write(relative_path)?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| AppError::new(ErrorCode::InvalidPath, "目标目录无效"))?;
+    if !parent.is_dir() {
+        return Err(AppError::new(
+            ErrorCode::InvalidPath,
+            "目标文件夹不存在或不是文件夹",
+        ));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                AppError::new(ErrorCode::NoteAlreadyExists, "目标文件已存在，请重新预览")
+            } else {
+                AppError::new(ErrorCode::IoError, "创建笔记失败").with_details(error.to_string())
+            }
+        })?;
+    if let Err(error) = file.write_all(content.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(&target);
+        return Err(
+            AppError::new(ErrorCode::IoError, "创建笔记失败").with_details(error.to_string())
+        );
+    }
+    drop(file);
+    log::info!("笔记已创建：{relative_path}");
+    read(root, relative_path)
+}
+
+#[derive(Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkTargetPreview {
+    pub relative_path: String,
+    parent_identity: String,
+}
+
+pub(crate) struct MissingLinkTarget {
+    pub preview: LinkTargetPreview,
+    path: PathBuf,
+    other_paths: Option<[PathBuf; 2]>,
+    // Windows directory handles deny rename/delete while the exact path is in use.
+    _directories: Vec<File>,
+}
+
+pub(crate) fn prepare_link_target(
+    root: &WorkspaceRoot,
+    relative_path: &str,
+    infer_markdown_extension: bool,
+) -> Result<MissingLinkTarget, AppError> {
+    wiki_model::check_relative(relative_path)
+        .map_err(|error| AppError::new(error.code, "链接目标不是有效的相对笔记路径"))?;
+    if relative_path
+        .split('/')
+        .any(crate::services::workspace::should_skip)
+    {
+        return Err(invalid_link_target_folder());
+    }
+    let (parent, basename) = relative_path
+        .rsplit_once('/')
+        .unwrap_or(("", relative_path));
+    let name = if infer_markdown_extension {
+        if basename.contains('.') {
+            return Err(AppError::invalid_argument("请使用省略扩展名的笔记链接"));
+        }
+        format!("{basename}.md")
+    } else {
+        ensure_markdown(relative_path)?;
+        basename.to_owned()
+    };
+    let mut directory = root.path().to_path_buf();
+    let mut held = vec![hold_note_directory(&directory)?];
+    for part in parent.split('/').filter(|part| !part.is_empty()) {
+        let requested = directory.join(part);
+        let metadata = fs::symlink_metadata(&requested).map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                invalid_link_target_folder()
+            } else {
+                error.into()
+            }
+        })?;
+        if !metadata.is_dir() || wiki_model::wiki_link(&metadata) {
+            return Err(invalid_link_target_folder());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0 {
+                return Err(invalid_link_target_folder());
+            }
+        }
+        let actual = requested.canonicalize()?;
+        let actual_name = actual.file_name().and_then(|name| name.to_str());
+        if actual.parent() != Some(directory.as_path())
+            || !actual_name.is_some_and(|name| {
+                name == part || (cfg!(windows) && name.to_lowercase() == part.to_lowercase())
+            })
+        {
+            return Err(invalid_link_target_folder());
+        }
+        held.push(hold_note_directory(&actual)?);
+        directory = actual;
+    }
+    let path = directory.join(&name);
+    ensure_link_target_absent(&path)?;
+    let other_paths = infer_markdown_extension
+        .then(|| [directory.join(basename), path.with_extension("markdown")]);
+    for path in other_paths.iter().flatten() {
+        ensure_link_target_absent(path)?;
+    }
+    let canonical_parent = directory
+        .strip_prefix(root.path())
+        .map_err(|_| invalid_link_target_folder())?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let preview = LinkTargetPreview {
+        relative_path: relative_join(&canonical_parent, &name),
+        parent_identity: directory_identity(&directory)?,
+    };
+    Ok(MissingLinkTarget {
+        preview,
+        path,
+        other_paths,
+        _directories: held,
+    })
+}
+
+impl MissingLinkTarget {
+    pub(crate) fn create(self, expected: &LinkTargetPreview) -> Result<NoteDocument, AppError> {
+        if self.preview != *expected {
+            return Err(AppError::new(
+                ErrorCode::InvalidPath,
+                "链接目标文件夹已变化，请重新打开链接",
+            ));
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+                FILE_SHARE_READ,
+            };
+            let rollback_access = if self.other_paths.is_some() {
+                DELETE
+            } else {
+                0
+            };
+            options
+                .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | rollback_access)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        // CREATE_NEW publishes an empty document atomically and never replaces an existing path.
+        let file = options.open(&self.path).map_err(|error| {
+            if error.kind() == ErrorKind::AlreadyExists {
+                occupied_link_target()
+            } else {
+                error.into()
+            }
+        })?;
+        let still_unambiguous = self
+            .other_paths
+            .iter()
+            .flatten()
+            .try_for_each(|path| ensure_link_target_absent(path));
+        if let Err(error) = still_unambiguous {
+            // A competing path may appear after preview. Remove only our newly opened
+            // object while its handle prevents edits or replacement on Windows.
+            retire_move_file(file, &self.path, b"").map_err(|failure| {
+                AppError::new(ErrorCode::IoError, "发现同名链接目标，请检查刚创建的空笔记")
+                    .with_details(failure.to_string())
+            })?;
+            return Err(error);
+        }
+        let modified = file
+            .metadata()
+            .ok()
+            .and_then(|metadata| metadata.modified().ok());
+        note_document(&self.preview.relative_path, Vec::new(), modified)
+    }
+}
+
+fn invalid_link_target_folder() -> AppError {
+    AppError::new(
+        ErrorCode::InvalidPath,
+        "请使用工作区内已存在的普通文件夹作为链接目标",
+    )
+}
+
+fn occupied_link_target() -> AppError {
+    AppError::new(
+        ErrorCode::NoteAlreadyExists,
+        "链接目标已存在，请重新打开链接",
+    )
+}
+
+fn ensure_link_target_absent(path: &Path) -> Result<(), AppError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Err(occupied_link_target()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Create a new note from an editor buffer without changing the source or replacing a target.
+pub fn duplicate(
+    root: &WorkspaceRoot,
+    source_relative_path: &str,
+    parent: &str,
+    title: &str,
+    content: &str,
+) -> Result<NoteDocument, AppError> {
+    ensure_markdown(source_relative_path)?;
+    let source = resolve_note(root, source_relative_path)?;
+    let source_joined = root.join_checked(source_relative_path)?;
+    if source != source_joined {
+        return Err(AppError::new(
+            ErrorCode::InvalidPath,
+            "请从笔记列表打开原文件后再另存为",
+        ));
+    }
+    if !parent.is_empty() {
+        validate_relative(parent)?;
+        if parent
+            .split('/')
+            .any(crate::services::workspace::should_skip)
+        {
+            return Err(AppError::new(
+                ErrorCode::InvalidPath,
+                "目标文件夹不可用于另存笔记",
+            ));
+        }
+        if root.resolve_existing(parent)? != root.join_checked(parent)? {
+            return Err(AppError::new(
+                ErrorCode::InvalidPath,
+                "请选择实际存在的目标文件夹",
+            ));
+        }
+    }
+    let title = sanitize_title(title)?;
+    let relative_path = relative_join(parent, &format!("{title}.md"));
+    let target = root.resolve_for_write(&relative_path)?;
+    if content.len() as u64 > MAX_NOTE_BYTES {
+        return Err(AppError::invalid_argument("笔记内容超过 8MB，无法另存"));
+    }
+    let directory = target.parent().expect("已验证目标有父目录");
+    let mut temp = tempfile::Builder::new()
+        .prefix(".quicknote-tmp-")
+        .tempfile_in(directory)?;
+    temp.write_all(content.as_bytes())?;
+    temp.as_file().sync_all()?;
+    let modified = temp.as_file().metadata()?.modified().ok();
+    temp.persist_noclobber(target).map_err(|failure| {
+        if failure.error.kind() == std::io::ErrorKind::AlreadyExists {
+            AppError::new(
+                ErrorCode::NoteAlreadyExists,
+                "此文件夹已有同名笔记，请修改名称",
+            )
+        } else {
+            AppError::from(failure.error)
+        }
+    })?;
+    note_document(&relative_path, content.as_bytes().to_vec(), modified)
+}
+
+/// 预览新建笔记的目标路径与重名处理，不写入任何文件。
+pub fn preview_create_target(
+    root: &WorkspaceRoot,
+    parent_relative_path: Option<&str>,
+    title: &str,
+) -> Result<(String, bool), AppError> {
+    let clean_title = sanitize_title(title)?;
+    let parent = normalize_parent(parent_relative_path);
+    if !parent.is_empty() {
+        ensure_note_area(&parent)?;
+        validate_relative(&parent)?;
+        // 预览同样使用真实目录校验：链接/目录联接指向库外时不得给出可执行目标。
+        let path = root.resolve_existing(&parent)?;
+        if !path.is_dir() {
+            return Err(AppError::new(
+                ErrorCode::InvalidPath,
+                format!("目标不是文件夹：{parent}"),
+            ));
+        }
+    }
+    let (relative_path, _) = unique_target(root, &parent, &clean_title)?;
+    let default_relative = relative_join(&parent, &format!("{clean_title}.md"));
+    Ok((
+        relative_path.clone(),
+        !relative_path.eq_ignore_ascii_case(&default_relative),
+    ))
+}
+
 /// 保存笔记。
 /// `expected_revision` 必须等于磁盘当前 SHA-256；不一致时拒绝写入，防止旧内容覆盖外部修改。
 pub fn write(
@@ -120,6 +508,7 @@ pub fn write(
     let current_bytes = std::fs::read(&full)?;
     let current_revision = revision_of(&current_bytes);
     if !current_revision.eq_ignore_ascii_case(expected_revision) {
+        log::warn!("笔记保存被拒绝：{relative_path} 已被其他程序修改");
         return Err(AppError::new(
             ErrorCode::ExternalModificationConflict,
             "笔记已被其他程序修改，本次保存已取消",
@@ -131,7 +520,7 @@ pub fn write(
         )));
     }
     atomic::write_atomic(&full, content.as_bytes())?;
-    log::info!("笔记已保存");
+    log::info!("笔记已保存：{relative_path}");
     read(root, relative_path)
 }
 
@@ -200,6 +589,292 @@ pub fn move_note(
     read(root, &target_relative)
 }
 
+pub fn planned_move_relative_path(relative_path: &str, parent: &str) -> Result<String, AppError> {
+    ensure_markdown(relative_path)?;
+    validate_relative(relative_path)?;
+    if !parent.is_empty() {
+        validate_relative(parent)?;
+        if parent
+            .split('/')
+            .any(|part| part.is_empty() || crate::services::workspace::should_skip(part))
+        {
+            return Err(AppError::new(
+                ErrorCode::InvalidPath,
+                "目标文件夹不可用于移动笔记",
+            ));
+        }
+    }
+    Ok(relative_join(
+        parent,
+        relative_path.rsplit('/').next().unwrap_or(relative_path),
+    ))
+}
+
+/// Publish the adjusted Markdown to the new path before retiring the verified original.
+/// An interruption can leave both copies. Neither path is overwritten or implicitly retried.
+pub fn move_note_with_content(
+    root: &WorkspaceRoot,
+    relative_path: &str,
+    parent: &str,
+    content: &str,
+    expected_revision: &str,
+    rewrite_extensionless_self_links: bool,
+) -> Result<NoteDocument, AppError> {
+    validate_revision(expected_revision)?;
+    if content.len() as u64 > MAX_NOTE_BYTES {
+        return Err(AppError::invalid_argument("笔记内容超过 8MB，无法移动"));
+    }
+    let target_relative = planned_move_relative_path(relative_path, parent)?;
+    let source = resolve_note(root, relative_path)?;
+    if source != root.join_checked(relative_path)? {
+        return Err(AppError::new(
+            ErrorCode::InvalidPath,
+            "请从笔记的实际位置移动",
+        ));
+    }
+    if target_relative.eq_ignore_ascii_case(relative_path) {
+        let document = read(root, relative_path)?;
+        check_move_revision(&document.revision, expected_revision)?;
+        if document.content != content {
+            return Err(AppError::invalid_argument("请先保存笔记，或选择其他文件夹"));
+        }
+        return Ok(document);
+    }
+
+    let target = root.resolve_for_write(&target_relative)?;
+    let target_directory = target.parent().expect("已校验目标父目录");
+    let _source_directory = hold_note_directory(source.parent().expect("已校验原笔记父目录"))?;
+    let _target_directory = hold_note_directory(target_directory)?;
+    match fs::symlink_metadata(&target) {
+        Ok(_) => return Err(move_name_collision(&target_relative)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let mut source_file = open_move_file(&source)?;
+    let original = read_move_file(&mut source_file, &source)?;
+    check_move_revision(&revision_of(&original), expected_revision)?;
+    std::str::from_utf8(&original)
+        .map_err(|_| AppError::new(ErrorCode::IoError, "笔记不是 UTF-8 编码，无法移动"))?;
+
+    let mut staging = tempfile::Builder::new()
+        .prefix(".quicknote-tmp-")
+        .tempfile_in(target_directory)?;
+    staging.write_all(content.as_bytes())?;
+    if original == content.as_bytes() {
+        if let Ok(modified) = source_file.metadata()?.modified() {
+            staging.as_file().set_modified(modified)?;
+        }
+    }
+    staging.as_file().sync_all()?;
+    let modified = staging.as_file().metadata()?.modified().ok();
+    let document = note_document(&target_relative, content.as_bytes().to_vec(), modified)?;
+
+    // Keep a read handle to the staged object across publication. It permits the rename
+    // and keeps its file identity alive even if another process replaces the destination.
+    let staged = File::open(staging.path())?;
+    let staged_id = note_file_identity(&staged)?;
+    if staged_id != note_file_identity(staging.as_file())? {
+        return Err(move_target_changed());
+    }
+    if rewrite_extensionless_self_links {
+        verify_extensionless_self_link(root, &source)?;
+    }
+    let staging_path = staging.into_temp_path();
+    staging_path.persist_noclobber(&target).map_err(|failure| {
+        if failure.error.kind() == std::io::ErrorKind::AlreadyExists {
+            move_name_collision(&target_relative)
+        } else {
+            AppError::from(failure.error)
+        }
+    })?;
+
+    // Do not retire the source if the published file has disappeared, changed or become
+    // inaccessible. Never clean up a target that is no longer our staged file.
+    let mut target_file = open_move_file(&target).map_err(|_| move_target_changed())?;
+    if note_file_identity(&target_file)? != staged_id
+        || read_move_file(&mut target_file, &target)? != content.as_bytes()
+    {
+        return Err(move_target_changed());
+    }
+    drop(staged);
+
+    let retire_source = || {
+        // An outside editor can add a same-stem file while the destination is being published.
+        if rewrite_extensionless_self_links {
+            verify_extensionless_self_link(root, &source)?;
+        }
+        retire_move_file(source_file, &source, &original).map_err(|error| {
+            AppError::new(ErrorCode::IoError, "移除旧位置失败，原笔记已保留")
+                .with_details(error.to_string())
+        })
+    };
+    if let Err(error) = retire_source() {
+        return match retire_move_file(target_file, &target, content.as_bytes()) {
+            Ok(()) => Err(error),
+            Err(_) => Err(move_target_changed()),
+        };
+    }
+    log::info!("笔记已移动并保留相对链接目标");
+    Ok(document)
+}
+
+fn verify_extensionless_self_link(root: &WorkspaceRoot, source: &Path) -> Result<(), AppError> {
+    let message = "无法唯一确认省略扩展名的自链接，请在链接中写明扩展名后再移动";
+    let basename = source
+        .file_stem()
+        .and_then(|part| part.to_str())
+        .filter(|part| !part.contains('.'))
+        .ok_or_else(|| AppError::new(ErrorCode::InvalidPath, message))?;
+    validate_relative(basename)?;
+    let inferred = infer_markdown_file(&source.with_extension(""), basename, root)
+        .map_err(|error| AppError::new(error.code, message).with_details(error.message))?;
+    if inferred != source {
+        return Err(AppError::new(ErrorCode::InvalidPath, message));
+    }
+    Ok(())
+}
+
+fn check_move_revision(current: &str, expected: &str) -> Result<(), AppError> {
+    if current.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            ErrorCode::ExternalModificationConflict,
+            "原笔记已被修改，本次移动已取消",
+        ))
+    }
+}
+
+fn move_name_collision(relative_path: &str) -> AppError {
+    AppError::new(
+        ErrorCode::NoteAlreadyExists,
+        format!("目标位置已存在同名笔记：{relative_path}"),
+    )
+}
+
+fn move_target_changed() -> AppError {
+    AppError::new(
+        ErrorCode::IoError,
+        "移动未完成，原笔记已保留。请检查目标位置后重试",
+    )
+}
+
+fn hold_note_directory(path: &Path) -> Result<File, AppError> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        options
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let directory = options.open(path)?;
+    let metadata = directory.metadata()?;
+    if !metadata.is_dir() || wiki_model::wiki_link(&metadata) || path.canonicalize()? != path {
+        return Err(AppError::new(
+            ErrorCode::InvalidPath,
+            "请选择工作区内实际存在的文件夹，不使用链接目录",
+        ));
+    }
+    Ok(directory)
+}
+
+fn open_move_file(path: &Path) -> std::io::Result<File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ,
+        };
+        // Hold a stable object while checking it and block external writes and replacement.
+        options
+            .access_mode(FILE_GENERIC_READ | DELETE)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
+}
+
+fn read_move_file(file: &mut File, path: &Path) -> Result<Vec<u8>, AppError> {
+    wiki_model::verify_bounded_regular_file(file, path, MAX_NOTE_BYTES as usize, "笔记")?;
+    let mut bytes = Vec::new();
+    file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_NOTE_BYTES {
+        return Err(AppError::invalid_argument("原笔记超过 8MB，无法移动"));
+    }
+    Ok(bytes)
+}
+
+#[cfg(windows)]
+pub(crate) fn note_file_identity(file: &File) -> std::io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: File owns the same handle and info is a writable result buffer.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let id = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    if id == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "无法确认笔记文件的身份",
+        ));
+    }
+    Ok((u64::from(info.dwVolumeSerialNumber), id))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn note_file_identity(file: &File) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn retire_move_file(file: File, _path: &Path, _expected: &[u8]) -> Result<(), AppError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO,
+    };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: The handle was opened for deletion and names the verified object.
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            std::ptr::from_ref(&disposition).cast(),
+            std::mem::size_of_val(&disposition) as u32,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn retire_move_file(mut file: File, path: &Path, expected: &[u8]) -> Result<(), AppError> {
+    use std::io::Seek;
+    file.rewind()?;
+    if read_move_file(&mut file, path)? != expected {
+        return Err(move_target_changed());
+    }
+    fs::remove_file(path)?;
+    Ok(())
+}
+
 /// 读取笔记当前 revision。前端用它轮询外部修改。
 pub fn stat(root: &WorkspaceRoot, relative_path: &str) -> Result<NoteStat, AppError> {
     ensure_markdown(relative_path)?;
@@ -227,10 +902,12 @@ pub fn revision_of(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn is_markdown(name: &str) -> bool {
-    name.to_ascii_lowercase().ends_with(".md")
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
 fn ensure_markdown(relative_path: &str) -> Result<(), AppError> {
+    ensure_note_area(relative_path)?;
     if !is_markdown(relative_path) {
         return Err(AppError::new(
             ErrorCode::NoteNotFound,
@@ -240,8 +917,22 @@ fn ensure_markdown(relative_path: &str) -> Result<(), AppError> {
     Ok(())
 }
 
+fn ensure_note_area(relative_path: &str) -> Result<(), AppError> {
+    if relative_path
+        .split('/')
+        .any(|part| part.eq_ignore_ascii_case(super::wiki_model::WIKI_DIR))
+    {
+        return Err(AppError::new(
+            ErrorCode::InvalidPath,
+            "请从 Wiki 视图打开或编辑发布文件",
+        ));
+    }
+    Ok(())
+}
+
 /// 解析一个必须存在的笔记文件。缺失时返回 NOTE_NOT_FOUND，而不是笼统的路径错误。
 pub(crate) fn resolve_note(root: &WorkspaceRoot, relative_path: &str) -> Result<PathBuf, AppError> {
+    ensure_note_area(relative_path)?;
     let candidate = root.join_checked(relative_path)?;
     if !candidate.is_file() {
         return Err(AppError::new(
@@ -286,6 +977,8 @@ fn sanitize_title(title: &str) -> Result<String, AppError> {
     let without_extension = trimmed
         .strip_suffix(".md")
         .or_else(|| trimmed.strip_suffix(".MD"))
+        .or_else(|| trimmed.strip_suffix(".markdown"))
+        .or_else(|| trimmed.strip_suffix(".MARKDOWN"))
         .unwrap_or(trimmed);
     let clean = without_extension.trim().trim_end_matches(['.', ' ']);
     if clean.is_empty() || clean == "." || clean == ".." {
@@ -316,6 +1009,7 @@ fn ensure_parent_dir(
     if parent.is_empty() {
         return Ok(root.path().to_path_buf());
     }
+    ensure_note_area(parent)?;
     validate_relative(parent)?;
     let path = root.join_checked(parent)?;
     if path.exists() {
@@ -403,6 +1097,144 @@ mod tests {
     }
 
     #[test]
+    fn lists_and_reads_markdown_extension_note() {
+        // F06：`.markdown` 与 `.md` 同等对待，必须能枚举与读取。
+        let (dir, root) = setup();
+        fs::create_dir_all(dir.path().join("Inbox")).expect("创建 Inbox");
+        fs::write(
+            dir.path().join("Inbox").join("扩展名.markdown"),
+            "# 扩展名笔记\n\n正文",
+        )
+        .expect("写入笔记");
+
+        let notes = list(&root);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].relative_path, "Inbox/扩展名.markdown");
+        assert_eq!(notes[0].title, "扩展名");
+
+        let document = read(&root, "Inbox/扩展名.markdown").expect("读取笔记");
+        assert_eq!(document.content, "# 扩展名笔记\n\n正文");
+    }
+
+    #[test]
+    fn missing_link_target_creates_the_confirmed_empty_markdown_file() {
+        let (dir, root) = setup();
+        fs::create_dir(dir.path().join("资料")).unwrap();
+        for (input, infer, expected) in [
+            ("资料/章节 #1.markdown", false, "资料/章节 #1.markdown"),
+            ("资料/省略扩展名", true, "资料/省略扩展名.md"),
+            ("零层.md", false, "零层.md"),
+        ] {
+            let preview = prepare_link_target(&root, input, infer).unwrap().preview;
+            assert_eq!(preview.relative_path, expected);
+            assert!(!dir.path().join(expected).exists());
+            let note = prepare_link_target(&root, input, infer)
+                .unwrap()
+                .create(&preview)
+                .unwrap();
+            assert_eq!(note.relative_path, expected);
+            assert_eq!(note.revision, revision_of(b""));
+            assert_eq!(fs::read(dir.path().join(expected)).unwrap(), b"");
+        }
+    }
+
+    #[test]
+    fn missing_link_target_preserves_competing_paths_after_preview() {
+        for name in ["章节.md", "章节.markdown", "章节"] {
+            let (dir, root) = setup();
+            let request = prepare_link_target(&root, "章节", true).unwrap();
+            let competitor = dir.path().join(name);
+            fs::write(&competitor, "外部保存的正文").unwrap();
+            let preview = LinkTargetPreview {
+                relative_path: request.preview.relative_path.clone(),
+                parent_identity: request.preview.parent_identity.clone(),
+            };
+            assert_eq!(
+                prepare_link_target(&root, "章节", true).err().unwrap().code,
+                ErrorCode::NoteAlreadyExists
+            );
+            // This plan already checked the directory before the competing file appeared.
+            assert_eq!(
+                request.create(&preview).unwrap_err().code,
+                ErrorCode::NoteAlreadyExists
+            );
+            assert_eq!(fs::read_to_string(competitor).unwrap(), "外部保存的正文");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn missing_link_target_rechecks_confirmed_parent_and_filename() {
+        let (dir, root) = setup();
+        let parent = dir.path().join("资料");
+        fs::create_dir(&parent).unwrap();
+        let preview = prepare_link_target(&root, "资料/目标.md", false)
+            .unwrap()
+            .preview;
+        fs::rename(&parent, dir.path().join("原资料")).unwrap();
+        fs::create_dir(&parent).unwrap();
+        let request = prepare_link_target(&root, "资料/目标.md", false).unwrap();
+        assert_eq!(
+            request.create(&preview).unwrap_err().code,
+            ErrorCode::InvalidPath
+        );
+        let request = prepare_link_target(&root, "资料/其他.md", false).unwrap();
+        assert_eq!(
+            request.create(&preview).unwrap_err().code,
+            ErrorCode::InvalidPath
+        );
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(dir.path().join("原资料")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn missing_link_target_rejects_invalid_paths_and_missing_directories() {
+        let (dir, root) = setup();
+        fs::create_dir(dir.path().join(".quicknote")).unwrap();
+        fs::create_dir(dir.path().join("资料")).unwrap();
+        fs::write(dir.path().join("普通文件"), b"test").unwrap();
+        for (input, infer) in [
+            ("../越界.md", false),
+            ("./资料/目标.md", false),
+            ("资料//目标.md", false),
+            ("资料/CON.md", false),
+            ("资料/末尾.", true),
+            ("资料/扩展.txt", false),
+            ("资料/扩展.md", true),
+            ("资料/流名称:ads.md", false),
+            (".quicknote/私有.md", false),
+            ("不存在的目录/目标.md", false),
+            ("普通文件/目标.md", false),
+        ] {
+            assert!(prepare_link_target(&root, input, infer).is_err(), "{input}");
+        }
+        assert_eq!(fs::read_dir(dir.path().join("资料")).unwrap().count(), 0);
+        assert_eq!(
+            fs::read_dir(dir.path().join(".quicknote")).unwrap().count(),
+            0
+        );
+    }
+
+    #[test]
+    fn missing_link_target_rejects_an_existing_directory_at_the_file_path() {
+        let (dir, root) = setup();
+        fs::create_dir(dir.path().join("目标.markdown")).unwrap();
+        assert_eq!(
+            prepare_link_target(&root, "目标", true).err().unwrap().code,
+            ErrorCode::NoteAlreadyExists
+        );
+        assert!(!dir.path().join("目标.md").exists());
+        fs::create_dir(dir.path().join("没有扩展名的文件夹")).unwrap();
+        assert_eq!(
+            prepare_link_target(&root, "没有扩展名的文件夹", true)
+                .err()
+                .unwrap()
+                .code,
+            ErrorCode::NoteAlreadyExists
+        );
+    }
+
+    #[test]
     fn creates_notes_in_inbox_and_resolves_name_conflicts() {
         let (_dir, root) = setup();
         let first = create(&root, None, "会议记录", "").expect("创建第一篇");
@@ -415,6 +1247,55 @@ mod tests {
 
         let third = create(&root, Some(""), "根目录笔记", "").expect("创建根目录笔记");
         assert_eq!(third.relative_path, "根目录笔记.md");
+    }
+
+    #[test]
+    fn duplicate_publishes_the_buffer_and_keeps_the_source_and_collision() {
+        let (dir, root) = setup();
+        let source = dir.path().join("原笔记.markdown");
+        fs::write(&source, "磁盘原文\r\n").unwrap();
+        let folder = dir.path().join("项目/子目录");
+        fs::create_dir_all(&folder).unwrap();
+        let original_target = folder.join("已有.md");
+        fs::write(&original_target, "已有内容").unwrap();
+
+        let error =
+            duplicate(&root, "原笔记.markdown", "项目/子目录", "已有", "编辑内容").unwrap_err();
+        assert_eq!(error.code, ErrorCode::NoteAlreadyExists);
+        assert_eq!(fs::read_to_string(original_target).unwrap(), "已有内容");
+
+        let text = "新编辑\r\n\n";
+        let copy = duplicate(&root, "原笔记.markdown", "项目/子目录", "副本.md", text).unwrap();
+        assert_eq!(copy.relative_path, "项目/子目录/副本.md");
+        assert_eq!(copy.content, text);
+        assert_eq!(fs::read(folder.join("副本.md")).unwrap(), text.as_bytes());
+        assert_eq!(fs::read(&source).unwrap(), "磁盘原文\r\n".as_bytes());
+        assert_eq!(
+            fs::read_dir(&folder).unwrap().count(),
+            2,
+            "失败和成功写入都不残留临时文件"
+        );
+
+        let empty = duplicate(&root, "原笔记.markdown", "", "空白副本", "").unwrap();
+        assert!(empty.content.is_empty());
+        assert_eq!(
+            fs::metadata(dir.path().join("空白副本.md")).unwrap().len(),
+            0
+        );
+    }
+
+    #[test]
+    fn duplicate_rejects_missing_reserved_or_escaped_paths() {
+        let (dir, root) = setup();
+        fs::write(dir.path().join("source.md"), "source").unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        for target in ["../", ".git", "missing"] {
+            assert!(duplicate(&root, "source.md", target, "escaped", "copy").is_err());
+        }
+        assert!(duplicate(&root, "../source.md", "", "escaped", "copy").is_err());
+        assert!(duplicate(&root, "missing.md", "", "escaped", "copy").is_err());
+        assert!(!dir.path().join("escaped.md").exists());
+        assert_eq!(fs::read_dir(dir.path().join(".git")).unwrap().count(), 0);
     }
 
     #[test]
@@ -483,6 +1364,197 @@ mod tests {
             ErrorCode::NoteAlreadyExists
         );
         assert!(dir.path().join("Inbox/乙.md").is_file());
+    }
+
+    #[test]
+    fn planned_move_writes_the_rebased_payload_and_keeps_assets_in_place() {
+        let (dir, root) = setup();
+        let old = create(&root, None, "图文", "![附件](photo.png)\r\n").unwrap();
+        let target = dir.path().join("计划/归档");
+        fs::create_dir_all(&target).unwrap();
+        let asset = dir.path().join("Inbox/photo.png");
+        fs::write(&asset, b"attachment bytes").unwrap();
+        let new_text = "![附件](../../Inbox/photo.png)\r\n新的编辑内容\r\n";
+
+        let moved = move_note_with_content(
+            &root,
+            &old.relative_path,
+            "计划/归档",
+            new_text,
+            &old.revision,
+            false,
+        )
+        .unwrap();
+        assert_eq!(moved.relative_path, "计划/归档/图文.md");
+        assert_eq!(moved.content, new_text);
+        assert_eq!(moved.revision, revision_of(new_text.as_bytes()));
+        assert_eq!(
+            fs::read(target.join("图文.md")).unwrap(),
+            new_text.as_bytes()
+        );
+        assert!(!dir.path().join(old.relative_path).exists());
+        assert_eq!(fs::read(asset).unwrap(), b"attachment bytes");
+        assert_eq!(fs::read_dir(target).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn planned_move_preserves_explicit_self_link_beside_a_destination_stem_match() {
+        let (dir, root) = setup();
+        let old = create(&root, None, "清单", "[章节](清单#主题)\r\n").unwrap();
+        let destination = dir.path().join("归档");
+        fs::create_dir_all(&destination).unwrap();
+        let other = destination.join("清单.markdown");
+        fs::write(&other, "另一篇").unwrap();
+        let adopted = "[章节](清单.md#主题)\r\n";
+
+        let moved = move_note_with_content(
+            &root,
+            &old.relative_path,
+            "归档",
+            adopted,
+            &old.revision,
+            true,
+        )
+        .unwrap();
+        assert_eq!(moved.relative_path, "归档/清单.md");
+        assert_eq!(
+            fs::read(destination.join("清单.md")).unwrap(),
+            adopted.as_bytes()
+        );
+        assert_eq!(fs::read_to_string(other).unwrap(), "另一篇");
+        assert!(!dir.path().join(old.relative_path).exists());
+    }
+
+    #[test]
+    fn planned_move_refuses_ambiguous_extensionless_self_link_without_writing() {
+        let (dir, root) = setup();
+        let old = create(&root, None, "清单", "[章节](清单#主题)\r\n").unwrap();
+        let destination = dir.path().join("归档");
+        fs::create_dir_all(&destination).unwrap();
+        let other = dir.path().join("Inbox/清单.markdown");
+        fs::write(&other, "另一篇").unwrap();
+
+        let error = move_note_with_content(
+            &root,
+            &old.relative_path,
+            "归档",
+            "[章节](清单.md#主题)\r\n",
+            &old.revision,
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::NoteAlreadyExists);
+        assert!(error.message.contains("写明扩展名"));
+        assert_eq!(
+            fs::read(dir.path().join(old.relative_path)).unwrap(),
+            old.content.as_bytes()
+        );
+        assert_eq!(fs::read_to_string(other).unwrap(), "另一篇");
+        assert_eq!(fs::read_dir(destination).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn planned_move_checks_original_revision_even_without_rebase_and_rejects_collision() {
+        let (dir, root) = setup();
+        let old = create(&root, None, "图文", "最初版本").unwrap();
+        let source = dir.path().join(&old.relative_path);
+        let destination = dir.path().join("归档/图文.md");
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::write(&source, "外部修改").unwrap();
+
+        for parent in ["归档", "Inbox"] {
+            let error = move_note_with_content(
+                &root,
+                &old.relative_path,
+                parent,
+                &old.content,
+                &old.revision,
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::ExternalModificationConflict);
+        }
+        assert!(!destination.exists());
+        assert_eq!(fs::read_to_string(&source).unwrap(), "外部修改");
+
+        fs::write(&destination, "已存在的笔记").unwrap();
+        let current_revision = revision_of("外部修改".as_bytes());
+        let error = move_note_with_content(
+            &root,
+            &old.relative_path,
+            "归档",
+            "更新链接",
+            &current_revision,
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::NoteAlreadyExists);
+        assert_eq!(fs::read_to_string(&source).unwrap(), "外部修改");
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "已存在的笔记");
+    }
+
+    #[test]
+    fn planned_move_rejects_invalid_paths_and_oversized_payloads_before_writing() {
+        let (dir, root) = setup();
+        let source = create(&root, None, "笔记", "原文").unwrap();
+        fs::create_dir_all(dir.path().join("归档")).unwrap();
+        for parent in ["../", "/归档", ".git", "归档/不存在"] {
+            assert!(move_note_with_content(
+                &root,
+                &source.relative_path,
+                parent,
+                "更新后",
+                &source.revision,
+                false,
+            )
+            .is_err());
+        }
+        let oversized = "x".repeat(MAX_NOTE_BYTES as usize + 1);
+        assert_eq!(
+            move_note_with_content(
+                &root,
+                &source.relative_path,
+                "归档",
+                &oversized,
+                &source.revision,
+                false,
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::InvalidArgument,
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join(source.relative_path)).unwrap(),
+            "原文"
+        );
+        assert_eq!(fs::read_dir(dir.path().join("归档")).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn planned_move_leaves_source_and_rolls_back_target_when_original_cannot_be_deleted() {
+        let (dir, root) = setup();
+        let source = create(&root, None, "笔记", "原文").unwrap();
+        let source_path = dir.path().join(&source.relative_path);
+        let target_directory = dir.path().join("归档");
+        fs::create_dir_all(&target_directory).unwrap();
+        let permissions = fs::metadata(&source_path).unwrap().permissions();
+        let mut protected = permissions.clone();
+        protected.set_readonly(true);
+        fs::set_permissions(&source_path, protected).unwrap();
+
+        let result = move_note_with_content(
+            &root,
+            &source.relative_path,
+            "归档",
+            "更新链接",
+            &source.revision,
+            false,
+        );
+        fs::set_permissions(&source_path, permissions).unwrap();
+        assert_eq!(result.unwrap_err().code, ErrorCode::IoError);
+        assert_eq!(fs::read_to_string(source_path).unwrap(), "原文");
+        assert_eq!(fs::read_dir(target_directory).unwrap().count(), 0);
     }
 
     #[test]
@@ -563,5 +1635,25 @@ mod tests {
     fn revision_changes_with_content() {
         assert_ne!(revision_of(b"a"), revision_of(b"b"));
         assert_eq!(revision_of(b"same"), revision_of(b"same"));
+    }
+
+    /// F07：首次创建笔记前必须校验真实父目录仍在工作区内。
+    #[test]
+    fn create_at_rejects_parent_resolved_outside_workspace() {
+        let (dir, root) = setup();
+        let outside = tempfile::tempdir().expect("库外目录");
+        #[cfg(windows)]
+        let link_result =
+            std::os::windows::fs::symlink_dir(outside.path(), dir.path().join("link"));
+        #[cfg(not(windows))]
+        let link_result = std::os::unix::fs::symlink(outside.path(), dir.path().join("link"));
+        if link_result.is_err() {
+            eprintln!("当前环境不允许创建目录链接，跳过 create_at 越界测试");
+            return;
+        }
+
+        let error = create_at(&root, "link/逃逸.md", "内容").expect_err("库外父目录必须拒绝");
+        assert_eq!(error.code, ErrorCode::PathOutsideWorkspace);
+        assert!(!outside.path().join("逃逸.md").exists());
     }
 }

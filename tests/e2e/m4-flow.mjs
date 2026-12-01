@@ -1,4 +1,4 @@
-import { chromium } from "playwright-core";
+﻿import { chromium } from "playwright-core";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -327,7 +327,7 @@ const tableCell = quick
   .first()
   .locator("td")
   .first()
-  .locator("input");
+  .locator(".cm-table-cell");
 await tableCell.fill("香蕉M4");
 await quick.getByRole("button", { name: "保存并关闭", exact: true }).click();
 await waitFor(() => quick.isClosed(), { timeout: 10000, label: "表格关闭提交后关闭窗口" });
@@ -439,11 +439,13 @@ await invokeMain("note_write", {
   relativePath: conflictPath,
   content: "# 冲突文件\n\n主窗口已保存\n",
   expectedRevision: staleRevision,
+  expectedWorkspaceRoot: workspaceDir,
 });
 const staleWrite = await invoke(quick, "note_write", {
   relativePath: conflictPath,
   content: "# 冲突文件\n\n旧的快速窗口内容\n",
   expectedRevision: staleRevision,
+  expectedWorkspaceRoot: workspaceDir,
 });
 const conflictDisk = fs.readFileSync(path.join(inboxDir, "M4 冲突文件.md"), "utf8");
 record(

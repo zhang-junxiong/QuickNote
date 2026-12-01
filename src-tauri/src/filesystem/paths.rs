@@ -52,8 +52,7 @@ impl WorkspaceRoot {
     }
 
     /// 解析写入目标。父目录必须存在且位于根目录内。
-    /// M2 的笔记写入与自动保存将使用该入口。
-    #[allow(dead_code)]
+    /// 使用真实父目录校验，防止链接/目录联接把写入引到库外。
     pub fn resolve_for_write(&self, relative: &str) -> Result<PathBuf, AppError> {
         let joined = self.join_checked(relative)?;
         let parent = joined
@@ -134,16 +133,20 @@ fn is_windows_reserved(name: &str) -> bool {
         .unwrap_or(name)
         .trim()
         .to_ascii_uppercase();
-    if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+    if matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
         return true;
     }
-    if base.len() == 4
-        && (base.starts_with("COM") || base.starts_with("LPT"))
-        && base.as_bytes()[3].is_ascii_digit()
-    {
-        return true;
-    }
-    false
+    base.strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
 }
 
 /// Windows canonicalize 会返回 `\\?\` 前缀；展示与配置存储使用友好形式。
@@ -156,6 +159,114 @@ pub fn display_path(path: &Path) -> String {
         return rest.to_string();
     }
     text
+}
+
+/// 真实目录身份：规范化路径 + 文件系统分配的目录标识。
+/// 用于导入预览后确认目标目录没有被替换；调用方仍需先校验目录位于工作区内。
+pub fn directory_identity(path: &Path) -> Result<String, AppError> {
+    let canonical = path.canonicalize().map_err(|error| {
+        AppError::new(ErrorCode::InvalidPath, "目标目录不存在或无法访问")
+            .with_details(error.to_string())
+    })?;
+    let identity = physical_directory_identity(&canonical).map_err(|error| {
+        AppError::new(ErrorCode::InvalidPath, "无法验证导入目标目录的身份")
+            .with_details(error.to_string())
+    })?;
+    Ok(format!("{}|{identity}", display_path(&canonical)))
+}
+
+#[cfg(windows)]
+fn physical_directory_identity(path: &Path) -> std::io::Result<String> {
+    use std::io;
+    use std::os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    };
+    use windows_sys::Win32::{
+        Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED},
+        Storage::FileSystem::{
+            FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO,
+            FILE_READ_ATTRIBUTES,
+        },
+    };
+
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            "目标路径不是文件夹",
+        ));
+    }
+    let created = metadata.creation_time();
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: File owns an open handle and info is a writable FILE_ID_INFO of the declared size.
+    let queried = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&mut info as *mut FILE_ID_INFO).cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if queried != 0 {
+        let file_id = u128::from_le_bytes(info.FileId.Identifier);
+        if file_id != 0 {
+            return Ok(format!(
+                "{:016x}:{file_id:032x}:{created}",
+                info.VolumeSerialNumber
+            ));
+        }
+    } else {
+        let error = io::Error::last_os_error();
+        if !matches!(
+            error.raw_os_error().map(|code| code as u32),
+            Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+        ) {
+            return Err(error);
+        }
+    }
+
+    // 文件系统不支持 128 位标识时尝试旧接口；两个接口都无法返回标识时拒绝导入。
+    let mut legacy = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: File owns the same open handle and legacy is a writable BY_HANDLE_FILE_INFORMATION.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut legacy) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let file_id = (u64::from(legacy.nFileIndexHigh) << 32) | u64::from(legacy.nFileIndexLow);
+    if file_id == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "文件系统未提供目录标识",
+        ));
+    }
+    Ok(format!(
+        "{:08x}:{file_id:016x}:{created}",
+        legacy.dwVolumeSerialNumber
+    ))
+}
+
+#[cfg(not(windows))]
+fn physical_directory_identity(path: &Path) -> std::io::Result<String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            "目标路径不是文件夹",
+        ));
+    }
+    Ok(format!(
+        "{}:{}:{}",
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime()
+    ))
 }
 
 #[cfg(test)]

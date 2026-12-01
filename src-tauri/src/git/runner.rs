@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -34,9 +34,15 @@ pub fn classify(stderr: &str, timed_out: bool) -> ErrorCode {
         || text.contains("terminal prompts disabled")
         || text.contains("could not read username")
         || text.contains("invalid username or password")
+        || text.contains("returned error: 401")
     {
         ErrorCode::GitAuthenticationFailed
-    } else if text.contains("permission denied") || text.contains("access denied") {
+    } else if text.contains("permission denied")
+        || text.contains("access denied")
+        || text.contains("write access to repository not granted")
+        || text.contains("returned error: 403")
+        || text.contains("returned error: 404")
+    {
         ErrorCode::GitPermissionDenied
     } else if text.contains("could not resolve host")
         || text.contains("unable to access")
@@ -73,7 +79,10 @@ fn read_bytes_limited<R: Read>(mut reader: R, limit: usize) -> (Vec<u8>, bool) {
                     truncated = true;
                 }
             }
-            Err(_) => break,
+            Err(_) => {
+                truncated = true;
+                break;
+            }
         }
     }
     (buffer, truncated)
@@ -137,15 +146,30 @@ fn spawn_and_wait(
     })
 }
 
-fn build_command(cwd: &Path, args: &[&str], auth: Option<&GitAuth>) -> Result<Command, AppError> {
+fn build_command(
+    cwd: &Path,
+    args: &[&str],
+    auth: Option<&GitAuth>,
+    index: Option<&Path>,
+) -> Result<Command, AppError> {
     if !cwd.is_dir() {
         return Err(AppError::new(ErrorCode::InvalidPath, "Git 工作目录不存在"));
     }
-    let hook_dir = cwd.join(".git").join("quicknote-no-hooks");
     let safe_directory = format!("safe.directory={}", cwd.to_string_lossy());
-    let hooks_path = format!("core.hooksPath={}", hook_dir.to_string_lossy());
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let hooks_path = format!("core.hooksPath={null}");
 
     let mut command = Command::new("git");
+    // Discard inherited repository/index/config overrides, trace destinations and helpers.
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("GIT_")
+        {
+            command.env_remove(key);
+        }
+    }
     command
         .current_dir(cwd)
         .args([
@@ -154,17 +178,50 @@ fn build_command(cwd: &Path, args: &[&str], auth: Option<&GitAuth>) -> Result<Co
             "-c",
             "core.safecrlf=false",
             "-c",
+            "core.longpaths=true",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
             "credential.helper=",
             "-c",
             "commit.gpgsign=false",
             "-c",
             "core.quotepath=false",
             "-c",
+            "http.sslVerify=true",
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "fetch.recurseSubmodules=false",
+            "-c",
+            "fetch.fsckObjects=true",
+            "-c",
+            "push.recurseSubmodules=no",
+            "-c",
+            "push.followTags=false",
+            "-c",
+            "submodule.recurse=false",
+            "-c",
             &safe_directory,
             "-c",
             &hooks_path,
         ])
         .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null)
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .env(
+            "GIT_ALLOW_PROTOCOL",
+            if cfg!(debug_assertions) {
+                "https:file:http"
+            } else {
+                "https:file"
+            },
+        )
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("SSH_ASKPASS", "")
@@ -181,10 +238,40 @@ fn build_command(cwd: &Path, args: &[&str], auth: Option<&GitAuth>) -> Result<Co
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    if let Some(auth) = auth {
-        auth.apply(&mut command);
+    if let Some((auth, remote)) = auth.zip(args.iter().find_map(|arg| authentication_url(arg))) {
+        auth.apply(&mut command, &remote);
+    }
+    if let Some(index) = index {
+        // Git for Windows rejects the Win32 verbatim prefix on GIT_INDEX_FILE.
+        command.env(
+            "GIT_INDEX_FILE",
+            crate::filesystem::paths::display_path(index),
+        );
     }
     Ok(command)
+}
+
+fn authentication_url(value: &str) -> Option<url::Url> {
+    let url = url::Url::parse(value).ok()?;
+    let approved = matches!(
+        (url.scheme(), url.host_str()),
+        ("https", Some("gitee.com" | "github.com"))
+    ) && url.port().is_none();
+    let loopback = cfg!(debug_assertions)
+        && matches!(
+            (url.scheme(), url.host_str()),
+            ("http", Some("127.0.0.1" | "localhost"))
+        );
+    if (approved || loopback)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && url.query().is_none()
+    {
+        Some(url)
+    } else {
+        None
+    }
 }
 
 fn map_spawn_error(error: std::io::Error) -> AppError {
@@ -208,7 +295,17 @@ pub fn run_git_with_auth(
     timeout: Duration,
     auth: Option<&GitAuth>,
 ) -> Result<GitOutput, AppError> {
-    let command = build_command(cwd, args, auth)?;
+    let command = build_command(cwd, args, auth, None)?;
+    spawn_and_wait(command, timeout, OUTPUT_LIMIT).map_err(map_spawn_error)
+}
+
+pub(super) fn run_git_index(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    index: &Path,
+) -> Result<GitOutput, AppError> {
+    let command = build_command(cwd, args, None, Some(index))?;
     spawn_and_wait(command, timeout, OUTPUT_LIMIT).map_err(map_spawn_error)
 }
 
@@ -216,6 +313,7 @@ pub fn run_git_with_auth(
 pub struct GitBytesOutput {
     pub success: bool,
     pub stdout: Vec<u8>,
+    pub truncated: bool,
 }
 
 /// 读取可能为二进制的内容（`git show` 等），上限 16MB。
@@ -225,12 +323,43 @@ pub fn run_git_bytes(
     timeout: Duration,
     auth: Option<&GitAuth>,
 ) -> Result<GitBytesOutput, AppError> {
-    let mut command = build_command(cwd, args, auth)?;
+    run_git_bytes_input(cwd, args, timeout, auth, None, BINARY_OUTPUT_LIMIT)
+}
+
+pub(super) fn run_git_bytes_input(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    auth: Option<&GitAuth>,
+    input: Option<Vec<u8>>,
+    output_limit: usize,
+) -> Result<GitBytesOutput, AppError> {
+    run_git_bytes_index(cwd, args, timeout, auth, input, output_limit, None)
+}
+
+pub(super) fn run_git_bytes_index(
+    cwd: &Path,
+    args: &[&str],
+    timeout: Duration,
+    auth: Option<&GitAuth>,
+    input: Option<Vec<u8>>,
+    output_limit: usize,
+    index: Option<&Path>,
+) -> Result<GitBytesOutput, AppError> {
+    let mut command = build_command(cwd, args, auth, index)?;
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
     let mut child = command.spawn().map_err(map_spawn_error)?;
+    let input_handle = child
+        .stdin
+        .take()
+        .zip(input)
+        .map(|(mut stdin, input)| thread::spawn(move || stdin.write_all(&input)));
     let stdout_handle = child
         .stdout
         .take()
-        .map(|stdout| thread::spawn(move || read_bytes_limited(stdout, BINARY_OUTPUT_LIMIT)));
+        .map(|stdout| thread::spawn(move || read_bytes_limited(stdout, output_limit)));
     let stderr_handle = child
         .stderr
         .take()
@@ -260,14 +389,12 @@ pub fn run_git_bytes(
     let (stdout, stdout_truncated) = stdout_handle
         .and_then(|handle| handle.join().ok())
         .unwrap_or_else(|| (Vec::new(), false));
-    let (stderr, stderr_truncated) = stderr_handle
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_else(|| (String::new(), false));
-
-    let _ = (stdout_truncated, stderr_truncated, stderr);
+    let input_complete = input_handle.is_none_or(|handle| matches!(handle.join(), Ok(Ok(()))));
+    let _ = stderr_handle.map(|handle| handle.join());
     Ok(GitBytesOutput {
-        success: code == Some(0) && !timed_out,
+        success: code == Some(0) && !timed_out && input_complete,
         stdout,
+        truncated: stdout_truncated,
     })
 }
 
@@ -298,12 +425,15 @@ pub fn status(cwd: &Path) -> Result<GitStatus, AppError> {
         status_output.code,
         status_output.truncated
     );
-    if !status_output.success {
+    if !status_output.success || status_output.truncated {
         return Err(AppError::new(
             classify(&status_output.stderr, status_output.timed_out),
             "读取 Git 仓库状态失败",
         )
-        .with_details(status_output.stderr.chars().take(2000).collect::<String>()));
+        .with_details(format!(
+            "code={:?} timed_out={}",
+            status_output.code, status_output.timed_out
+        )));
     }
 
     let lines: Vec<&str> = status_output

@@ -30,7 +30,8 @@ fn basic_authorization_pattern() -> &'static Regex {
 fn prefixed_token_pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
-        Regex::new(r"\b(?:gh[pousr]|gitee)_[A-Za-z0-9]{16,}\b").expect("合法的 Token 前缀正则")
+        Regex::new(r"\b(?:(?:gh[pousr]|gitee)_[A-Za-z0-9]{16,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,})\b")
+            .expect("合法的 Token 前缀正则")
     })
 }
 

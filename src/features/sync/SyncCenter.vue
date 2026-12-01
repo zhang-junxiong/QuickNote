@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
+import {
+  runFrozenClone,
+  snapshotRemoteForm,
+  type RemoteFormSnapshot,
+} from "@/features/sync/clone-binding";
 import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
+import { cloudService } from "@/services/cloud.service";
 import { configService } from "@/services/config.service";
 import { gitService } from "@/services/git.service";
 import { normalizeApiError } from "@/services/ipc";
@@ -12,13 +18,16 @@ import { workspaceService } from "@/services/workspace.service";
 import { useAppStore } from "@/stores/app";
 import { useNoteSessionStore } from "@/stores/note-session";
 import { useToastStore } from "@/stores/toast";
-import { useWorkspaceStore } from "@/stores/workspace";
+import { useWorkspaceStore, type FolderNode } from "@/stores/workspace";
 import type {
+  CloudBinding,
   ConflictAction,
   ConflictDetail,
   RemoteInfo,
   SyncChange,
   SyncChangeKind,
+  SyncFolderScope,
+  SyncMode,
   SyncPreview,
   SyncRecord,
   SyncResult,
@@ -27,24 +36,39 @@ import type {
 
 const TOKEN_ACCOUNT = "gitee:default";
 
+const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
 const app = useAppStore();
 const session = useNoteSessionStore();
 const workspace = useWorkspaceStore();
 const toast = useToastStore();
 
 const status = ref<SyncStatus | null>(null);
+const cloudBinding = ref<CloudBinding | null>(null);
 const remoteInfo = ref<RemoteInfo | null>(null);
 const preview = ref<SyncPreview | null>(null);
 const history = ref<SyncRecord[]>([]);
 const lastResult = ref<SyncResult | null>(null);
+const initialPullRecovery = ref<{ message: string; path: string } | null>(null);
 const tokenConfigured = ref(false);
-const busy = ref<"save" | "test" | "preview" | "sync" | "clone" | "conflict" | null>(null);
+const busy = ref<"save" | "test" | "preview" | "sync" | "clone" | "conflict" | "scope" | null>(
+  null,
+);
 const confirmingSync = ref(false);
+const previewWorkspaceId = ref<string | null>(null);
+const executingWorkspaceId = ref<string | null>(null);
+const changingMode = ref(false);
 const cloneTarget = ref<string | null>(null);
 const selectedConflict = ref<ConflictDetail | null>(null);
 const mergedContent = ref("");
 const pendingAction = ref<ConflictAction | null>(null);
 const conflictPending = ref(false);
+const savedScope = ref<SyncFolderScope>();
+const scopeMode = ref<"all" | "selected">("all");
+const scopeFolders = ref<string[]>([]);
+const remoteFolders = ref<string[]>([]);
+const scopeError = ref<string | null>(null);
+const loadingScope = ref(false);
+let workspacePanelGeneration = 0;
 
 const form = reactive({
   remoteUrl: "",
@@ -54,7 +78,47 @@ const form = reactive({
   deviceName: "Windows-PC",
 });
 
+/** 克隆等长操作必须在发起时冻结用户已确认的配置，不能等待期间再读可编辑表单。 */
+function snapshotForm(): RemoteFormSnapshot {
+  return snapshotRemoteForm(form, workspace.currentWorkspaceId);
+}
+
 const configured = computed(() => Boolean(status.value?.configured));
+const syncMode = computed<SyncMode>(() => status.value?.syncMode ?? "disabled");
+const syncEnabled = computed(() => syncMode.value === "enabled" && !changingMode.value);
+const draftScope = computed<SyncFolderScope>(() =>
+  scopeMode.value === "all" ? null : [...scopeFolders.value].sort(),
+);
+const scopeChanged = computed(() => {
+  const saved = savedScope.value;
+  const draft = draftScope.value;
+  if (saved === undefined || saved === draft) return false;
+  return (
+    saved === null ||
+    draft === null ||
+    saved.length !== draft.length ||
+    draft.some((path) => !saved.includes(path))
+  );
+});
+const availableFolders = computed(() => {
+  const paths = new Set([...remoteFolders.value, ...scopeFolders.value]);
+  function addLocalFolders(nodes: FolderNode[]) {
+    for (const node of nodes) {
+      paths.add(node.path);
+      addLocalFolders(node.children);
+    }
+  }
+  addLocalFolders(workspace.folderTree ?? []);
+  paths.delete("");
+  for (const path of paths) {
+    const parentEnd = path.lastIndexOf("/");
+    if (parentEnd > 0) paths.add(path.slice(0, parentEnd));
+  }
+  return [...paths]
+    .sort((a, b) => a.localeCompare(b, "zh-CN"))
+    .map((path) => ({ path, depth: path.split("/").length - 1 }));
+});
+const cloudBound = computed(() => Boolean(status.value?.cloudProvider));
 const repoName = computed(() => {
   if (status.value?.cloudRepository) return status.value.cloudRepository;
   const url = (status.value?.remoteUrl ?? form.remoteUrl).trim().replace(/\.git$/i, "");
@@ -65,9 +129,19 @@ const tokenPlaceholder = computed(() =>
   tokenConfigured.value ? "已保存 Token（留空保持不变）" : "粘贴 Gitee 私人令牌",
 );
 const syncButtonLabel = computed(() => {
-  if (busy.value === "sync") return "正在同步…";
+  if (busy.value === "sync") return preview.value?.initialPull ? "正在拉取…" : "正在同步…";
+  if (preview.value?.initialPull) return "首次拉取";
   if (preview.value?.requiresInit) return "初始化并同步";
   return confirmingSync.value ? "确认开始同步" : "开始同步";
+});
+const syncConfirmationText = computed(() => {
+  if (preview.value?.initialPull && savedScope.value?.length) {
+    return "将已选目录的远端笔记下载到当前工作区。完成后可在此继续双向同步。";
+  }
+  if (preview.value?.initialPull) return "将远端笔记下载到当前工作区。完成后可在此继续双向同步。";
+  return preview.value?.requiresInit
+    ? "将初始化本地 Git 仓库、提交允许同步的文件并推送。确认开始？"
+    : "将提交本地变更并推送/合并远端变更。确认开始？";
 });
 
 const kindLabels: Record<SyncChangeKind, string> = {
@@ -89,6 +163,98 @@ function fail(prefix: string, error: unknown) {
   toast.error(`${prefix}：${normalizeApiError(error).message}`);
 }
 
+function scopeTarget() {
+  return {
+    id: workspace.currentWorkspaceId,
+    root: workspace.root,
+    generation: workspacePanelGeneration,
+  };
+}
+
+function isCurrentTarget(target: ReturnType<typeof scopeTarget>) {
+  return (
+    target.generation === workspacePanelGeneration &&
+    target.id === workspace.currentWorkspaceId &&
+    target.root === workspace.root
+  );
+}
+
+function setSavedScope(scope: SyncFolderScope) {
+  savedScope.value = scope;
+  scopeMode.value = scope === null ? "all" : "selected";
+  scopeFolders.value = scope ?? [];
+  scopeError.value = null;
+}
+
+async function loadFolderScope(target = scopeTarget()) {
+  if (!target.id || !target.root) return;
+  loadingScope.value = true;
+  scopeError.value = null;
+  try {
+    const scope = await syncService.getScope(target.id);
+    if (isCurrentTarget(target)) setSavedScope(scope);
+  } catch (error) {
+    if (isCurrentTarget(target)) scopeError.value = normalizeApiError(error).message;
+  } finally {
+    if (isCurrentTarget(target)) loadingScope.value = false;
+  }
+}
+
+function selectedParent(path: string) {
+  return scopeFolders.value.find((folder) => path.startsWith(`${folder}/`));
+}
+
+function toggleScopeFolder(path: string, event: Event) {
+  if (!(event.target instanceof HTMLInputElement) || selectedParent(path)) return;
+  scopeFolders.value = scopeFolders.value.filter(
+    (folder) => folder !== path && !folder.startsWith(`${path}/`),
+  );
+  if (event.target.checked) scopeFolders.value = [...scopeFolders.value, path];
+  scopeError.value = null;
+}
+
+function scopeIncludesNote(folders: string[], path: string) {
+  return (
+    path.startsWith("assets/images/") || folders.some((folder) => path.startsWith(`${folder}/`))
+  );
+}
+
+async function saveFolderScope() {
+  const target = scopeTarget();
+  const folders = draftScope.value;
+  if (!target.id || !target.root || busy.value || !scopeChanged.value || folders?.length === 0)
+    return;
+  busy.value = "scope";
+  scopeError.value = null;
+  try {
+    if (!(await flushAllWindows(target.id)) || !isCurrentTarget(target)) return;
+    const excluded =
+      folders &&
+      session.openSessions?.find(
+        (tab) =>
+          tab.workspaceId === target.id && tab.dirty && !scopeIncludesNote(folders, tab.path),
+      );
+    if (excluded) {
+      scopeError.value = `请先保存「${excluded.path}」的改动并完成同步，再缩小同步范围。`;
+      return;
+    }
+    clearPreview();
+    const saved = await syncService.setScope(folders, target.id, target.root);
+    if (!isCurrentTarget(target)) return;
+    setSavedScope(saved);
+    if (saved !== null)
+      session.closeCleanTabsOutside(target.id, (path) => scopeIncludesNote(saved, path));
+    await workspace.refreshAll();
+    if (!isCurrentTarget(target)) return;
+    await refreshStatus();
+    if (isCurrentTarget(target)) toast.success("本机同步范围已保存");
+  } catch (error) {
+    if (isCurrentTarget(target)) scopeError.value = normalizeApiError(error).message;
+  } finally {
+    busy.value = null;
+  }
+}
+
 function formatTime(value: string | null): string {
   if (!value) return "从未同步";
   const date = new Date(value);
@@ -107,7 +273,9 @@ function groupChanges(changes: SyncChange[]) {
 }
 
 async function loadConfig() {
+  const id = workspace.currentWorkspaceId;
   const config = await configService.get();
+  if (workspace.currentWorkspaceId !== id) return;
   form.remoteUrl = config.giteeRemoteUrl ?? "";
   form.username = config.giteeUsername ?? "";
   form.branch = config.giteeBranch || "main";
@@ -115,52 +283,85 @@ async function loadConfig() {
 }
 
 async function refreshStatus() {
+  const id = workspace.currentWorkspaceId;
+  if (!id) return;
   try {
-    status.value = await syncService.getStatus();
-    tokenConfigured.value = status.value.tokenConfigured;
+    const [next, cloud] = await Promise.all([syncService.getStatus(id), cloudService.binding(id)]);
+    if (workspace.currentWorkspaceId !== id) return;
+    status.value = next;
+    cloudBinding.value = cloud;
+    tokenConfigured.value = next.tokenConfigured;
   } catch (error) {
     fail("读取同步状态失败", error);
   }
 }
 
 async function loadHistory() {
-  if (!workspace.configured) {
+  const id = workspace.currentWorkspaceId;
+  if (!id) {
     history.value = [];
     return;
   }
   try {
-    history.value = await syncService.history();
+    const records = await syncService.history(id);
+    if (workspace.currentWorkspaceId === id) history.value = records;
   } catch {
     history.value = [];
   }
 }
 
-async function saveConfig(silent = false): Promise<boolean> {
-  if (!form.remoteUrl.trim()) {
+function clearPreview() {
+  preview.value = null;
+  previewWorkspaceId.value = null;
+  confirmingSync.value = false;
+  closeConflict();
+}
+
+async function changeSyncMode(mode: SyncMode) {
+  const id = workspace.currentWorkspaceId;
+  if (!id || busy.value || changingMode.value) return;
+  changingMode.value = true;
+  clearPreview();
+  remoteInfo.value = null;
+  try {
+    await syncService.setMode(mode, id);
+    await refreshStatus();
+  } catch (error) {
+    fail("更新同步状态失败", error);
+  } finally {
+    changingMode.value = false;
+  }
+}
+
+async function saveConfig(silent = false, frozen?: RemoteFormSnapshot): Promise<boolean> {
+  const values = frozen ?? snapshotForm();
+  if (!values.remoteUrl) {
     toast.error("请填写 Gitee 仓库地址");
     return false;
   }
-  if (!form.deviceName.trim()) {
+  if (!values.deviceName) {
     toast.error("请填写设备名称");
     return false;
   }
-  const needsToken = form.remoteUrl.trim().startsWith("https://");
-  if (needsToken && !form.username.trim()) {
+  const needsToken = values.remoteUrl.startsWith("https://");
+  if (needsToken && !values.username) {
     toast.error("请填写 Gitee 用户名");
     return false;
   }
   busy.value = "save";
   try {
-    if (form.token.trim()) {
-      await securityService.setCredential(TOKEN_ACCOUNT, form.token.trim());
-      form.token = "";
+    if (values.token) {
+      await securityService.setCredential(TOKEN_ACCOUNT, values.token);
+      if (form.token.trim() === values.token) form.token = "";
       tokenConfigured.value = true;
     }
     await gitService.configureRemote({
-      remoteUrl: form.remoteUrl.trim(),
-      username: form.username.trim() || undefined,
-      branch: form.branch.trim() || "main",
-      deviceName: form.deviceName.trim(),
+      remoteUrl: values.remoteUrl,
+      username: values.username || undefined,
+      branch: values.branch,
+      deviceName: values.deviceName,
+      // 保存也必须写入发起时确认的来源工作区；等待刷新期间切库不得改到其他库。
+      workspaceId: values.workspaceId ?? undefined,
     });
     await app.initialize();
     await refreshStatus();
@@ -175,18 +376,23 @@ async function saveConfig(silent = false): Promise<boolean> {
 }
 
 async function testConnection() {
-  if (!(await saveConfig(true))) return;
+  const values = snapshotForm();
+  if (!values.workspaceId || !syncEnabled.value) return;
+  if (!cloudBound.value && !(await saveConfig(true, values))) return;
+  if (workspace.currentWorkspaceId !== values.workspaceId || !syncEnabled.value) return;
   busy.value = "test";
   try {
-    const info = await gitService.testRemote();
+    const info = await gitService.testRemote(values.workspaceId);
+    if (workspace.currentWorkspaceId !== values.workspaceId) return;
     remoteInfo.value = info;
-    if (info.defaultBranch && info.defaultBranch !== form.branch) {
+    if (!cloudBound.value && info.defaultBranch && info.defaultBranch !== values.branch) {
       form.branch = info.defaultBranch;
       await gitService.configureRemote({
-        remoteUrl: form.remoteUrl.trim(),
-        username: form.username.trim() || undefined,
-        branch: form.branch,
-        deviceName: form.deviceName.trim(),
+        remoteUrl: values.remoteUrl,
+        username: values.username || undefined,
+        branch: info.defaultBranch,
+        deviceName: values.deviceName,
+        workspaceId: values.workspaceId,
       });
       await app.initialize();
       await refreshStatus();
@@ -197,7 +403,7 @@ async function testConnection() {
         : `连接成功：默认分支 ${info.defaultBranch ?? form.branch}，共 ${info.branches.length} 个分支`,
     );
   } catch (error) {
-    fail("连接 Gitee 失败", error);
+    fail("连接远端失败", error);
   } finally {
     busy.value = null;
   }
@@ -214,9 +420,12 @@ async function deleteToken() {
 }
 
 async function disconnectRemote() {
+  const id = workspace.currentWorkspaceId;
+  if (!id) return;
   try {
-    await gitService.disconnectRemote();
-    preview.value = null;
+    await gitService.disconnectRemote(id);
+    if (workspace.currentWorkspaceId !== id) return;
+    clearPreview();
     remoteInfo.value = null;
     lastResult.value = null;
     await loadConfig();
@@ -227,15 +436,18 @@ async function disconnectRemote() {
   }
 }
 
-async function flushAllWindows(): Promise<boolean> {
-  flushActiveTableEdit();
+async function flushAllWindows(workspaceId: string): Promise<boolean> {
+  if (!flushActiveTableEdit()) {
+    toast.error("请完成表格单元格编辑后再同步");
+    return false;
+  }
   const saved = await session.flush();
   if (!saved) {
     toast.error(session.saveError?.message ?? "当前笔记保存失败，已取消同步");
     return false;
   }
   try {
-    const quickSaved = await systemService.flushQuickWindow();
+    const quickSaved = await systemService.flushQuickWindow(workspaceId);
     if (!quickSaved) {
       toast.error("快速记录窗口保存失败，已取消同步");
       return false;
@@ -248,21 +460,27 @@ async function flushAllWindows(): Promise<boolean> {
 }
 
 async function previewSync() {
-  if (!workspace.configured) {
+  const target = scopeTarget();
+  const id = target.id;
+  if (!id || !workspace.configured) {
     toast.error("请先选择笔记根目录，或从远端克隆仓库");
     return;
   }
-  if (!configured.value) {
-    toast.error("请先保存 Gitee 仓库配置");
+  if (!configured.value || !syncEnabled.value) {
+    toast.error("请先启用同步并配置远端仓库");
     return;
   }
-  if (!(await flushAllWindows())) return;
+  if (!(await flushAllWindows(id)) || !isCurrentTarget(target) || !syncEnabled.value) return;
   busy.value = "preview";
-  confirmingSync.value = false;
+  clearPreview();
   try {
-    preview.value = await syncService.preview();
-    if (!preview.value.canAutoSync && preview.value.conflicts.length === 0) {
-      const warning = preview.value.warnings[0];
+    const result = await syncService.preview(id);
+    if (!isCurrentTarget(target)) return;
+    if (result.availableFolders) remoteFolders.value = result.availableFolders;
+    preview.value = result;
+    previewWorkspaceId.value = id;
+    if (!result.canAutoSync && result.conflicts.length === 0) {
+      const warning = result.warnings[0];
       if (warning) toast.info(warning);
     }
   } catch (error) {
@@ -273,16 +491,23 @@ async function previewSync() {
 }
 
 async function executeSync() {
-  if (!preview.value) {
+  if (!syncEnabled.value) return;
+  if (scopeChanged.value) {
+    toast.error("请先保存本机同步范围");
+    return;
+  }
+  if (!preview.value || previewWorkspaceId.value !== workspace.currentWorkspaceId) {
     await previewSync();
   }
-  if (!preview.value) return;
-  if (preview.value.conflicts.length > 0) {
+  const reviewed = preview.value;
+  const id = previewWorkspaceId.value;
+  if (!reviewed || !id || id !== workspace.currentWorkspaceId) return;
+  if (reviewed.conflicts.length > 0) {
     toast.error("存在未解决冲突，请先处理冲突");
     return;
   }
-  if (!preview.value.canAutoSync) {
-    toast.error(preview.value.warnings[0] ?? "当前状态不允许自动同步");
+  if (!reviewed.canAutoSync || !reviewed.revision) {
+    toast.error(reviewed.warnings[0] ?? "请重新生成同步预览");
     return;
   }
   if (!confirmingSync.value) {
@@ -290,20 +515,36 @@ async function executeSync() {
     return;
   }
   confirmingSync.value = false;
-  if (!(await flushAllWindows())) return;
+  if (!(await flushAllWindows(id)) || workspace.currentWorkspaceId !== id || !syncEnabled.value)
+    return;
   lastResult.value = null;
+  initialPullRecovery.value = null;
   busy.value = "sync";
+  executingWorkspaceId.value = id;
   try {
-    const result = await syncService.execute();
+    const result = await syncService.execute(reviewed.revision, id);
+    if (workspace.currentWorkspaceId !== id) return;
     lastResult.value = result;
     toast.success(result.message);
     await refreshStatus();
     await loadHistory();
     await workspace.refreshAll();
-    preview.value = null;
+    clearPreview();
   } catch (error) {
     const apiError = normalizeApiError(error);
-    if (apiError.code === "GIT_MERGE_CONFLICT") {
+    if (workspace.currentWorkspaceId !== id) return;
+    clearPreview();
+    if (
+      reviewed.initialPull &&
+      apiError.code === "EXTERNAL_MODIFICATION_CONFLICT" &&
+      apiError.details
+    ) {
+      initialPullRecovery.value = { message: apiError.message, path: apiError.details };
+      toast.error(apiError.message);
+    } else if (
+      apiError.code === "GIT_MERGE_CONFLICT" ||
+      apiError.code === "EXTERNAL_MODIFICATION_CONFLICT"
+    ) {
       toast.error("同步遇到冲突，已停止；本地数据未被覆盖");
       await previewSync();
     } else {
@@ -311,13 +552,16 @@ async function executeSync() {
     }
     await loadHistory();
   } finally {
+    executingWorkspaceId.value = null;
     busy.value = null;
   }
 }
 
 async function cancelSync() {
+  const id = executingWorkspaceId.value;
+  if (!id) return;
   try {
-    await syncService.cancel();
+    await syncService.cancel(id);
     toast.info("已请求取消同步；当前 Git 操作结束后停止");
   } catch (error) {
     fail("取消同步失败", error);
@@ -338,36 +582,74 @@ async function pickCloneTarget() {
 }
 
 async function cloneRepository() {
+  if (!syncEnabled.value) return;
   if (!cloneTarget.value) {
     toast.error("请先选择本地目标目录");
     return;
   }
-  if (!(await saveConfig(true))) return;
+  // 点击克隆时冻结远端、分支、用户名、Token 与设备名；
+  // 克隆等待期间修改表单或切换当前工作区都不得影响实际克隆与绑定。
+  const initiated = snapshotForm();
+  if (!initiated.workspaceId) {
+    toast.error("请先选择笔记根目录");
+    return;
+  }
   busy.value = "clone";
+  const binding = cloudBinding.value;
+  const targetPath = cloneTarget.value;
   try {
-    const inspection = await gitService.cloneRepository(
-      cloneTarget.value,
-      form.branch || undefined,
-    );
-    await workspaceService.setRoot(inspection.path);
+    if (binding?.accountId) {
+      const cloned = await gitService.cloneRepository({
+        targetPath,
+        workspaceId: initiated.workspaceId,
+        expectedAccountId: binding.accountId,
+        expectedRemoteUrl: binding.remoteUrl,
+        branch: binding.branch,
+      });
+      const registered = await workspaceService.setRoot(cloned.path);
+      if (!registered.id) throw new Error("克隆目录未登记为工作区");
+      await cloudService.copyClonedBinding({
+        sourceWorkspaceId: initiated.workspaceId,
+        targetWorkspaceId: registered.id,
+        expectedAccountId: binding.accountId,
+        expectedRemoteUrl: binding.remoteUrl,
+        expectedBranch: binding.branch,
+      });
+    } else {
+      const started = await runFrozenClone(
+        {
+          saveConfig: (values) => saveConfig(true, values),
+          clone: (input) => gitService.cloneRepository(input),
+          register: (path) => workspaceService.setRoot(path),
+          bind: (values) => gitService.configureRemote(values),
+        },
+        initiated,
+        targetPath,
+      );
+      if (!started) return;
+    }
+    await app.initialize();
     await workspace.refreshAll();
     cloneTarget.value = null;
     await refreshStatus();
     await loadHistory();
     toast.success("克隆完成，已切换到新的笔记目录");
   } catch (error) {
-    fail("克隆 Gitee 仓库失败", error);
+    fail("克隆仓库失败", error);
   } finally {
     busy.value = null;
   }
 }
 
 async function openConflict(change: SyncChange) {
+  const id = previewWorkspaceId.value;
+  if (!id || id !== workspace.currentWorkspaceId || !syncEnabled.value) return;
   busy.value = "conflict";
   conflictPending.value = false;
   pendingAction.value = null;
   try {
-    const detail = await syncService.conflictDetail(change.path);
+    const detail = await syncService.conflictDetail(change.path, id);
+    if (workspace.currentWorkspaceId !== id) return;
     selectedConflict.value = detail;
     mergedContent.value = detail.localContent ?? "";
   } catch (error) {
@@ -390,7 +672,15 @@ function closeConflict() {
 async function confirmAction() {
   const detail = selectedConflict.value;
   const action = pendingAction.value;
-  if (!detail || !action) return;
+  const id = previewWorkspaceId.value;
+  if (
+    !detail?.revision ||
+    !action ||
+    !id ||
+    id !== workspace.currentWorkspaceId ||
+    !syncEnabled.value
+  )
+    return;
   if (action === "save-merged" && !detail.isBinary && !mergedContent.value.trim()) {
     toast.error("合并内容不能为空");
     return;
@@ -400,8 +690,11 @@ async function confirmAction() {
     await syncService.resolveConflict(
       detail.path,
       action,
+      detail.revision,
+      id,
       action === "save-merged" ? mergedContent.value : undefined,
     );
+    if (workspace.currentWorkspaceId !== id) return;
     toast.success(`已记录处理方式：${actionLabels[action]}`);
     closeConflict();
     await previewSync();
@@ -413,8 +706,10 @@ async function confirmAction() {
 }
 
 async function clearResolutions() {
+  const id = previewWorkspaceId.value;
+  if (!id || id !== workspace.currentWorkspaceId) return;
   try {
-    await syncService.clearResolutions();
+    await syncService.clearResolutions(id);
     toast.info("已清除冲突处理记录");
     await previewSync();
   } catch (error) {
@@ -422,25 +717,49 @@ async function clearResolutions() {
   }
 }
 
-onMounted(async () => {
+async function loadWorkspacePanel() {
+  workspacePanelGeneration += 1;
+  savedScope.value = undefined;
+  loadingScope.value = false;
+  scopeError.value = null;
+  scopeMode.value = "all";
+  scopeFolders.value = [];
+  remoteFolders.value = [];
+  void loadFolderScope();
+  if (workspace.configured) void workspace.refreshScan();
+  initialPullRecovery.value = null;
+  clearPreview();
+  status.value = null;
+  cloudBinding.value = null;
+  remoteInfo.value = null;
+  cloneTarget.value = null;
+  lastResult.value = null;
+  history.value = [];
+  form.token = "";
+  tokenConfigured.value = false;
   try {
-    await workspace.refreshStatus();
     await loadConfig();
     await refreshStatus();
     await loadHistory();
   } catch (error) {
     fail("同步中心初始化失败", error);
   }
+}
+
+watch([() => workspace.currentWorkspaceId, () => workspace.root], loadWorkspacePanel);
+watch([() => status.value?.remoteUrl, () => status.value?.branch], () => {
+  remoteFolders.value = [];
+});
+onMounted(async () => {
+  await workspace.refreshStatus();
+  await loadWorkspacePanel();
 });
 </script>
 
 <template>
-  <div class="sync-page">
-    <header class="sync-header">
-      <div>
-        <h1>同步中心</h1>
-        <p class="muted">手动将本地 Markdown 笔记与 Gitee 私有仓库双向同步；不会在后台自动上传。</p>
-      </div>
+  <div class="sync-page" :class="{ embedded: props.embedded }">
+    <header v-if="!props.embedded" class="sync-header">
+      <h1>同步中心</h1>
       <div class="sync-header-actions">
         <RouterLink class="btn" to="/">返回笔记</RouterLink>
       </div>
@@ -448,60 +767,70 @@ onMounted(async () => {
 
     <div class="sync-grid">
       <section class="panel sync-config">
-        <h2>Gitee 仓库</h2>
-        <div class="form-grid">
-          <label>
-            <span>仓库地址</span>
-            <input
-              v-model="form.remoteUrl"
-              type="text"
-              spellcheck="false"
-              placeholder="https://gitee.com/owner/notes.git"
-            />
-          </label>
-          <label>
-            <span>Gitee 用户名</span>
-            <input
-              v-model="form.username"
-              type="text"
-              spellcheck="false"
-              placeholder="Gitee 登录名"
-            />
-          </label>
-          <label>
-            <span>Token</span>
-            <input
-              v-model="form.token"
-              :placeholder="tokenPlaceholder"
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-            />
-          </label>
-          <label>
-            <span>默认分支</span>
-            <input v-model="form.branch" type="text" spellcheck="false" placeholder="main" />
-          </label>
-          <label>
-            <span>设备名称</span>
-            <input v-model="form.deviceName" type="text" maxlength="64" placeholder="HOME-PC" />
-          </label>
-        </div>
-        <div class="row wrap">
-          <button class="btn btn-primary" :disabled="busy !== null" @click="saveConfig(false)">
-            {{ busy === "save" ? "保存中…" : "保存配置" }}
-          </button>
-          <button class="btn" :disabled="busy !== null" @click="testConnection">
+        <h2>{{ cloudBound ? "云端仓库" : "手动配置 Gitee 仓库" }}</h2>
+        <template v-if="!cloudBound">
+          <div class="form-grid">
+            <label>
+              <span>仓库地址</span>
+              <input
+                v-model="form.remoteUrl"
+                type="text"
+                spellcheck="false"
+                placeholder="https://gitee.com/owner/notes.git"
+              />
+            </label>
+            <label>
+              <span>Gitee 用户名</span>
+              <input
+                v-model="form.username"
+                type="text"
+                spellcheck="false"
+                placeholder="Gitee 登录名"
+              />
+            </label>
+            <label>
+              <span>Token</span>
+              <input
+                v-model="form.token"
+                :placeholder="tokenPlaceholder"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <label>
+              <span>默认分支</span>
+              <input v-model="form.branch" type="text" spellcheck="false" placeholder="main" />
+            </label>
+            <label>
+              <span>设备名称</span>
+              <input v-model="form.deviceName" type="text" maxlength="64" placeholder="HOME-PC" />
+            </label>
+          </div>
+          <div class="row wrap">
+            <button class="btn btn-primary" :disabled="busy !== null" @click="saveConfig(false)">
+              {{ busy === "save" ? "保存中…" : "保存配置" }}
+            </button>
+            <button class="btn" :disabled="busy !== null || !syncEnabled" @click="testConnection">
+              {{ busy === "test" ? "连接中…" : "测试连接" }}
+            </button>
+            <button class="btn" :disabled="busy !== null" @click="deleteToken">删除 Token</button>
+            <button
+              v-if="configured"
+              class="btn"
+              :disabled="busy !== null"
+              @click="disconnectRemote"
+            >
+              断开仓库连接
+            </button>
+          </div>
+        </template>
+        <div v-else class="row wrap">
+          <RouterLink class="btn" to="/sync?tab=accounts">管理账号与仓库</RouterLink>
+          <button class="btn" :disabled="busy !== null || !syncEnabled" @click="testConnection">
             {{ busy === "test" ? "连接中…" : "测试连接" }}
           </button>
-          <button class="btn" :disabled="busy !== null" @click="deleteToken">删除 Token</button>
-          <button v-if="configured" class="btn" :disabled="busy !== null" @click="disconnectRemote">
-            断开仓库连接
-          </button>
         </div>
-        <p class="muted small">
-          Token 只保存在 Windows 凭据管理器，不会写入 config.json、日志、Git 仓库或命令行参数。
-        </p>
         <div v-if="remoteInfo" class="remote-info">
           <strong>远端连接：</strong>
           <span>{{ remoteInfo.isEmpty ? "空仓库" : `${remoteInfo.branches.length} 个分支` }}</span>
@@ -510,7 +839,6 @@ onMounted(async () => {
 
         <div class="clone-box">
           <h3>从远端克隆</h3>
-          <p class="muted small">选择空目录后克隆；已有文件不会被覆盖或清空。</p>
           <div class="row wrap">
             <button class="btn" :disabled="busy !== null" @click="pickCloneTarget">
               选择空目录
@@ -518,7 +846,7 @@ onMounted(async () => {
             <code v-if="cloneTarget" class="mono clone-path">{{ cloneTarget }}</code>
             <button
               class="btn btn-primary"
-              :disabled="busy !== null || !cloneTarget"
+              :disabled="busy !== null || !cloneTarget || !syncEnabled"
               @click="cloneRepository"
             >
               {{ busy === "clone" ? "克隆中…" : "克隆到本地" }}
@@ -529,6 +857,41 @@ onMounted(async () => {
 
       <section class="panel sync-status">
         <h2>仓库状态</h2>
+        <div v-if="workspace.configured && status" class="row wrap">
+          <span class="pill" role="status" :class="{ ok: syncMode === 'enabled' }">
+            {{
+              syncMode === "enabled"
+                ? "同步已启用"
+                : syncMode === "paused"
+                  ? "同步已暂停"
+                  : "同步未启用"
+            }}
+          </span>
+          <button
+            v-if="syncMode === 'enabled'"
+            class="btn"
+            :disabled="busy !== null || changingMode"
+            @click="changeSyncMode('paused')"
+          >
+            暂停同步
+          </button>
+          <button
+            v-else
+            class="btn"
+            :disabled="busy !== null || changingMode"
+            @click="changeSyncMode('enabled')"
+          >
+            {{ syncMode === "paused" ? "恢复同步" : "启用同步" }}
+          </button>
+          <button
+            v-if="syncMode !== 'disabled'"
+            class="btn"
+            :disabled="busy !== null || changingMode"
+            @click="changeSyncMode('disabled')"
+          >
+            关闭同步
+          </button>
+        </div>
         <dl class="kv">
           <dt>仓库名称</dt>
           <dd>{{ repoName }}</dd>
@@ -554,7 +917,9 @@ onMounted(async () => {
               <span class="pill">{{ status.bindingMode === "oauth" ? "OAuth" : "PAT" }}</span>
             </template>
             <span v-else class="muted">未绑定云端账号</span>
-            <RouterLink class="btn btn-ghost small" to="/cloud">管理云端账户</RouterLink>
+            <RouterLink class="btn btn-ghost small" to="/sync?tab=accounts"
+              >管理账号与仓库</RouterLink
+            >
           </dd>
           <dt>当前设备</dt>
           <dd>{{ status?.deviceName ?? form.deviceName }}</dd>
@@ -582,14 +947,21 @@ onMounted(async () => {
         <div class="row wrap">
           <button
             class="btn"
-            :disabled="busy !== null || !workspace.configured || !configured"
+            :disabled="busy !== null || !workspace.configured || !configured || !syncEnabled"
             @click="previewSync"
           >
             {{ busy === "preview" ? "预览中…" : "同步预览" }}
           </button>
           <button
             class="btn btn-primary"
-            :disabled="busy !== null || !workspace.configured || !configured"
+            :disabled="
+              busy !== null ||
+              !workspace.configured ||
+              !configured ||
+              !syncEnabled ||
+              scopeChanged ||
+              (preview?.initialPull && confirmingSync)
+            "
             @click="executeSync"
           >
             {{ syncButtonLabel }}
@@ -598,14 +970,14 @@ onMounted(async () => {
         </div>
         <div v-if="confirmingSync" class="sync-confirm-bar">
           <AppIcon name="alert" />
-          <span>
-            {{
-              preview?.requiresInit
-                ? "将初始化本地 Git 仓库、提交允许同步的文件并推送。确认开始？"
-                : "将提交本地变更并推送/合并远端变更。确认开始？"
-            }}
-          </span>
-          <button class="btn btn-primary" @click="executeSync">确认执行</button>
+          <span>{{ syncConfirmationText }}</span>
+          <button
+            class="btn btn-primary"
+            :disabled="busy !== null || scopeChanged"
+            @click="executeSync"
+          >
+            {{ preview?.initialPull ? "确认拉取" : "确认执行" }}
+          </button>
           <button class="btn" @click="confirmingSync = false">取消</button>
         </div>
         <div v-if="lastResult" class="sync-result">
@@ -616,6 +988,88 @@ onMounted(async () => {
             {{ lastResult.pushedFiles }}
           </span>
         </div>
+        <div v-if="initialPullRecovery" class="sync-confirm-bar danger sync-recovery" role="alert">
+          <span>{{ initialPullRecovery.message }}</span>
+          <code>{{ initialPullRecovery.path }}</code>
+        </div>
+      </section>
+
+      <section
+        v-if="workspace.configured"
+        class="panel sync-scope"
+        aria-labelledby="sync-scope-title"
+      >
+        <h2 id="sync-scope-title">本机同步范围</h2>
+        <p class="muted small">每台电脑单独保存目录选择。读取权限仍按整个仓库管理。</p>
+        <p v-if="loadingScope" class="muted small" role="status">正在读取本机同步范围…</p>
+        <template v-else-if="savedScope !== undefined">
+          <fieldset class="scope-options" :disabled="busy !== null">
+            <legend class="small">同步目录</legend>
+            <div class="row wrap">
+              <label class="scope-check">
+                <input v-model="scopeMode" type="radio" name="sync-folder-scope" value="all" />
+                全部目录
+              </label>
+              <label class="scope-check">
+                <input v-model="scopeMode" type="radio" name="sync-folder-scope" value="selected" />
+                仅同步选中的目录
+              </label>
+            </div>
+
+            <template v-if="scopeMode === 'selected'">
+              <div class="scope-folders-heading row wrap">
+                <span class="small muted">勾选目录会包含其子目录。标准共享附件继续可用。</span>
+                <button class="btn" :disabled="!configured || !syncEnabled" @click="previewSync">
+                  读取仓库目录
+                </button>
+              </div>
+              <ul v-if="availableFolders.length" class="scope-folders" aria-label="可同步目录">
+                <li v-for="folder in availableFolders" :key="folder.path">
+                  <label
+                    class="scope-check scope-folder"
+                    :title="folder.path"
+                    :style="{ paddingInlineStart: `${Math.min(folder.depth, 6) * 16 + 8}px` }"
+                  >
+                    <input
+                      type="checkbox"
+                      :checked="
+                        scopeFolders.includes(folder.path) || Boolean(selectedParent(folder.path))
+                      "
+                      :disabled="Boolean(selectedParent(folder.path))"
+                      @change="toggleScopeFolder(folder.path, $event)"
+                    />
+                    <span>{{ folder.path }}</span>
+                  </label>
+                </li>
+              </ul>
+              <p v-else class="muted small">
+                本机暂无目录。连接仓库后可读取远端目录并选择，再执行首次拉取。
+              </p>
+              <p class="muted small">
+                根目录笔记在「全部目录」模式下可用。取消勾选会移除本机已同步的副本，云端文件保留。本机待同步的改动需先处理。
+              </p>
+            </template>
+          </fieldset>
+          <div class="row wrap">
+            <button
+              class="btn btn-primary"
+              :disabled="busy !== null || !scopeChanged || draftScope?.length === 0"
+              @click="saveFolderScope"
+            >
+              {{ busy === "scope" ? "正在保存…" : "保存同步范围" }}
+            </button>
+            <span v-if="scopeChanged" class="muted small">目录选择尚未保存</span>
+          </div>
+        </template>
+        <button
+          v-else-if="scopeError"
+          class="btn"
+          :disabled="busy !== null"
+          @click="() => loadFolderScope()"
+        >
+          重试读取同步范围
+        </button>
+        <p v-if="scopeError" class="warnings" role="alert">{{ scopeError }}</p>
       </section>
 
       <section class="panel sync-preview">
@@ -630,14 +1084,15 @@ onMounted(async () => {
             刷新预览
           </button>
         </div>
-        <div v-if="!preview" class="empty-box">
-          <p class="muted">点击“同步预览”查看本地与远端差异。删除会单独列出。</p>
-        </div>
+        <div v-if="!preview" class="empty-box" />
         <template v-else>
           <div class="preview-meta">
             <span>分支 {{ preview.branch }}</span>
-            <span>本地领先 {{ preview.ahead }}</span>
-            <span>远端领先 {{ preview.behind }}</span>
+            <span v-if="preview.initialPull" class="pill">首次从远端拉取</span>
+            <template v-else>
+              <span>本地领先 {{ preview.ahead }}</span>
+              <span>远端领先 {{ preview.behind }}</span>
+            </template>
             <span v-if="preview.remoteEmpty" class="pill">远端为空</span>
           </div>
           <ul v-if="preview.warnings.length" class="warnings">
@@ -831,6 +1286,15 @@ onMounted(async () => {
   overflow-y: auto;
 }
 
+/* 嵌入「云同步」统一入口时，页面外壳与滚动交给父级。 */
+.sync-page.embedded {
+  min-height: 0;
+  flex: 1;
+  padding: 0;
+  background: transparent;
+  overflow: visible;
+}
+
 .sync-header {
   display: flex;
   align-items: flex-start;
@@ -868,9 +1332,58 @@ onMounted(async () => {
   justify-content: space-between;
 }
 
+.sync-scope,
 .sync-preview,
 .sync-history {
   grid-column: 1 / -1;
+}
+
+.scope-options {
+  min-width: 0;
+  margin: var(--space-3) 0;
+  padding: 0;
+  border: 0;
+}
+
+.scope-options legend {
+  margin-bottom: var(--space-2);
+  color: var(--color-text-muted);
+}
+
+.scope-check {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.scope-check input {
+  flex: none;
+  accent-color: var(--color-accent);
+}
+
+.scope-folders-heading {
+  justify-content: space-between;
+  margin: var(--space-3) 0 var(--space-2);
+}
+
+.scope-folders {
+  max-height: 240px;
+  margin: 0;
+  padding: var(--space-1) 0;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  list-style: none;
+}
+
+.scope-folder {
+  display: flex;
+  padding: 5px var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.scope-folder:hover {
+  background: var(--color-surface-muted);
 }
 
 .form-grid {
@@ -884,7 +1397,7 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-text-muted);
 }
 
@@ -911,7 +1424,7 @@ onMounted(async () => {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   background: var(--color-surface-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .clone-box {
@@ -931,7 +1444,7 @@ onMounted(async () => {
   padding: 5px 8px;
   border-radius: var(--radius-sm);
   background: var(--color-surface-muted);
-  font-size: 10px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -964,7 +1477,7 @@ onMounted(async () => {
   border: 1px solid var(--color-border);
   border-radius: 999px;
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -988,7 +1501,7 @@ onMounted(async () => {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
   background: var(--color-surface-muted);
-  font-size: 10px;
+  font-size: 12px;
   color: var(--color-text-muted);
 }
 
@@ -1010,7 +1523,7 @@ onMounted(async () => {
   border: 1px solid var(--color-warning);
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface));
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .sync-confirm-bar span {
@@ -1023,6 +1536,12 @@ onMounted(async () => {
   color: var(--color-danger);
 }
 
+.sync-recovery code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .sync-result {
   display: flex;
   flex-direction: column;
@@ -1031,7 +1550,7 @@ onMounted(async () => {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   background: var(--color-surface-muted);
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-text-muted);
 }
 
@@ -1045,14 +1564,14 @@ onMounted(async () => {
   gap: var(--space-3);
   margin-bottom: var(--space-3);
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .warnings {
   margin: 0 0 var(--space-3);
   padding-left: 18px;
   color: var(--color-warning);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .change-columns {
@@ -1073,7 +1592,7 @@ onMounted(async () => {
 .change-group h4 {
   margin: 0 0 4px;
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -1088,7 +1607,7 @@ onMounted(async () => {
   gap: var(--space-2);
   padding: 4px 0;
   border-bottom: 1px solid var(--color-border);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .change-kind {
@@ -1127,7 +1646,7 @@ onMounted(async () => {
   align-items: center;
   gap: var(--space-2);
   padding: 6px 0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .sync-conflict-item :deep(svg) {
@@ -1153,7 +1672,7 @@ onMounted(async () => {
 .history-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .history-table th,
@@ -1207,7 +1726,7 @@ onMounted(async () => {
 
 .conflict-dialog header p {
   margin: 3px 0 0;
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .binary-notice {
@@ -1218,7 +1737,7 @@ onMounted(async () => {
   border: 1px solid var(--color-warning);
   border-radius: var(--radius-sm);
   color: var(--color-warning);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .conflict-columns {
@@ -1229,7 +1748,7 @@ onMounted(async () => {
 
 .conflict-columns h3 {
   margin: 0 0 4px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-text-muted);
 }
 
@@ -1243,7 +1762,7 @@ onMounted(async () => {
   border-radius: var(--radius-sm);
   background: var(--color-surface-muted);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -1251,7 +1770,7 @@ onMounted(async () => {
 .base-version summary {
   cursor: pointer;
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .base-version pre {
@@ -1262,7 +1781,7 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-text-muted);
 }
 
@@ -1274,7 +1793,7 @@ onMounted(async () => {
   background: var(--color-surface);
   color: var(--color-text);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   resize: vertical;
 }
 
@@ -1293,7 +1812,7 @@ onMounted(async () => {
 }
 
 .small {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .wrap {

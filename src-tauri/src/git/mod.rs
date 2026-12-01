@@ -1,4 +1,10 @@
 pub mod auth;
 pub mod lock;
+pub(crate) mod payload;
+mod review_index;
 pub mod runner;
+pub(crate) mod scope;
 pub mod sync;
+pub(crate) mod team_objects;
+pub(crate) mod team_transport;
+mod tree_paths;

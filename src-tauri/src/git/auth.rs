@@ -34,7 +34,10 @@ impl GitAuth {
         if self.username.is_empty() {
             return Err(AppError::invalid_argument("Gitee 用户名不能为空"));
         }
-        if self.username.len() > 256 || self.username.chars().any(char::is_control) {
+        if self.username.len() > 256
+            || self.username.contains(':')
+            || self.username.chars().any(char::is_control)
+        {
             return Err(AppError::invalid_argument("Gitee 用户名无效"));
         }
         if self.token.is_empty() {
@@ -52,11 +55,11 @@ impl GitAuth {
         format!("Authorization: Basic {}", base64_encode(raw.as_bytes()))
     }
 
-    pub fn apply(&self, command: &mut Command) {
+    pub fn apply(&self, command: &mut Command, url: &url::Url) {
         // Git 通过 GIT_CONFIG_* 环境变量读取临时配置；不会写入任何文件。
         command
             .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "http.extraHeader")
+            .env("GIT_CONFIG_KEY_0", format!("http.{url}.extraHeader"))
             .env("GIT_CONFIG_VALUE_0", self.authorization_header());
     }
 }

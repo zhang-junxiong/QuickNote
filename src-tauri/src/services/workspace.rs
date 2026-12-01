@@ -1,11 +1,13 @@
+use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::SystemTime;
 
 use crate::domain::dto::{
     AppConfig, WorkspaceEntry, WorkspaceInspection, WorkspaceScan, WorkspaceStatus,
 };
-use crate::domain::error::AppError;
-use crate::filesystem::paths::{display_path, WorkspaceRoot};
+use crate::domain::error::{AppError, ErrorCode};
+use crate::filesystem::paths::{display_path, validate_relative, WorkspaceRoot};
 
 const MAX_ENTRIES: usize = 20_000;
 const MAX_DEPTH: usize = 32;
@@ -35,15 +37,26 @@ struct ScanAccumulator {
 
 pub fn status(config: &AppConfig) -> WorkspaceStatus {
     match &config.workspace_root {
-        Some(root) => WorkspaceStatus {
-            configured: true,
-            root: Some(root.clone()),
-            exists: Path::new(root).is_dir(),
-        },
+        Some(root) => {
+            let exists = Path::new(root).is_dir();
+            WorkspaceStatus {
+                configured: true,
+                root: Some(root.clone()),
+                exists,
+                id: None,
+                name: Path::new(root)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string()),
+                state: Some(if exists { "active" } else { "missing" }.to_string()),
+            }
+        }
         None => WorkspaceStatus {
             configured: false,
             root: None,
             exists: false,
+            id: None,
+            name: None,
+            state: None,
         },
     }
 }
@@ -107,6 +120,91 @@ pub fn scan(root: &WorkspaceRoot) -> WorkspaceScan {
         truncated: accumulator.truncated,
         warnings: accumulator.warnings,
     }
+}
+
+/// 创建一个可在文件夹树中显示的目录。只创建最后一级，已有路径不覆盖。
+pub fn create_folder(
+    root: &WorkspaceRoot,
+    parent: Option<&str>,
+    name: &str,
+) -> Result<String, AppError> {
+    validate_folder_segment(name)?;
+    let parent = parent.unwrap_or_default();
+    let mut directory = root.path().to_path_buf();
+    if !parent.is_empty() {
+        for segment in parent.split('/') {
+            validate_folder_segment(segment)?;
+            directory.push(segment);
+            let metadata = fs::symlink_metadata(&directory).map_err(|error| {
+                AppError::new(ErrorCode::InvalidPath, "父文件夹不存在或无法访问")
+                    .with_details(error.to_string())
+            })?;
+            if is_folder_link(&metadata) {
+                return Err(AppError::new(
+                    ErrorCode::PathOutsideWorkspace,
+                    "请在工作区中的真实文件夹内新建目录",
+                ));
+            }
+            if !metadata.is_dir() || is_hidden(Some(&metadata)) {
+                return Err(AppError::new(
+                    ErrorCode::InvalidPath,
+                    "请选择工作区中可见的父文件夹",
+                ));
+            }
+        }
+        directory = root.resolve_existing(parent)?;
+        if relative_string(root.path(), &directory)
+            .split('/')
+            .any(should_skip)
+        {
+            return Err(AppError::new(
+                ErrorCode::InvalidPath,
+                "不能在隐藏目录或内部目录下创建文件夹",
+            ));
+        }
+    }
+
+    let target = directory.join(name);
+    fs::create_dir(&target).map_err(|error| match error.kind() {
+        ErrorKind::AlreadyExists => AppError::invalid_argument("目标位置已存在同名文件或文件夹"),
+        _ => AppError::new(ErrorCode::IoError, "新建文件夹失败").with_details(error.to_string()),
+    })?;
+    Ok(relative_string(root.path(), &target))
+}
+
+fn validate_folder_segment(name: &str) -> Result<(), AppError> {
+    if name.trim().is_empty()
+        || name.ends_with(['.', ' '])
+        || name.chars().any(|character| {
+            character.is_control()
+                || matches!(
+                    character,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                )
+        })
+    {
+        return Err(AppError::new(ErrorCode::InvalidPath, "文件夹名称无效"));
+    }
+    if should_skip(name) {
+        return Err(AppError::new(
+            ErrorCode::InvalidPath,
+            "隐藏目录或内部目录名称不可用",
+        ));
+    }
+    validate_relative(name)
+}
+
+#[cfg(windows)]
+fn is_folder_link(metadata: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_folder_link(metadata: &fs::Metadata) -> bool {
+    metadata.file_type().is_symlink()
 }
 
 fn walk(base: &Path, dir: &Path, depth: usize, accumulator: &mut ScanAccumulator) {
@@ -188,7 +286,7 @@ fn walk(base: &Path, dir: &Path, depth: usize, accumulator: &mut ScanAccumulator
     }
 }
 
-fn should_skip(name: &str) -> bool {
+pub(crate) fn should_skip(name: &str) -> bool {
     name.starts_with('.')
         || SKIPPED_DIRS
             .iter()
@@ -196,7 +294,8 @@ fn should_skip(name: &str) -> bool {
 }
 
 fn is_markdown_name(name: &str) -> bool {
-    name.to_ascii_lowercase().ends_with(".md")
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
 #[cfg(windows)]
@@ -234,7 +333,104 @@ pub(crate) fn format_system_time(time: SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+
+    #[test]
+    fn creates_visible_folders_at_root_and_inside_existing_folders() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let root = WorkspaceRoot::new(dir.path()).expect("工作区");
+
+        assert_eq!(
+            create_folder(&root, None, "项目").expect("创建根目录下的文件夹"),
+            "项目"
+        );
+        assert_eq!(
+            create_folder(&root, Some("项目"), "资料").expect("创建子文件夹"),
+            "项目/资料"
+        );
+        assert!(dir.path().join("项目").join("资料").is_dir());
+        assert!(scan(&root)
+            .entries
+            .iter()
+            .any(|entry| entry.is_dir && entry.relative_path == "项目/资料"));
+
+        assert!(create_folder(&root, Some("项目"), "资料").is_err());
+        let existing_file = dir.path().join("同名文件");
+        fs::write(&existing_file, b"keep").expect("创建同名文件");
+        assert!(create_folder(&root, Some(""), "同名文件").is_err());
+        assert_eq!(fs::read(&existing_file).expect("文件原样保留"), b"keep");
+    }
+
+    #[test]
+    fn rejects_invalid_names_and_non_browsable_parents() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let root = WorkspaceRoot::new(dir.path()).expect("工作区");
+        fs::create_dir(dir.path().join("notes")).expect("创建父目录");
+        fs::create_dir(dir.path().join(".quicknote")).expect("创建内部目录");
+        fs::write(dir.path().join("a.md"), "").expect("创建笔记");
+
+        for name in [
+            "",
+            "  ",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "bad:name",
+            "a\0b",
+            "trailing.",
+            "trailing ",
+            ".quicknote",
+            "CaChe",
+            "CON",
+            "COM¹.txt",
+        ] {
+            assert!(create_folder(&root, None, name).is_err(), "{name:?}");
+        }
+
+        for parent in [
+            "../notes",
+            "notes/..",
+            "notes/.",
+            "notes/",
+            "/notes",
+            "C:/notes",
+            ".quicknote",
+            "missing",
+            "a.md",
+        ] {
+            assert!(
+                create_folder(&root, Some(parent), "新建").is_err(),
+                "{parent:?}"
+            );
+        }
+        assert!(!dir.path().join(".quicknote").join("新建").exists());
+        assert!(!dir.path().join("missing").exists());
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn rejects_folder_creation_through_directory_links() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let outside = tempfile::tempdir().expect("工作区外目录");
+        let root = WorkspaceRoot::new(dir.path()).expect("工作区");
+        fs::create_dir(outside.path().join("parent")).expect("创建库外子目录");
+        let link = dir.path().join("link");
+        #[cfg(windows)]
+        let result = std::os::windows::fs::symlink_dir(outside.path(), &link);
+        #[cfg(unix)]
+        let result = std::os::unix::fs::symlink(outside.path(), &link);
+        if result.is_err() {
+            return;
+        }
+
+        assert_eq!(
+            create_folder(&root, Some("link/parent"), "新建")
+                .expect_err("链接祖先必须被拒绝")
+                .code,
+            ErrorCode::PathOutsideWorkspace
+        );
+        assert!(!outside.path().join("parent").join("新建").exists());
+    }
 
     #[test]
     fn scans_notes_and_skips_metadata() {
@@ -262,6 +458,25 @@ mod tests {
         assert!(paths.contains(&"assets/images/x.png"));
         assert!(!paths.iter().any(|path| path.starts_with(".git")));
         assert!(!result.truncated);
+    }
+
+    #[test]
+    fn scan_includes_markdown_extension_files() {
+        // F06：工作区扫描必须把 `.markdown` 当作笔记文件。
+        let dir = tempfile::tempdir().expect("临时目录");
+        fs::create_dir_all(dir.path().join("Inbox")).expect("创建 Inbox");
+        fs::write(dir.path().join("Inbox").join("a.markdown"), "# A").expect("写入笔记");
+        fs::write(dir.path().join("Inbox").join("b.txt"), "txt").expect("写入文本");
+
+        let root = WorkspaceRoot::new(dir.path()).expect("工作区");
+        let result = scan(&root);
+        let paths: Vec<&str> = result
+            .entries
+            .iter()
+            .map(|entry| entry.relative_path.as_str())
+            .collect();
+
+        assert!(paths.contains(&"Inbox/a.markdown"));
     }
 
     #[test]

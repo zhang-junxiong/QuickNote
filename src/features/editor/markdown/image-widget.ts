@@ -1,59 +1,182 @@
 import { WidgetType, type EditorView } from "@codemirror/view";
 import { buildAssetUrl, isRelativeAssetReference } from "./asset-url";
+import type { NoteImage } from "./note-image";
+
+export const imageResizeEvent = "quicknote-image-resize";
+export const imageViewEvent = "quicknote-image-view";
+export const imageMetadataEvent = "quicknote-image-metadata";
+
+export interface ImageViewTarget {
+  element: HTMLElement;
+  from: number;
+  to: number;
+  url: string;
+}
+
+function renderedImageTarget(target: Element, selector: string): ImageViewTarget | undefined {
+  const element = target.closest<HTMLElement>(selector);
+  const img = element?.querySelector("img");
+  if (!element || !img) return;
+  return {
+    element,
+    from: Number(element.dataset.imageFrom),
+    to: Number(element.dataset.imageTo),
+    url: img.src,
+  };
+}
+
+export function imageViewTarget(target: Element): ImageViewTarget | undefined {
+  return renderedImageTarget(target, ".cm-image-widget[data-viewable]");
+}
+
+export function imageMetadataTarget(target: Element): ImageViewTarget | undefined {
+  return renderedImageTarget(target, ".cm-image-widget[data-details-editable]");
+}
+
+export interface ImageResizeTarget {
+  element: HTMLElement;
+  from: number;
+  to: number;
+  width: number;
+  height: number;
+}
+
+export function imageResizeTarget(target: Element): ImageResizeTarget | undefined {
+  const element = target.closest<HTMLElement>(".cm-image-widget[data-resizable]");
+  const img = element?.querySelector("img");
+  if (!element || !img?.naturalWidth || !img.naturalHeight) return;
+  return {
+    element,
+    from: Number(element.dataset.imageFrom),
+    to: Number(element.dataset.imageTo),
+    width: img.naturalWidth,
+    height: img.naturalHeight,
+  };
+}
 
 export class ImageWidget extends WidgetType {
   constructor(
-    readonly alt: string,
-    readonly src: string,
-    readonly title: string,
+    readonly image: NoteImage,
     readonly notePath: string,
     readonly from: number,
+    readonly to: number,
+    readonly resizable: boolean,
+    readonly workspaceId: string | null = null,
+    readonly viewable: boolean = false,
+    readonly detailsEditable: boolean = false,
+    readonly externalAssetUrl?: string | null,
   ) {
     super();
   }
 
   eq(other: ImageWidget): boolean {
     return (
-      other.alt === this.alt &&
-      other.src === this.src &&
-      other.title === this.title &&
+      other.image.alt === this.image.alt &&
+      other.image.src === this.image.src &&
+      other.image.title === this.image.title &&
+      other.image.width === this.image.width &&
       other.notePath === this.notePath &&
-      other.from === this.from
+      other.from === this.from &&
+      other.to === this.to &&
+      other.resizable === this.resizable &&
+      other.workspaceId === this.workspaceId &&
+      other.viewable === this.viewable &&
+      other.detailsEditable === this.detailsEditable &&
+      other.externalAssetUrl === this.externalAssetUrl
     );
   }
 
   toDOM(view: EditorView): HTMLElement {
-    const wrap = document.createElement("span");
+    const doc = view.dom.ownerDocument;
+    const { alt, src, title, width } = this.image;
+    const wrap = doc.createElement("span");
     wrap.className = "cm-image-widget";
-    wrap.dataset.src = this.src;
+    wrap.dataset.src = src;
 
-    if (!isRelativeAssetReference(this.src)) {
+    const url =
+      this.externalAssetUrl === undefined
+        ? isRelativeAssetReference(src) && buildAssetUrl(this.notePath, src, this.workspaceId)
+        : this.externalAssetUrl;
+    if (!url) {
       wrap.classList.add("cm-image-error");
-      wrap.textContent = `图片路径被拒绝：${this.src}`;
+      wrap.textContent = `图片路径被拒绝：${src}`;
       return wrap;
     }
 
-    const meta = document.createElement("span");
+    const meta = doc.createElement("span");
     meta.className = "cm-image-meta";
-    meta.textContent = this.alt || this.src;
+    meta.textContent = alt || src;
 
-    const img = document.createElement("img");
-    img.alt = this.alt;
-    img.title = this.title || this.src;
+    const img = doc.createElement("img");
+    img.alt = alt;
+    img.title = title || src;
     img.loading = "lazy";
-    img.src = buildAssetUrl(this.notePath, this.src);
+    if (width !== null) img.width = width;
     img.addEventListener("load", () => {
-      meta.textContent = `${img.naturalWidth}×${img.naturalHeight} · ${
-        this.alt || "图片"
-      }${this.title ? ` · ${this.title}` : ""}`;
+      const size = width === null ? `${img.naturalWidth}×${img.naturalHeight}` : `宽 ${width} px`;
+      meta.textContent = `${size} · ${alt || "图片"}${title ? ` · ${title}` : ""}`;
     });
     img.addEventListener("error", () => {
       wrap.classList.add("cm-image-error");
-      meta.textContent = `图片无法加载：${this.src}`;
+      meta.textContent = `图片无法加载：${src}`;
     });
-
-    wrap.appendChild(img);
-    wrap.appendChild(meta);
+    wrap.append(img, meta);
+    const controls = doc.createElement("span");
+    controls.className = "cm-image-controls";
+    wrap.dataset.imageFrom = String(this.from);
+    wrap.dataset.imageTo = String(this.to);
+    if (this.viewable) {
+      wrap.dataset.viewable = "";
+      const preview = doc.createElement("button");
+      preview.type = "button";
+      preview.className = "cm-image-view";
+      preview.textContent = "查看大图";
+      preview.title = "查看大图";
+      preview.addEventListener("mousedown", (event) => event.preventDefault());
+      preview.addEventListener("click", (event) => {
+        event.stopPropagation();
+        preview.dispatchEvent(new Event(imageViewEvent, { bubbles: true }));
+      });
+      controls.append(preview);
+    }
+    if (this.detailsEditable) {
+      wrap.dataset.detailsEditable = "";
+      const details = doc.createElement("button");
+      details.type = "button";
+      details.className = "cm-image-details";
+      details.textContent = "编辑";
+      details.title = "编辑图片信息";
+      details.setAttribute("aria-label", details.title);
+      details.addEventListener("mousedown", (event) => event.preventDefault());
+      details.addEventListener("click", (event) => {
+        event.stopPropagation();
+        details.dispatchEvent(new Event(imageMetadataEvent, { bubbles: true }));
+      });
+      controls.append(details);
+    }
+    if (this.resizable) {
+      wrap.dataset.resizable = "";
+      const resize = doc.createElement("button");
+      resize.type = "button";
+      resize.className = "cm-image-resize";
+      resize.setAttribute("aria-label", "调整图片大小");
+      resize.title = "调整图片大小";
+      resize.textContent = "⤢";
+      resize.hidden = true;
+      img.addEventListener("load", () => {
+        resize.hidden = false;
+      });
+      img.addEventListener("error", () => {
+        resize.hidden = true;
+      });
+      resize.addEventListener("click", (event) => {
+        event.stopPropagation();
+        resize.dispatchEvent(new Event(imageResizeEvent, { bubbles: true }));
+      });
+      controls.append(resize);
+    }
+    if (controls.childElementCount) wrap.append(controls);
+    img.src = url;
     wrap.title = "点击编辑图片 Markdown";
     wrap.addEventListener("click", (event) => {
       event.preventDefault();
@@ -66,7 +189,7 @@ export class ImageWidget extends WidgetType {
     return wrap;
   }
 
-  ignoreEvent(): boolean {
-    return false;
+  ignoreEvent(event: Event): boolean {
+    return event.target instanceof Element && Boolean(event.target.closest(".cm-image-controls"));
   }
 }

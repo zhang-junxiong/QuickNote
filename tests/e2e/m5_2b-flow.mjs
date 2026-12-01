@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -36,9 +37,8 @@ function git(cwd, args) {
 }
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "quicknote-m5-2b-e2e-"));
-const configDir = process.env.QUICKNOTE_CONFIG_DIR ?? temp;
-// 清理上一次失败/中断测试遗留的绑定，保证账号删除检查只针对本次绑定。
-fs.rmSync(path.join(configDir, "cloud", "bindings"), { recursive: true, force: true });
+const configDir = process.env.QUICKNOTE_CONFIG_DIR;
+assert.ok(configDir && path.isAbsolute(configDir), "需要专用 Mock AppData");
 const remote = path.join(temp, "remote.git");
 const createdRemote = path.join(temp, "created.git");
 const workspaceDir = path.join(temp, "notes");
@@ -181,6 +181,9 @@ const invoke = (command, args) =>
     { command, args },
   );
 
+const health = await invoke("system_health_check");
+assert.equal(fs.realpathSync(health.value.configDir), fs.realpathSync(configDir));
+assert.deepEqual((await invoke("cloud_list_accounts")).value, [], "预期新建的隔离测试份额");
 const workspaceSet = await invoke("workspace_set_root", { path: workspaceDir });
 record("设置本地笔记工作区", workspaceSet.ok === true, workspaceSet.value ?? workspaceSet.error);
 
@@ -189,6 +192,8 @@ await page.evaluate(() => {
 });
 await page.reload();
 await page.waitForSelector(".cloud-page");
+await page.getByRole("button", { name: "启用当前工作区同步" }).click();
+await page.getByText("同步已启用", { exact: true }).waitFor();
 record("云端账户页面加载", true);
 
 const providers = await invoke("cloud_list_providers");
@@ -315,7 +320,6 @@ record("使用 GitHub 绑定执行 Git Push", pushed);
 await page.screenshot({ path: ".screenshots/m5_2b-sync-result.png" });
 
 const unbind = await invoke("cloud_unbind_workspace");
-fs.rmSync(path.join(configDir, "cloud", "bindings"), { recursive: true, force: true });
 const accounts = await invoke("cloud_list_accounts");
 const logout = accounts.ok
   ? await invoke("cloud_logout_account", { accountId: accounts.value[0].id })

@@ -2,21 +2,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use tauri::State;
+use serde::Deserialize;
+use tauri::{AppHandle, Manager, State};
 
 use crate::domain::dto::{NoteDocument, NoteStat, NoteSummary, RecoveryDraft, TrashItem};
-use crate::domain::error::AppError;
-use crate::filesystem::paths::WorkspaceRoot;
+use crate::domain::error::{AppError, ErrorCode};
+use crate::filesystem::paths::{display_path, WorkspaceRoot};
 use crate::services::background::run_blocking;
 use crate::services::meta as meta_service;
-use crate::services::notes as note_service;
+use crate::services::notes::{self as note_service, LinkTargetPreview, MissingLinkTarget};
 use crate::services::recovery as recovery_service;
 use crate::services::search as search_service;
 use crate::services::trash as trash_service;
-use crate::state::AppState;
+use crate::services::workspace as workspace_service;
+use crate::state::{AppState, WorkspaceScope};
 
-fn meta_path(state: &AppState, root: &WorkspaceRoot) -> PathBuf {
-    state.workspace_dir("workspaces", root).join("meta.json")
+fn meta_path(state: &AppState, partition: &str) -> PathBuf {
+    state
+        .workspace_dir("workspaces", partition)
+        .join("meta.json")
 }
 
 fn workspace_lock(state: &AppState, root: &WorkspaceRoot) -> Arc<Mutex<()>> {
@@ -31,10 +35,51 @@ fn save_meta_best_effort(path: &Path, meta: &meta_service::WorkspaceMeta) {
     }
 }
 
+fn normalize_root(value: &str) -> String {
+    display_path(Path::new(value))
+        .trim_end_matches(['\\', '/'])
+        .to_lowercase()
+}
+
+/// F04：Rust 写入入口校验会话预期的工作区根。
+/// 快记窗口可能仍持有重定位前的旧根；仅凭同一 UUID 不能证明写入目标仍然正确。
+pub(crate) fn ensure_expected_root(actual: &Path, expected: Option<&str>) -> Result<(), AppError> {
+    let Some(expected) = expected.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    if normalize_root(&display_path(actual)) != normalize_root(expected) {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceInvalid,
+            "工作区目录已变更，本次保存已停止，内容仍保留在编辑器中",
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_current_create_root(
+    state: &AppState,
+    workspace_id: &str,
+    locked: &WorkspaceRoot,
+    expected: Option<&str>,
+) -> Result<(), AppError> {
+    let current = state.workspace_root_by_id(workspace_id)?;
+    if current.path() != locked.path() || ensure_expected_root(current.path(), expected).is_err() {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceInvalid,
+            "工作区目录已变更，请重新选择保存位置",
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn note_list(state: State<'_, AppState>) -> Result<Vec<NoteSummary>, AppError> {
-    let root = state.workspace_root()?;
-    let meta_file = meta_path(&state, &root);
+pub async fn note_list(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<Vec<NoteSummary>, AppError> {
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let meta_file = meta_path(&state, &scope.partition);
+    let root = scope.root;
     run_blocking("note_list", move || {
         let mut notes = note_service::list(&root);
         let meta = meta_service::load(&meta_file);
@@ -55,32 +100,263 @@ pub async fn note_list(state: State<'_, AppState>) -> Result<Vec<NoteSummary>, A
 pub async fn note_read(
     state: State<'_, AppState>,
     relative_path: String,
+    workspace_id: Option<String>,
+    via_wiki: Option<bool>,
 ) -> Result<NoteDocument, AppError> {
-    let root = state.workspace_root()?;
+    let root = state.workspace_scope_for(workspace_id.as_deref())?.root;
     run_blocking("note_read", move || {
-        note_service::read(&root, &relative_path)
+        if via_wiki == Some(true) {
+            note_service::read_wiki_source(&root, &relative_path)
+        } else {
+            note_service::read(&root, &relative_path)
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn folder_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    parent: Option<String>,
+    workspace_id: Option<String>,
+    expected_workspace_root: Option<String>,
+) -> Result<String, AppError> {
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let lock = workspace_lock(&state, &scope.root);
+    let repo_locks = state.repo_locks.clone();
+    run_blocking("folder_create", move || {
+        let _repo_guard = repo_locks.try_acquire(scope.root.path())?;
+        let _write_guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        ensure_current_create_root(
+            &app.state::<AppState>(),
+            &scope.id,
+            &scope.root,
+            expected_workspace_root.as_deref(),
+        )?;
+        workspace_service::create_folder(&scope.root, parent.as_deref(), &name)
     })
     .await
 }
 
 #[tauri::command]
 pub async fn note_create(
+    app: AppHandle,
     state: State<'_, AppState>,
     parent_relative_path: Option<String>,
     title: String,
     content: String,
+    workspace_id: Option<String>,
+    expected_workspace_root: Option<String>,
 ) -> Result<NoteDocument, AppError> {
-    let root = state.workspace_root()?;
-    let meta_file = meta_path(&state, &root);
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let workspace_id = scope.id;
+    let root = scope.root;
+    let partition = scope.partition;
+    let meta_file = meta_path(&state, &partition);
     let lock = workspace_lock(&state, &root);
+    let repo_locks = state.repo_locks.clone();
     run_blocking("note_create", move || {
+        let _repo_guard = expected_workspace_root
+            .as_ref()
+            .map(|_| repo_locks.try_acquire(root.path()))
+            .transpose()?;
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if expected_workspace_root.is_some() {
+            ensure_current_create_root(
+                &app.state::<AppState>(),
+                &workspace_id,
+                &root,
+                expected_workspace_root.as_deref(),
+            )?;
+        }
         let document =
             note_service::create(&root, parent_relative_path.as_deref(), &title, &content)?;
         let mut meta = meta_service::load(&meta_file);
         meta_service::mark_opened(&mut meta, &document.relative_path);
         save_meta_best_effort(&meta_file, &meta);
-        search_service::invalidate(&root);
+        search_service::invalidate(&partition);
+        Ok(document)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingLinkTargetRequest {
+    workspace_id: String,
+    expected_workspace_root: String,
+    relative_path: String,
+    infer_markdown_extension: bool,
+}
+
+fn prepare_workspace_link_target(
+    state: &AppState,
+    scope: &WorkspaceScope,
+    input: &MissingLinkTargetRequest,
+) -> Result<MissingLinkTarget, AppError> {
+    if state.quit.is_active() {
+        return Err(AppError::invalid_argument("正在退出，已取消创建链接笔记"));
+    }
+    ensure_current_create_root(
+        state,
+        &scope.id,
+        &scope.root,
+        Some(&input.expected_workspace_root),
+    )?;
+    let target = note_service::prepare_link_target(
+        &scope.root,
+        &input.relative_path,
+        input.infer_markdown_extension,
+    )?;
+    ensure_link_target_has_no_draft(
+        &state.data_dir,
+        &scope.partition,
+        &target.preview.relative_path,
+        input.infer_markdown_extension,
+    )?;
+    Ok(target)
+}
+
+fn ensure_link_target_has_no_draft(
+    data_dir: &Path,
+    partition: &str,
+    relative: &str,
+    infer_markdown_extension: bool,
+) -> Result<(), AppError> {
+    let alternate = relative
+        .strip_suffix(".md")
+        .filter(|_| infer_markdown_extension)
+        .map(|stem| format!("{stem}.markdown"));
+    let paths = std::iter::once(relative).chain(alternate.as_deref());
+    let conflict = || {
+        AppError::new(
+            ErrorCode::ExternalModificationConflict,
+            "链接目标有未恢复的草稿，请先处理该草稿",
+        )
+    };
+    for path in paths.clone() {
+        if recovery_service::get(data_dir, partition, path)?.is_some() {
+            return Err(conflict());
+        }
+    }
+    // Recovery filenames are hashed from the path spelling. On Windows, another spelling
+    // can name the same file even though its draft has a different storage key.
+    #[cfg(windows)]
+    {
+        let paths = paths.map(str::to_lowercase).collect::<Vec<_>>();
+        if recovery_service::list(data_dir, partition)?
+            .iter()
+            .any(|draft| paths.contains(&draft.relative_path.to_lowercase()))
+        {
+            return Err(conflict());
+        }
+    }
+    Ok(())
+}
+
+fn link_target_scope(
+    state: &AppState,
+    input: &MissingLinkTargetRequest,
+) -> Result<WorkspaceScope, AppError> {
+    if input.workspace_id.trim().is_empty() || input.expected_workspace_root.trim().is_empty() {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceInvalid,
+            "无法确认链接笔记所属工作区",
+        ));
+    }
+    state.workspace_scope_for(Some(&input.workspace_id))
+}
+
+#[tauri::command]
+pub async fn note_prepare_link_target(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: MissingLinkTargetRequest,
+) -> Result<LinkTargetPreview, AppError> {
+    let scope = link_target_scope(&state, &input)?;
+    let lock = workspace_lock(&state, &scope.root);
+    run_blocking("note_prepare_link_target", move || {
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let target = prepare_workspace_link_target(&app.state::<AppState>(), &scope, &input)?;
+        Ok(target.preview)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn note_create_link_target(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: MissingLinkTargetRequest,
+    preview: LinkTargetPreview,
+) -> Result<NoteDocument, AppError> {
+    let scope = link_target_scope(&state, &input)?;
+    let lock = workspace_lock(&state, &scope.root);
+    let repo_locks = state.repo_locks.clone();
+    run_blocking("note_create_link_target", move || {
+        let _repo_guard = repo_locks.try_acquire(scope.root.path())?;
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let target = prepare_workspace_link_target(&app.state::<AppState>(), &scope, &input)?;
+        let document = target.create(&preview)?;
+        search_service::invalidate(&scope.partition);
+        Ok(document)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateNoteRequest {
+    workspace_id: String,
+    expected_workspace_root: String,
+    source_relative_path: String,
+    target_parent: String,
+    title: String,
+    content: String,
+}
+
+#[tauri::command]
+pub async fn note_duplicate(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: DuplicateNoteRequest,
+) -> Result<NoteDocument, AppError> {
+    let scope = state.workspace_scope_for(Some(&input.workspace_id))?;
+    let lock = workspace_lock(&state, &scope.root);
+    let repo_locks = state.repo_locks.clone();
+    let meta_file = meta_path(&state, &scope.partition);
+    run_blocking("note_duplicate", move || {
+        let _repo_guard = repo_locks.try_acquire(scope.root.path())?;
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = app.state::<AppState>();
+        if state.quit.is_active() {
+            return Err(AppError::invalid_argument("正在退出，已取消另存"));
+        }
+        if input.expected_workspace_root.trim().is_empty() {
+            return Err(AppError::new(
+                ErrorCode::WorkspaceInvalid,
+                "无法确认笔记所属目录",
+            ));
+        }
+        ensure_current_create_root(
+            &state,
+            &scope.id,
+            &scope.root,
+            Some(&input.expected_workspace_root),
+        )?;
+        let document = note_service::duplicate(
+            &scope.root,
+            &input.source_relative_path,
+            &input.target_parent,
+            &input.title,
+            &input.content,
+        )?;
+        let mut meta = meta_service::load(&meta_file);
+        meta_service::mark_opened(&mut meta, &document.relative_path);
+        save_meta_best_effort(&meta_file, &meta);
+        search_service::invalidate(&scope.partition);
         Ok(document)
     })
     .await
@@ -92,8 +368,25 @@ pub async fn note_write(
     relative_path: String,
     content: String,
     expected_revision: String,
+    workspace_id: Option<String>,
+    expected_workspace_root: Option<String>,
 ) -> Result<NoteDocument, AppError> {
-    let root = state.workspace_root()?;
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    // 会话预期的根必须与当前 UUID 解析出的根一致；缺少会话根同样拒绝，
+    // 避免旧 WebView 缓存绕过重定位校验。
+    let expected_root = expected_workspace_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppError::new(
+                ErrorCode::WorkspaceInvalid,
+                "缺少会话所属的工作区根目录，已停止保存；请重新打开笔记",
+            )
+        })?;
+    ensure_expected_root(scope.root.path(), Some(expected_root))?;
+    let root = scope.root;
+    let partition = scope.partition;
     let data_dir = state.data_dir.clone();
     let lock_path = note_service::resolve_note(&root, &relative_path)?;
     let workspace_lock = workspace_lock(&state, &root);
@@ -106,10 +399,10 @@ pub async fn note_write(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let document = note_service::write(&root, &relative_path, &content, &expected_revision)?;
-        if let Err(error) = recovery_service::delete(&data_dir, &root, &relative_path) {
+        if let Err(error) = recovery_service::delete(&data_dir, &partition, &relative_path) {
             log::warn!("恢复草稿清理失败：{error}");
         }
-        search_service::invalidate(&root);
+        search_service::invalidate(&partition);
         Ok(document)
     })
     .await
@@ -120,9 +413,12 @@ pub async fn note_rename(
     state: State<'_, AppState>,
     relative_path: String,
     new_name: String,
+    workspace_id: Option<String>,
 ) -> Result<NoteDocument, AppError> {
-    let root = state.workspace_root()?;
-    let meta_file = meta_path(&state, &root);
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let root = scope.root;
+    let partition = scope.partition;
+    let meta_file = meta_path(&state, &partition);
     let lock = workspace_lock(&state, &root);
     run_blocking("note_rename", move || {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -130,28 +426,118 @@ pub async fn note_rename(
         let mut meta = meta_service::load(&meta_file);
         meta_service::remap(&mut meta, &relative_path, &document.relative_path);
         save_meta_best_effort(&meta_file, &meta);
-        search_service::invalidate(&root);
+        search_service::invalidate(&partition);
         Ok(document)
     })
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveNotePlan {
+    expected_workspace_root: String,
+    expected_revision: String,
+    content: String,
+    expected_recovery: Option<MoveNoteRecovery>,
+    #[serde(default)]
+    rewrite_extensionless_self_links: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MoveNoteRecovery {
+    content: String,
+    base_revision: String,
+}
+
 #[tauri::command]
 pub async fn note_move(
+    app: AppHandle,
     state: State<'_, AppState>,
     relative_path: String,
     new_parent_relative_path: String,
+    workspace_id: Option<String>,
+    plan: Option<MoveNotePlan>,
 ) -> Result<NoteDocument, AppError> {
-    let root = state.workspace_root()?;
-    let meta_file = meta_path(&state, &root);
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let root = scope.root;
+    let partition = scope.partition;
+    let meta_file = meta_path(&state, &partition);
+    let data_dir = state.data_dir.clone();
     let lock = workspace_lock(&state, &root);
+    let repo_locks = state.repo_locks.clone();
     run_blocking("note_move", move || {
+        let _repo_guard = plan
+            .as_ref()
+            .map(|_| repo_locks.try_acquire(root.path()))
+            .transpose()?;
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let document = note_service::move_note(&root, &relative_path, &new_parent_relative_path)?;
+        let document = if let Some(plan) = plan {
+            let state = app.state::<AppState>();
+            if state.quit.is_active() {
+                return Err(AppError::new(
+                    ErrorCode::OperationCancelled,
+                    "正在退出，已取消移动",
+                ));
+            }
+            if plan.expected_workspace_root.trim().is_empty() {
+                return Err(AppError::new(
+                    ErrorCode::WorkspaceInvalid,
+                    "无法确认笔记所属目录",
+                ));
+            }
+            ensure_current_create_root(
+                &state,
+                &scope.id,
+                &root,
+                Some(&plan.expected_workspace_root),
+            )?;
+            let recovery = recovery_service::get(&data_dir, &partition, &relative_path)?;
+            if recovery.as_ref().is_some_and(|draft| {
+                !plan.expected_recovery.as_ref().is_some_and(|expected| {
+                    draft.content == expected.content
+                        && draft.base_revision == expected.base_revision
+                })
+            }) {
+                return Err(AppError::new(
+                    ErrorCode::UnsavedChanges,
+                    "该笔记有待处理的恢复草稿，请先处理草稿再移动",
+                ));
+            }
+            let target = note_service::planned_move_relative_path(
+                &relative_path,
+                &new_parent_relative_path,
+            )?;
+            if !relative_path.eq_ignore_ascii_case(&target)
+                && recovery_service::get(&data_dir, &partition, &target)?.is_some()
+            {
+                return Err(AppError::new(
+                    ErrorCode::UnsavedChanges,
+                    "目标位置有待处理的恢复草稿，请先处理草稿再移动",
+                ));
+            }
+            let document = note_service::move_note_with_content(
+                &root,
+                &relative_path,
+                &new_parent_relative_path,
+                &plan.content,
+                &plan.expected_revision,
+                plan.rewrite_extensionless_self_links,
+            )?;
+            if recovery.is_some() && !relative_path.eq_ignore_ascii_case(&document.relative_path) {
+                if let Err(error) = recovery_service::delete(&data_dir, &partition, &relative_path)
+                {
+                    log::warn!("移动后恢复草稿清理失败：{error}");
+                }
+            }
+            document
+        } else {
+            note_service::move_note(&root, &relative_path, &new_parent_relative_path)?
+        };
         let mut meta = meta_service::load(&meta_file);
         meta_service::remap(&mut meta, &relative_path, &document.relative_path);
         save_meta_best_effort(&meta_file, &meta);
-        search_service::invalidate(&root);
+        search_service::invalidate(&partition);
         Ok(document)
     })
     .await
@@ -161,21 +547,24 @@ pub async fn note_move(
 pub async fn note_trash(
     state: State<'_, AppState>,
     relative_path: String,
+    workspace_id: Option<String>,
 ) -> Result<TrashItem, AppError> {
-    let root = state.workspace_root()?;
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let root = scope.root;
+    let partition = scope.partition;
     let data_dir = state.data_dir.clone();
-    let meta_file = meta_path(&state, &root);
+    let meta_file = meta_path(&state, &partition);
     let lock = workspace_lock(&state, &root);
     run_blocking("note_trash", move || {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let item = trash_service::trash(&data_dir, &root, &relative_path)?;
+        let item = trash_service::trash(&data_dir, &root, &partition, &relative_path)?;
         let mut meta = meta_service::load(&meta_file);
         meta_service::remove(&mut meta, &relative_path);
         save_meta_best_effort(&meta_file, &meta);
-        if let Err(error) = recovery_service::delete(&data_dir, &root, &relative_path) {
+        if let Err(error) = recovery_service::delete(&data_dir, &partition, &relative_path) {
             log::warn!("恢复草稿清理失败：{error}");
         }
-        search_service::invalidate(&root);
+        search_service::invalidate(&partition);
         Ok(item)
     })
     .await
@@ -185,36 +574,47 @@ pub async fn note_trash(
 pub async fn note_restore(
     state: State<'_, AppState>,
     trash_id: String,
+    workspace_id: Option<String>,
 ) -> Result<NoteDocument, AppError> {
-    let root = state.workspace_root()?;
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let root = scope.root;
+    let partition = scope.partition;
     let data_dir = state.data_dir.clone();
-    let meta_file = meta_path(&state, &root);
+    let meta_file = meta_path(&state, &partition);
     let lock = workspace_lock(&state, &root);
     run_blocking("note_restore", move || {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let document = trash_service::restore(&data_dir, &root, &trash_id)?;
+        let document = trash_service::restore(&data_dir, &root, &partition, &trash_id)?;
         let mut meta = meta_service::load(&meta_file);
         meta_service::mark_opened(&mut meta, &document.relative_path);
         save_meta_best_effort(&meta_file, &meta);
-        search_service::invalidate(&root);
+        search_service::invalidate(&partition);
         Ok(document)
     })
     .await
 }
 
 #[tauri::command]
-pub async fn trash_list(state: State<'_, AppState>) -> Result<Vec<TrashItem>, AppError> {
-    let root = state.workspace_root()?;
+pub async fn trash_list(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<Vec<TrashItem>, AppError> {
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let partition = scope.partition;
     let data_dir = state.data_dir.clone();
-    run_blocking("trash_list", move || trash_service::list(&data_dir, &root)).await
+    run_blocking("trash_list", move || {
+        trash_service::list(&data_dir, &partition)
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn note_stat(
     state: State<'_, AppState>,
     relative_path: String,
+    workspace_id: Option<String>,
 ) -> Result<NoteStat, AppError> {
-    let root = state.workspace_root()?;
+    let root = state.workspace_scope_for(workspace_id.as_deref())?.root;
     run_blocking("note_stat", move || {
         note_service::stat(&root, &relative_path)
     })
@@ -225,9 +625,11 @@ pub async fn note_stat(
 pub async fn note_mark_opened(
     state: State<'_, AppState>,
     relative_path: String,
+    workspace_id: Option<String>,
 ) -> Result<(), AppError> {
-    let root = state.workspace_root()?;
-    let meta_file = meta_path(&state, &root);
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let root = scope.root;
+    let meta_file = meta_path(&state, &scope.partition);
     run_blocking("note_mark_opened", move || {
         root.resolve_existing(&relative_path)?;
         let mut meta = meta_service::load(&meta_file);
@@ -242,9 +644,11 @@ pub async fn note_set_pinned(
     state: State<'_, AppState>,
     relative_path: String,
     pinned: bool,
+    workspace_id: Option<String>,
 ) -> Result<(), AppError> {
-    let root = state.workspace_root()?;
-    let meta_file = meta_path(&state, &root);
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let root = scope.root;
+    let meta_file = meta_path(&state, &scope.partition);
     run_blocking("note_set_pinned", move || {
         root.resolve_existing(&relative_path)?;
         let mut meta = meta_service::load(&meta_file);
@@ -260,11 +664,21 @@ pub async fn recovery_put(
     relative_path: String,
     content: String,
     base_revision: String,
+    workspace_id: Option<String>,
 ) -> Result<(), AppError> {
-    let root = state.workspace_root()?;
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let lock = workspace_lock(&state, &scope.root);
+    let partition = scope.partition;
     let data_dir = state.data_dir.clone();
     run_blocking("recovery_put", move || {
-        recovery_service::put(&data_dir, &root, &relative_path, &content, &base_revision)
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        recovery_service::put(
+            &data_dir,
+            &partition,
+            &relative_path,
+            &content,
+            &base_revision,
+        )
     })
     .await
 }
@@ -273,21 +687,27 @@ pub async fn recovery_put(
 pub async fn recovery_get(
     state: State<'_, AppState>,
     relative_path: String,
+    workspace_id: Option<String>,
 ) -> Result<Option<RecoveryDraft>, AppError> {
-    let root = state.workspace_root()?;
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let partition = scope.partition;
     let data_dir = state.data_dir.clone();
     run_blocking("recovery_get", move || {
-        recovery_service::get(&data_dir, &root, &relative_path)
+        recovery_service::get(&data_dir, &partition, &relative_path)
     })
     .await
 }
 
 #[tauri::command]
-pub async fn recovery_list(state: State<'_, AppState>) -> Result<Vec<RecoveryDraft>, AppError> {
-    let root = state.workspace_root()?;
+pub async fn recovery_list(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<Vec<RecoveryDraft>, AppError> {
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let partition = scope.partition;
     let data_dir = state.data_dir.clone();
     run_blocking("recovery_list", move || {
-        recovery_service::list(&data_dir, &root)
+        recovery_service::list(&data_dir, &partition)
     })
     .await
 }
@@ -296,18 +716,64 @@ pub async fn recovery_list(state: State<'_, AppState>) -> Result<Vec<RecoveryDra
 pub async fn recovery_delete(
     state: State<'_, AppState>,
     relative_path: String,
+    workspace_id: Option<String>,
 ) -> Result<(), AppError> {
-    let root = state.workspace_root()?;
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    let lock = workspace_lock(&state, &scope.root);
+    let partition = scope.partition;
     let data_dir = state.data_dir.clone();
     run_blocking("recovery_delete", move || {
-        recovery_service::delete(&data_dir, &root, &relative_path)
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        recovery_service::delete(&data_dir, &partition, &relative_path)
     })
     .await
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::domain::dto::NoteSummary;
+    use tempfile::tempdir;
+
+    #[test]
+    fn missing_link_target_rejects_recovery_drafts_for_the_relevant_extensions() {
+        let draft_state = tempdir().unwrap();
+        let partition = "ws-test";
+        let input = "Docs/Topic.md";
+        let alternate = "Docs/Topic.markdown";
+        recovery_service::put(
+            draft_state.path(),
+            partition,
+            alternate,
+            "恢复正文",
+            "旧版本",
+        )
+        .unwrap();
+        ensure_link_target_has_no_draft(draft_state.path(), partition, input, false).unwrap();
+        assert_eq!(
+            ensure_link_target_has_no_draft(draft_state.path(), partition, input, true)
+                .unwrap_err()
+                .code,
+            ErrorCode::ExternalModificationConflict
+        );
+        #[cfg(windows)]
+        {
+            recovery_service::put(
+                draft_state.path(),
+                partition,
+                "docs/topic.MD",
+                "另一份恢复正文",
+                "旧版本",
+            )
+            .unwrap();
+            assert_eq!(
+                ensure_link_target_has_no_draft(draft_state.path(), partition, input, false)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::ExternalModificationConflict
+            );
+        }
+    }
 
     #[test]
     fn pinned_notes_sort_before_modified_notes() {
@@ -337,5 +803,24 @@ mod tests {
                 .then_with(|| left.title.to_lowercase().cmp(&right.title.to_lowercase()))
         });
         assert_eq!(notes[0].relative_path, "old.md");
+    }
+
+    /// F04：会话预期根与当前解析根不一致时，写入入口必须拒绝。
+    #[test]
+    fn write_rejects_mismatched_expected_workspace_root() {
+        let root = tempdir().expect("根目录");
+        assert!(ensure_expected_root(root.path(), None).is_ok());
+        assert!(ensure_expected_root(root.path(), Some("")).is_ok());
+        assert!(ensure_expected_root(
+            root.path(),
+            Some(&format!("{}\\", root.path().to_string_lossy()))
+        )
+        .is_ok());
+        assert_eq!(
+            ensure_expected_root(root.path(), Some("C:\\another-root"))
+                .expect_err("不同根目录必须拒绝")
+                .code,
+            ErrorCode::WorkspaceInvalid
+        );
     }
 }

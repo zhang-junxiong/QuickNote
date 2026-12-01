@@ -26,8 +26,8 @@ struct TrashMeta {
     revision: String,
 }
 
-fn trash_root(data_dir: &Path, root: &WorkspaceRoot) -> PathBuf {
-    workspace_dir(data_dir, "trash", root)
+fn trash_root(data_dir: &Path, partition: &str) -> PathBuf {
+    workspace_dir(data_dir, "trash", partition)
 }
 
 fn validate_trash_id(trash_id: &str) -> Result<(), AppError> {
@@ -68,6 +68,7 @@ fn next_trash_id(base_dir: &Path) -> String {
 pub fn trash(
     data_dir: &Path,
     root: &WorkspaceRoot,
+    partition: &str,
     relative_path: &str,
 ) -> Result<TrashItem, AppError> {
     if !notes::is_markdown(relative_path) {
@@ -79,7 +80,7 @@ pub fn trash(
     let source = notes::resolve_note(root, relative_path)?;
     let bytes = std::fs::read(&source)?;
     let revision = revision_of(&bytes);
-    let base_dir = trash_root(data_dir, root);
+    let base_dir = trash_root(data_dir, partition);
     std::fs::create_dir_all(&base_dir)?;
     let trash_id = next_trash_id(&base_dir);
     let entry_dir = base_dir.join(&trash_id);
@@ -134,8 +135,8 @@ pub fn trash(
     })
 }
 
-pub fn list(data_dir: &Path, root: &WorkspaceRoot) -> Result<Vec<TrashItem>, AppError> {
-    let base_dir = trash_root(data_dir, root);
+pub fn list(data_dir: &Path, partition: &str) -> Result<Vec<TrashItem>, AppError> {
+    let base_dir = trash_root(data_dir, partition);
     let entries = match std::fs::read_dir(&base_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -175,10 +176,11 @@ pub fn list(data_dir: &Path, root: &WorkspaceRoot) -> Result<Vec<TrashItem>, App
 pub fn restore(
     data_dir: &Path,
     root: &WorkspaceRoot,
+    partition: &str,
     trash_id: &str,
 ) -> Result<NoteDocument, AppError> {
     validate_trash_id(trash_id)?;
-    let entry_dir = trash_root(data_dir, root).join(trash_id);
+    let entry_dir = trash_root(data_dir, partition).join(trash_id);
     let meta_path = entry_dir.join("meta.json");
     let meta_text = std::fs::read_to_string(&meta_path).map_err(|error| {
         AppError::new(ErrorCode::NoteNotFound, "回收站条目不存在").with_details(error.to_string())
@@ -269,6 +271,10 @@ mod tests {
         (workspace, data, root)
     }
 
+    fn partition() -> String {
+        crate::services::storage::workspace_partition("test-workspace")
+    }
+
     #[test]
     fn trashes_then_restores_note() {
         let (workspace, data, root) = setup();
@@ -276,19 +282,24 @@ mod tests {
         let path = workspace.path().join("Inbox").join("中文.md");
         fs::write(&path, "# 中文\n\n正文").expect("写入笔记");
 
-        let item = trash(data.path(), &root, "Inbox/中文.md").expect("移入回收站");
+        let item = trash(data.path(), &root, &partition(), "Inbox/中文.md").expect("移入回收站");
         assert!(!path.exists());
         assert_eq!(item.original_relative_path, "Inbox/中文.md");
         assert_eq!(item.title, "中文");
-        assert_eq!(list(data.path(), &root).expect("列出回收站").len(), 1);
+        assert_eq!(
+            list(data.path(), &partition()).expect("列出回收站").len(),
+            1
+        );
 
-        let restored = restore(data.path(), &root, &item.trash_id).expect("恢复");
+        let restored = restore(data.path(), &root, &partition(), &item.trash_id).expect("恢复");
         assert_eq!(restored.relative_path, "Inbox/中文.md");
         assert_eq!(
             fs::read_to_string(&path).expect("读取恢复文件"),
             "# 中文\n\n正文"
         );
-        assert!(list(data.path(), &root).expect("再次列出").is_empty());
+        assert!(list(data.path(), &partition())
+            .expect("再次列出")
+            .is_empty());
     }
 
     #[test]
@@ -297,10 +308,10 @@ mod tests {
         fs::create_dir_all(workspace.path().join("Inbox")).expect("创建 Inbox");
         let path = workspace.path().join("Inbox").join("a.md");
         fs::write(&path, "旧内容").expect("写入旧内容");
-        let item = trash(data.path(), &root, "Inbox/a.md").expect("移入回收站");
+        let item = trash(data.path(), &root, &partition(), "Inbox/a.md").expect("移入回收站");
         fs::write(&path, "新内容").expect("写入新内容");
 
-        let restored = restore(data.path(), &root, &item.trash_id).expect("恢复");
+        let restored = restore(data.path(), &root, &partition(), &item.trash_id).expect("恢复");
         assert_eq!(restored.relative_path, "Inbox/a-restored.md");
         assert_eq!(fs::read_to_string(&path).expect("原文件保留"), "新内容");
         assert_eq!(
@@ -315,10 +326,10 @@ mod tests {
         fs::create_dir_all(workspace.path().join("Notes")).expect("创建目录");
         let path = workspace.path().join("Notes").join("x.md");
         fs::write(&path, "内容").expect("写入");
-        let item = trash(data.path(), &root, "Notes/x.md").expect("移入回收站");
+        let item = trash(data.path(), &root, &partition(), "Notes/x.md").expect("移入回收站");
         fs::remove_dir_all(workspace.path().join("Notes")).expect("删除空目录");
 
-        let restored = restore(data.path(), &root, &item.trash_id).expect("恢复");
+        let restored = restore(data.path(), &root, &partition(), &item.trash_id).expect("恢复");
         assert_eq!(restored.relative_path, "Notes/x.md");
         assert!(workspace.path().join("Notes/x.md").is_file());
     }
@@ -327,16 +338,33 @@ mod tests {
     fn rejects_unknown_and_invalid_trash_ids() {
         let (_workspace, data, root) = setup();
         assert_eq!(
-            restore(data.path(), &root, "../escape")
+            restore(data.path(), &root, &partition(), "../escape")
                 .expect_err("非法回收站标识必须失败")
                 .code,
             ErrorCode::InvalidArgument
         );
         assert_eq!(
-            restore(data.path(), &root, "20260101-000000-000000-1-0")
-                .expect_err("不存在的回收站条目必须失败")
-                .code,
+            restore(
+                data.path(),
+                &root,
+                &partition(),
+                "20260101-000000-000000-1-0"
+            )
+            .expect_err("不存在的回收站条目必须失败")
+            .code,
             ErrorCode::NoteNotFound
         );
+    }
+
+    /// F01：相同路径的另一个工作区使用不同分区，看不到前一个工作区的回收站。
+    #[test]
+    fn trash_partitions_are_identity_scoped() {
+        let (workspace, data, root) = setup();
+        fs::create_dir_all(workspace.path().join("Inbox")).expect("创建 Inbox");
+        fs::write(workspace.path().join("Inbox").join("a.md"), "内容").expect("写入");
+        trash(data.path(), &root, &partition(), "Inbox/a.md").expect("移入回收站");
+
+        let other = crate::services::storage::workspace_partition("other-workspace");
+        assert!(list(data.path(), &other).expect("其他分区").is_empty());
     }
 }

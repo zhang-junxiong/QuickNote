@@ -37,6 +37,13 @@ impl WindowsCredentialStore {
 
 impl Default for WindowsCredentialStore {
     fn default() -> Self {
+        #[cfg(debug_assertions)]
+        if let Some(test_id) = std::env::var("QUICKNOTE_TEST_GITEE_VAULT_ID")
+            .ok()
+            .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+        {
+            return Self::new(format!("{DEFAULT_SERVICE}.Test.{}", test_id.simple()));
+        }
         Self::new(DEFAULT_SERVICE)
     }
 }

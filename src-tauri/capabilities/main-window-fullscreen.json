@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window-fullscreen",
+  "description": "QuickNote 主窗口全屏快捷键",
+  "windows": ["main"],
+  "permissions": ["core:window:allow-set-fullscreen"]
+}

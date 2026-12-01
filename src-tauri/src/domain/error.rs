@@ -35,6 +35,8 @@ pub enum ErrorCode {
     AssetNotFound,
     ShortcutConflict,
     SyncNotConfigured,
+    SyncDisabled,
+    SyncPaused,
     CloudProviderNotConfigured,
     CloudAuthRequired,
     CloudAuthStateMismatch,
@@ -44,6 +46,17 @@ pub enum ErrorCode {
     CloudNetworkError,
     CloudUnsupported,
     CloudAccountHasBindings,
+    AiDisabled,
+    AiScopeDenied,
+    AiCredentialMissing,
+    AiAuthenticationFailed,
+    AiBudgetExceeded,
+    AiRateLimited,
+    AiQuotaExceeded,
+    AiNetworkError,
+    AiTimeout,
+    AiProviderError,
+    AiInvalidResponse,
     OperationCancelled,
     IoError,
     InternalError,
@@ -78,6 +91,8 @@ impl ErrorCode {
             ErrorCode::AssetNotFound => "ASSET_NOT_FOUND",
             ErrorCode::ShortcutConflict => "SHORTCUT_CONFLICT",
             ErrorCode::SyncNotConfigured => "SYNC_NOT_CONFIGURED",
+            ErrorCode::SyncDisabled => "SYNC_DISABLED",
+            ErrorCode::SyncPaused => "SYNC_PAUSED",
             ErrorCode::CloudProviderNotConfigured => "CLOUD_PROVIDER_NOT_CONFIGURED",
             ErrorCode::CloudAuthRequired => "CLOUD_AUTH_REQUIRED",
             ErrorCode::CloudAuthStateMismatch => "CLOUD_AUTH_STATE_MISMATCH",
@@ -87,6 +102,17 @@ impl ErrorCode {
             ErrorCode::CloudNetworkError => "CLOUD_NETWORK_ERROR",
             ErrorCode::CloudUnsupported => "CLOUD_UNSUPPORTED",
             ErrorCode::CloudAccountHasBindings => "CLOUD_ACCOUNT_HAS_BINDINGS",
+            ErrorCode::AiDisabled => "AI_DISABLED",
+            ErrorCode::AiScopeDenied => "AI_SCOPE_DENIED",
+            ErrorCode::AiCredentialMissing => "AI_CREDENTIAL_MISSING",
+            ErrorCode::AiAuthenticationFailed => "AI_AUTHENTICATION_FAILED",
+            ErrorCode::AiBudgetExceeded => "AI_BUDGET_EXCEEDED",
+            ErrorCode::AiRateLimited => "AI_RATE_LIMITED",
+            ErrorCode::AiQuotaExceeded => "AI_QUOTA_EXCEEDED",
+            ErrorCode::AiNetworkError => "AI_NETWORK_ERROR",
+            ErrorCode::AiTimeout => "AI_TIMEOUT",
+            ErrorCode::AiProviderError => "AI_PROVIDER_ERROR",
+            ErrorCode::AiInvalidResponse => "AI_INVALID_RESPONSE",
             ErrorCode::OperationCancelled => "OPERATION_CANCELLED",
             ErrorCode::IoError => "IO_ERROR",
             ErrorCode::InternalError => "INTERNAL_ERROR",
@@ -101,6 +127,9 @@ impl ErrorCode {
                 | ErrorCode::GitRepositoryBusy
                 | ErrorCode::CloudNetworkError
                 | ErrorCode::CloudRateLimited
+                | ErrorCode::AiRateLimited
+                | ErrorCode::AiNetworkError
+                | ErrorCode::AiTimeout
         )
     }
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
 import { useEditorAssets } from "@/features/editor/use-editor-assets";
@@ -7,12 +8,17 @@ import MarkdownEditor from "@/features/editor/MarkdownEditor.vue";
 import { normalizeApiError } from "@/services/ipc";
 import { noteService } from "@/services/note.service";
 import { systemService } from "@/services/system.service";
+import { listenForWindowQuit } from "@/services/window-quit";
 import { useNoteSessionStore } from "@/stores/note-session";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { buildQuickNoteTitle } from "./quick-capture-model";
 
-const QUICK_LABEL = "quick-capture";
+const route = useRoute();
+/** 窗口创建时固定的目标工作区；切换主窗口工作区不会改变这里的写入位置。 */
+const targetWorkspaceId = ref<string | null>(
+  typeof route.query.workspaceId === "string" ? route.query.workspaceId : null,
+);
 
 const workspace = useWorkspaceStore();
 const session = useNoteSessionStore();
@@ -28,7 +34,6 @@ let unlistenQuit: (() => void) | null = null;
 let unlistenSync: (() => void) | null = null;
 let unlistenClose: (() => void) | null = null;
 
-const noteTitle = computed(() => session.title || "快速记录");
 const canEdit = computed(() => session.path !== null && !busy.value);
 
 const saveLabel = computed(() => {
@@ -66,6 +71,9 @@ const saveTone = computed(() => {
 const { pasteImageMarkdown, insertClipboardImage, openLink } = useEditorAssets({
   editor,
   notePath: computed(() => session.path),
+  workspaceId: computed(() => targetWorkspaceId.value ?? session.workspaceId),
+  // 旧快记窗口可能在主窗口重定位后继续存活：附件写入必须携带会话根。
+  workspaceRoot: computed(() => session.workspaceRoot),
 });
 
 async function emitWorkspaceChanged() {
@@ -78,12 +86,15 @@ async function emitWorkspaceChanged() {
 }
 
 async function createNoteInternal() {
-  const document = await noteService.create({
-    parentRelativePath: null,
-    title: buildQuickNoteTitle(new Date()),
-    content: "",
-  });
-  const opened = await session.open(document.relativePath);
+  const document = await noteService.create(
+    {
+      parentRelativePath: null,
+      title: buildQuickNoteTitle(new Date()),
+      content: "",
+    },
+    targetWorkspaceId.value,
+  );
+  const opened = await session.open(document.relativePath, targetWorkspaceId.value);
   if (!opened) {
     toast.error(session.saveError?.message ?? "无法打开新的快速记录");
     return;
@@ -95,7 +106,7 @@ async function createNoteInternal() {
 }
 
 async function createNote() {
-  if (busy.value) return;
+  if (busy.value || session.exitLocked) return;
   busy.value = true;
   try {
     await createNoteInternal();
@@ -113,7 +124,9 @@ async function createNote() {
 
 /** 关闭/退出前统一提交表格防抖输入与会话防抖保存。失败时绝不丢弃内容。 */
 async function prepareClose(): Promise<boolean> {
-  flushActiveTableEdit();
+  if (!commitTableInput()) return false;
+  // “保存并关闭/保存并继续”是用户显式保存动作：失败必须阻止关闭，
+  // 不能静默降级为恢复草稿；退出协调仍使用 prepareExit 覆盖所有脏标签。
   const saved = await session.flush();
   if (!saved) {
     const message = session.saveError?.message ?? "存在未保存内容";
@@ -154,15 +167,30 @@ async function openMainWindow() {
 }
 
 async function retrySave() {
+  if (busy.value || session.exitLocked || !commitTableInput()) return;
   const saved = await session.flush();
   if (saved) toast.success("已保存");
   else if (session.saveError) toast.error(session.saveError.message);
 }
 
+function commitTableInput() {
+  if (flushActiveTableEdit() !== false) return true;
+  toast.error("请完成表格单元格编辑后再保存");
+  return false;
+}
+
 function onKeydown(event: KeyboardEvent) {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+  if (
+    !event.defaultPrevented &&
+    !event.isComposing &&
+    event.keyCode !== 229 &&
+    !event.altKey &&
+    !event.shiftKey &&
+    (event.ctrlKey || event.metaKey) &&
+    event.key.toLowerCase() === "s"
+  ) {
     event.preventDefault();
-    void retrySave();
+    if (!event.repeat) void retrySave();
   }
 }
 
@@ -179,12 +207,19 @@ function focusEditorSoon() {
 onMounted(async () => {
   window.addEventListener("keydown", onKeydown);
   window.addEventListener("focus", focusEditor);
-  await workspace.refreshStatus();
-  if (!workspace.configured) {
-    workspaceMissing.value = true;
-    initializing.value = false;
-  } else {
-    await createNote();
+  try {
+    unlistenQuit = await listenForWindowQuit(async () => {
+      if (initializing.value || busy.value) {
+        return { ok: false, message: "快速记录正在处理，请稍后退出" };
+      }
+      const result = await session.prepareExit();
+      return {
+        ok: result.ok,
+        message: result.ok ? undefined : (result.failures[0]?.message ?? "快速记录保存失败"),
+      };
+    }, flushActiveTableEdit);
+  } catch {
+    // 浏览器预览环境没有 Tauri 事件。
   }
 
   try {
@@ -196,22 +231,17 @@ onMounted(async () => {
         focusEditorSoon();
       }
     });
-    unlistenQuit = await listen("quicknote-request-quit", async () => {
-      flushActiveTableEdit();
-      const saved = await session.flush();
-      await systemService.quitReady(
-        QUICK_LABEL,
-        saved,
-        saved ? undefined : (session.saveError?.message ?? "快速记录保存失败"),
-      );
-    });
     unlistenSync = await listen<number>("quicknote-request-sync-flush", async (event) => {
-      flushActiveTableEdit();
-      const saved = await session.flush();
+      const committed = flushActiveTableEdit() !== false;
+      const saved = committed && (await session.flush());
       await systemService.syncFlushReady(
         event.payload,
         saved,
-        saved ? undefined : (session.saveError?.message ?? "快速记录保存失败，已取消同步"),
+        saved
+          ? undefined
+          : committed
+            ? (session.saveError?.message ?? "快速记录保存失败，已取消同步")
+            : "请完成快速记录的表格编辑后重试同步",
       );
     });
   } catch {
@@ -222,12 +252,21 @@ onMounted(async () => {
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     unlistenClose = await getCurrentWindow().onCloseRequested(async (event) => {
       event.preventDefault();
+      if (session.exitLocked) return;
       if (await prepareClose()) {
         await systemService.closeQuickWindow();
       }
     });
   } catch {
     // 浏览器预览环境没有 Tauri 窗口 API。
+  }
+
+  await workspace.refreshStatus();
+  if (!workspace.configured) {
+    workspaceMissing.value = true;
+    initializing.value = false;
+  } else {
+    await createNote();
   }
 });
 
@@ -257,16 +296,13 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div class="quick-title-bar">
-      <h1 class="quick-title">{{ noteTitle }}</h1>
-      <p v-if="session.path" class="quick-path mono" :title="session.path">
-        {{ session.path }}
-      </p>
-    </div>
+    <p v-if="session.path" class="quick-path mono" :title="session.path">
+      {{ session.path }}
+    </p>
 
     <div v-if="workspaceMissing" class="quick-empty">
       <h2>还没有可用的笔记根目录</h2>
-      <p class="muted">请先在主窗口选择本地笔记文件夹，再回到快速记录。</p>
+      <p class="muted">请先在主窗口选择笔记文件夹。</p>
       <div class="quick-empty-actions">
         <button class="btn btn-primary" type="button" @click="openMainWindow">打开主窗口</button>
         <button class="btn" type="button" :disabled="busy" @click="createNote">重新检测</button>
@@ -301,8 +337,10 @@ onBeforeUnmount(() => {
         :key="session.path"
         :model-value="session.content"
         :note-path="session.path"
+        :workspace-id="session.workspaceId"
         mode="inline"
         height="100%"
+        :read-only="session.exitLocked"
         :paste-image="pasteImageMarkdown"
         @update:model-value="session.updateContent"
         @open-link="openLink"
@@ -319,7 +357,6 @@ onBeforeUnmount(() => {
       <button class="btn" type="button" title="插入剪贴板图片" @click="insertClipboardImage">
         粘贴图片
       </button>
-      <span class="quick-hint">Ctrl+S 保存 · Ctrl+点击链接打开 · 自动保存到 Inbox</span>
       <div class="quick-actions">
         <button class="btn" type="button" @click="openMainWindow">打开主窗口</button>
         <button
@@ -392,7 +429,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--color-border);
   border-radius: 999px;
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -422,27 +459,15 @@ onBeforeUnmount(() => {
 .quick-shortcut {
   color: var(--color-text-muted);
   font-family: var(--font-mono);
-  font-size: 10px;
-}
-
-.quick-title-bar {
-  padding: 8px var(--space-4) 4px;
-}
-
-.quick-title {
-  margin: 0;
-  overflow: hidden;
-  font-size: 15px;
-  font-weight: 650;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 12px;
 }
 
 .quick-path {
-  margin: 2px 0 0;
+  margin: 0;
   overflow: hidden;
+  padding: 6px var(--space-4) 2px;
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -460,7 +485,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 6px var(--space-4);
   border-bottom: 1px solid var(--color-border);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .quick-banner.danger {
@@ -509,6 +534,7 @@ onBeforeUnmount(() => {
 
 .quick-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   padding: 8px var(--space-4);
@@ -516,18 +542,12 @@ onBeforeUnmount(() => {
   background: var(--color-surface-muted);
 }
 
-.quick-hint {
-  flex: 1;
-  overflow: hidden;
-  color: var(--color-text-muted);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .quick-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-2);
+  margin-left: auto;
 }
 
 .mono {

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -6,6 +7,13 @@ import path from "node:path";
 
 const CDP_URL = process.env.QUICKNOTE_CDP_URL ?? "http://127.0.0.1:9226";
 const PAGE_MATCH = process.env.QUICKNOTE_PAGE_MATCH ?? "localhost:1420";
+const appData = process.env.QUICKNOTE_CONFIG_DIR;
+assert.ok(appData && path.isAbsolute(appData), "需要专用测试 AppData");
+assert.match(
+  process.env.QUICKNOTE_TEST_GITEE_VAULT_ID ?? "",
+  /^[\da-f-]{32,36}$/i,
+  "需要调试版隔离 Gitee 凭据槽",
+);
 const results = [];
 function record(name, ok, details) {
   results.push({ name, ok, details });
@@ -77,6 +85,8 @@ const invoke = (command, args) =>
     { command, args },
   );
 
+const health = await invoke("system_health_check");
+assert.equal(fs.realpathSync(health.value.configDir), fs.realpathSync(appData));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "quicknote-m5-e2e-"));
 const remote = path.join(temp, "remote.git");
 const workspaceDir = path.join(temp, "notes");
@@ -95,6 +105,8 @@ await page.waitForSelector(".sync-page");
 record("同步中心加载", workspaceSet.ok === true, workspaceSet.value ?? workspaceSet.error);
 
 // 1. Gitee 配置与 Token
+await page.getByRole("button", { name: "启用同步", exact: true }).click();
+await page.getByText("同步已启用", { exact: true }).waitFor();
 await page.getByPlaceholder("https://gitee.com/owner/notes.git").fill(remote);
 await page.getByPlaceholder("Gitee 登录名").fill("e2e-user");
 await page.locator('input[type="password"]').fill("fake-token-m5-e2e");
@@ -278,10 +290,16 @@ const deleted = await waitFor(() => remoteFile(remote, "Inbox/E2E 远端笔记.m
 record("本地删除传播到远端", deleted, {});
 
 // 6. 克隆命令（UI 目录选择器无法在 E2E 中驱动，验证同一命令链路）
-const cloneResult = await invoke("sync_clone_repository", {
-  targetPath: cloneTarget,
-  branch: "main",
-});
+// 上一步同步命令可能仍在释放仓库锁；仅对 GIT_REPOSITORY_BUSY 做短暂重试。
+let cloneResult = null;
+for (let attempt = 0; attempt < 20; attempt += 1) {
+  cloneResult = await invoke("sync_clone_repository", {
+    targetPath: cloneTarget,
+    branch: "main",
+  });
+  if (cloneResult.ok || cloneResult.error?.code !== "GIT_REPOSITORY_BUSY") break;
+  await sleep(500);
+}
 record(
   "克隆远端仓库到空目录",
   cloneResult.ok === true && fs.existsSync(path.join(cloneTarget, "Inbox", "E2E 本地笔记.md")),
@@ -336,11 +354,15 @@ git(conflictWork, ["add", "-A"]);
 git(conflictWork, ["commit", "-m", "two conflicts", "--no-verify"]);
 git(conflictWork, ["push", "origin", "main"]);
 
-await page.getByRole("button", { name: "同步预览" }).click();
-const twoConflicts = await waitFor(
-  async () => (await page.locator(".sync-conflict-item").count()) === 2,
-  { timeout: 20000, label: "两个文件同时冲突" },
-);
+// 上一次同步可能尚未完全释放仓库锁，预览结果会短暂滞后；重新点击预览直到冲突出现。
+let twoConflicts = false;
+for (let attempt = 0; attempt < 4 && !twoConflicts; attempt += 1) {
+  await page.getByRole("button", { name: "同步预览" }).click();
+  twoConflicts = await waitFor(
+    async () => (await page.locator(".sync-conflict-item").count()) === 2,
+    { timeout: 20000, label: "两个文件同时冲突" },
+  );
+}
 const conflictCount = await page.locator(".sync-conflict-item").count();
 record("两个文件同时冲突", twoConflicts && conflictCount === 2, { conflictCount });
 

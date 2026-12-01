@@ -41,15 +41,27 @@ impl GitHubConfig {
             .or_else(|| option_env!("GITHUB_APP_SLUG").map(|value| value.to_string()))
             .unwrap_or_else(|| DEFAULT_APP_SLUG.to_string());
         let (api_base, web_base) = if cfg!(debug_assertions) {
-            let api = std::env::var("QUICKNOTE_GITHUB_API_BASE")
-                .ok()
-                .filter(|value| is_allowed_test_base(value))
-                .unwrap_or_else(|| "https://api.github.com".to_string());
-            let web = std::env::var("QUICKNOTE_GITHUB_WEB_BASE")
-                .ok()
-                .filter(|value| is_allowed_test_base(value))
-                .unwrap_or_else(|| "https://github.com".to_string());
-            (api, web)
+            match (
+                std::env::var_os("QUICKNOTE_GITHUB_API_BASE"),
+                std::env::var_os("QUICKNOTE_GITHUB_WEB_BASE"),
+            ) {
+                (None, None) => (
+                    "https://api.github.com".to_string(),
+                    "https://github.com".to_string(),
+                ),
+                (Some(api), Some(web)) => {
+                    let api = api
+                        .to_str()
+                        .and_then(normalized_test_base)
+                        .ok_or_else(invalid_mock_base)?;
+                    let web = web
+                        .to_str()
+                        .and_then(normalized_test_base)
+                        .ok_or_else(invalid_mock_base)?;
+                    (api, web)
+                }
+                _ => return Err(invalid_mock_base()),
+            }
         } else {
             (
                 "https://api.github.com".to_string(),
@@ -72,8 +84,29 @@ impl GitHubConfig {
     }
 }
 
-fn is_allowed_test_base(value: &str) -> bool {
-    value.starts_with("http://127.0.0.1:") || value.starts_with("http://localhost:")
+fn normalized_test_base(value: &str) -> Option<String> {
+    let url = url::Url::parse(value).ok()?;
+    let loopback = match url.host()? {
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+        url::Host::Domain(host) => host == "localhost",
+    };
+    (loopback
+        && url.scheme() == "http"
+        && url.port().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.as_str().trim_end_matches('/').to_string())
+}
+
+fn invalid_mock_base() -> AppError {
+    AppError::new(
+        ErrorCode::CloudProviderNotConfigured,
+        "GitHub API 和授权测试地址必须同时配置为带端口的本机 HTTP 地址",
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,13 +218,19 @@ pub struct GitHubClient {
 
 impl GitHubClient {
     pub fn new(config: GitHubConfig) -> Result<Self, AppError> {
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
-            .user_agent(GITHUB_USER_AGENT)
-            .build()
-            .map_err(|error| {
-                AppError::internal("初始化 GitHub HTTP 客户端失败").with_details(error.to_string())
-            })?;
+            .user_agent(GITHUB_USER_AGENT);
+        if normalized_test_base(&config.api_base).is_some()
+            && normalized_test_base(&config.web_base).is_some()
+        {
+            builder = builder
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none());
+        }
+        let http = builder.build().map_err(|error| {
+            AppError::internal("初始化 GitHub HTTP 客户端失败").with_details(error.to_string())
+        })?;
         Ok(Self { http, config })
     }
 
@@ -527,6 +566,28 @@ fn http_error(message: &str, status: reqwest::StatusCode, body: &str) -> AppErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_endpoint_requires_an_actual_loopback_origin() {
+        assert_eq!(
+            normalized_test_base("http://127.0.0.1:18921/").as_deref(),
+            Some("http://127.0.0.1:18921")
+        );
+        for invalid in [
+            "http://127.0.0.1:18921@outside.invalid/",
+            "http://user@127.0.0.1:18921/",
+            "http://127.0.0.1:18921/api",
+            "http://127.0.0.1:18921/?query=value",
+            "http://127.0.0.1:18921/#fragment",
+            "http://127.0.0.1/",
+            "https://127.0.0.1:18921/",
+        ] {
+            assert!(
+                normalized_test_base(invalid).is_none(),
+                "accepted {invalid}"
+            );
+        }
+    }
 
     #[test]
     fn maps_repo_permissions_and_visibility() {

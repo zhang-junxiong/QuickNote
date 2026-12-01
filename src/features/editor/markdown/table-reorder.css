@@ -1,0 +1,106 @@
+.cm-table-grid:has(.cm-table-reorder-gutter) {
+  --cm-table-gutter-width: max(2.75rem, 44px);
+  min-width: calc(4rem * var(--cm-table-columns, 1) + var(--cm-table-gutter-width));
+}
+
+.cm-table-grid .cm-table-reorder-gutter {
+  box-sizing: border-box;
+  width: var(--cm-table-gutter-width);
+  vertical-align: middle;
+}
+
+.cm-table-edge-controls {
+  display: flex;
+  min-height: 22px;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.cm-table-grip,
+.cm-table-insert-edge {
+  display: grid;
+  min-width: 20px;
+  min-height: 22px;
+  flex: 0 0 20px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  user-select: none;
+}
+
+.cm-table-grip {
+  cursor: grab;
+  touch-action: none;
+}
+
+.cm-table-insert-edge {
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+}
+
+.cm-table-grid tr:is(:hover, :focus-within) > .cm-table-reorder-gutter .cm-table-insert-edge,
+.cm-table-grid th[data-table-column]:is(:hover, :focus-within) .cm-table-insert-edge,
+.cm-table-insert-edge:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .cm-table-insert-edge {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.cm-table-grip::before {
+  width: 12px;
+  height: 6px;
+  background: radial-gradient(circle, currentColor 1px, transparent 1.2px) 0 0 / 4px 3px;
+  content: "";
+}
+
+.cm-table-grip-row::before {
+  transform: rotate(90deg);
+}
+
+.cm-table-grip:hover,
+.cm-table-grip:focus-visible,
+.cm-table-insert-edge:hover,
+.cm-table-insert-edge:focus-visible {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.cm-table-grip:disabled,
+.cm-table-insert-edge:disabled {
+  visibility: hidden;
+}
+
+.cm-table-reordering,
+.cm-table-reordering :is(.cm-table-grip, .cm-table-cell) {
+  cursor: grabbing;
+}
+
+.cm-table-reorder-row-before > :is(th, td) {
+  box-shadow: inset 0 2px var(--color-accent);
+}
+
+.cm-table-reorder-row-after > :is(th, td) {
+  box-shadow: inset 0 -2px var(--color-accent);
+}
+
+.cm-table-reorder-column-before {
+  box-shadow: inset 2px 0 var(--color-accent);
+}
+
+.cm-table-reorder-column-after {
+  box-shadow: inset -2px 0 var(--color-accent);
+}

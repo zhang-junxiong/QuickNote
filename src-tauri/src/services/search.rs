@@ -1,21 +1,33 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
-use crate::domain::dto::{SearchHit, MAX_NOTE_BYTES};
+use crate::domain::dto::{
+    SearchContentMatch, SearchDisplayMatch, SearchHit, SearchOptions, MAX_NOTE_BYTES,
+};
 use crate::domain::error::AppError;
 use crate::filesystem::atomic;
 use crate::filesystem::paths::{display_path, validate_relative, WorkspaceRoot};
 use crate::services::notes::is_markdown;
-use crate::services::storage::workspace_hash;
 use crate::services::workspace::{format_system_time, scan};
 
 const INDEX_VERSION: u32 = 1;
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
+const MAX_EXPRESSION_BYTES: usize = 4 * 1024;
+const MAX_REGEX_SIZE: usize = 2 * 1024 * 1024;
+const MAX_REGEX_CANDIDATES: usize = 32_768;
+const MAX_EXACT_MATCH_BYTES: usize = 64 * 1024;
+const MAX_SNIPPET_MATCH_BYTES: usize = 240;
+/// 外部修改的刷新间隔。应用内写入会调用 `invalidate` 立即生效；
+/// 这里只抑制连续输入搜索时的全盘扫描。
+const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -26,6 +38,9 @@ struct IndexEntry {
     modified_at: Option<String>,
     modified_ns: u64,
     size: u64,
+    /// 查询时复用的小写副本，避免每次输入都对全部正文重新分配。
+    #[serde(skip)]
+    lowered: OnceLock<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,19 +61,22 @@ impl Default for SearchIndex {
     }
 }
 
-fn cache() -> &'static Mutex<HashMap<String, SearchIndex>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, SearchIndex>>> = OnceLock::new();
+struct CachedIndex {
+    index: SearchIndex,
+    last_refresh: Option<Instant>,
+}
+
+fn cache() -> &'static Mutex<HashMap<String, CachedIndex>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedIndex>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn index_path(data_dir: &Path, root: &WorkspaceRoot) -> std::path::PathBuf {
-    data_dir
-        .join("index")
-        .join(format!("{}.json", workspace_hash(root)))
+fn index_path(data_dir: &Path, partition: &str) -> std::path::PathBuf {
+    data_dir.join("index").join(format!("{partition}.json"))
 }
 
-fn load_from_disk(data_dir: &Path, root: &WorkspaceRoot) -> SearchIndex {
-    let path = index_path(data_dir, root);
+fn load_from_disk(data_dir: &Path, partition: &str, root: &WorkspaceRoot) -> SearchIndex {
+    let path = index_path(data_dir, partition);
     let Ok(text) = std::fs::read_to_string(&path) else {
         return SearchIndex::default();
     };
@@ -80,11 +98,11 @@ fn load_from_disk(data_dir: &Path, root: &WorkspaceRoot) -> SearchIndex {
     }
 }
 
-fn persist(data_dir: &Path, root: &WorkspaceRoot, index: &SearchIndex) -> Result<(), AppError> {
+fn persist(data_dir: &Path, partition: &str, index: &SearchIndex) -> Result<(), AppError> {
     let text = serde_json::to_string(index).map_err(|error| {
         AppError::internal("搜索索引序列化失败").with_details(error.to_string())
     })?;
-    atomic::write_atomic(&index_path(data_dir, root), text.as_bytes())
+    atomic::write_atomic(&index_path(data_dir, partition), text.as_bytes())
 }
 
 /// 按文件修改时间与大小增量刷新索引。返回是否有变化。
@@ -145,6 +163,7 @@ fn refresh(index: &mut SearchIndex, root: &WorkspaceRoot) -> bool {
             modified_at: metadata.modified().ok().map(format_system_time),
             modified_ns,
             size: metadata.len(),
+            lowered: OnceLock::new(),
         });
         changed = true;
     }
@@ -161,38 +180,165 @@ fn refresh(index: &mut SearchIndex, root: &WorkspaceRoot) -> bool {
 fn with_index<T>(
     data_dir: &Path,
     root: &WorkspaceRoot,
+    partition: &str,
     action: impl FnOnce(&SearchIndex) -> T,
 ) -> Result<T, AppError> {
-    let key = workspace_hash(root);
+    let key = partition.to_string();
+    let current_root = display_path(root.path());
     let mut guard = cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !guard.contains_key(&key) {
-        let loaded = load_from_disk(data_dir, root);
-        guard.insert(key.clone(), loaded);
+    let root_changed = guard
+        .get(&key)
+        .map(|cached| !cached.index.root.eq_ignore_ascii_case(&current_root))
+        .unwrap_or(false);
+    if !guard.contains_key(&key) || root_changed {
+        // 同一分区只服务一个工作区根；根变化时必须丢弃内存索引并重新校验磁盘副本。
+        guard.insert(
+            key.clone(),
+            CachedIndex {
+                index: load_from_disk(data_dir, partition, root),
+                last_refresh: None,
+            },
+        );
     }
-    let index = guard.get_mut(&key).expect("索引已插入");
-    if refresh(index, root) {
-        if let Err(error) = persist(data_dir, root, index) {
-            log::warn!("搜索索引写入失败：{error}");
+    let cached = guard.get_mut(&key).expect("索引已插入");
+    let due = cached
+        .last_refresh
+        .map(|last| last.elapsed() >= REFRESH_INTERVAL)
+        .unwrap_or(true);
+    if due {
+        cached.last_refresh = Some(Instant::now());
+        if refresh(&mut cached.index, root) {
+            if let Err(error) = persist(data_dir, partition, &cached.index) {
+                log::warn!("搜索索引写入失败：{error}");
+            }
         }
     }
-    Ok(action(index))
+    Ok(action(&cached.index))
+}
+
+enum Matcher {
+    Legacy(String),
+    Advanced { pattern: Regex, whole_word: bool },
+}
+
+impl Matcher {
+    fn new(keyword: &str, options: SearchOptions) -> Result<Self, AppError> {
+        if !options.case_sensitive && !options.whole_word && !options.regexp {
+            return Ok(Self::Legacy(keyword.to_lowercase()));
+        }
+        if keyword.len() > MAX_EXPRESSION_BYTES {
+            return Err(AppError::invalid_argument("高级搜索内容不能超过 4 KiB"));
+        }
+        let expression = if options.regexp {
+            Cow::Borrowed(keyword)
+        } else {
+            Cow::Owned(regex::escape(keyword))
+        };
+        let pattern = RegexBuilder::new(&expression)
+            .case_insensitive(!options.case_sensitive)
+            .multi_line(true)
+            .size_limit(MAX_REGEX_SIZE)
+            .dfa_size_limit(MAX_REGEX_SIZE)
+            .nest_limit(64)
+            .build()
+            .map_err(expression_error)?;
+        Ok(Self::Advanced {
+            pattern,
+            whole_word: options.whole_word,
+        })
+    }
+
+    fn first(&self, text: &str) -> Result<Option<Range<usize>>, AppError> {
+        match self {
+            Self::Legacy(needle) => Ok(text.find(needle).map(|from| from..from + needle.len())),
+            Self::Advanced {
+                pattern,
+                whole_word,
+            } => {
+                for (index, matched) in pattern.find_iter(text).enumerate() {
+                    if index >= MAX_REGEX_CANDIDATES {
+                        return Err(AppError::invalid_argument(
+                            "表达式产生过多空匹配或候选匹配，请缩小搜索范围或修改表达式",
+                        ));
+                    }
+                    if !matched.is_empty() && (!whole_word || is_whole_word(text, matched.range()))
+                    {
+                        return Ok(Some(matched.range()));
+                    }
+                }
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn expression_error(error: regex::Error) -> AppError {
+    match error {
+        regex::Error::CompiledTooBig(_) => {
+            AppError::invalid_argument("正则表达式过于复杂，请简化后重试")
+        }
+        regex::Error::Syntax(message) => {
+            let reason = message.lines().last().unwrap_or("");
+            let description = if reason.contains("look-around") {
+                "不支持正则表达式的前瞻或后顾，请改用分组或普通匹配"
+            } else if reason.contains("backreference") {
+                "不支持正则表达式的反向引用，请改用普通匹配"
+            } else if reason.contains("nest limit") {
+                "正则表达式嵌套层数过多，请简化后重试"
+            } else if reason.contains("unclosed") {
+                "正则表达式中的分组或字符类未闭合"
+            } else {
+                "正则表达式无效，请检查括号、转义符和量词"
+            };
+            AppError::invalid_argument(description)
+        }
+        _ => AppError::invalid_argument("无法解析正则表达式，请检查语法"),
+    }
+}
+
+fn is_whole_word(text: &str, range: Range<usize>) -> bool {
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    let word = WORD.get_or_init(|| Regex::new(r"\A\w\z").expect("合法 Unicode 字符类"));
+    let is_word = |character: Option<char>| {
+        character.is_some_and(|value| word.is_match(value.encode_utf8(&mut [0; 4])))
+    };
+    let matched = &text[range.clone()];
+    !(is_word(text[..range.start].chars().next_back()) && is_word(matched.chars().next())
+        || is_word(matched.chars().next_back()) && is_word(text[range.end..].chars().next()))
+}
+
+fn editor_source(text: &str) -> Cow<'_, str> {
+    if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+struct Candidate<'a> {
+    entry: &'a IndexEntry,
+    title: Option<Range<usize>>,
+    body: Option<Range<usize>>,
 }
 
 /// 标题与正文搜索。中文使用子串匹配，不依赖分词器。
 pub fn query(
     data_dir: &Path,
     root: &WorkspaceRoot,
+    partition: &str,
     query: &str,
     folder_relative_path: Option<&str>,
     limit: Option<u32>,
+    options: SearchOptions,
 ) -> Result<Vec<SearchHit>, AppError> {
-    let keyword = query.trim();
+    let keyword = if options.regexp { query } else { query.trim() };
     if keyword.is_empty() {
         return Ok(Vec::new());
     }
-    let needle = keyword.to_lowercase();
+    let matcher = Matcher::new(keyword, options)?;
+    let advanced = matches!(matcher, Matcher::Advanced { .. });
     let limit = limit
         .map(|value| value as usize)
         .unwrap_or(DEFAULT_LIMIT)
@@ -205,89 +351,250 @@ pub fn query(
     }
     let prefix = folder.as_ref().map(|folder| format!("{folder}/"));
 
-    with_index(data_dir, root, |index| {
-        let mut hits: Vec<(SearchHit, u64)> = Vec::new();
+    with_index(data_dir, root, partition, |index| {
+        let mut candidates = Vec::new();
         for entry in &index.entries {
             if let Some(prefix) = &prefix {
                 if !entry.relative_path.starts_with(prefix.as_str()) {
                     continue;
                 }
             }
-            let title_lower = entry.title.to_lowercase();
-            let text_lower = entry.text.to_lowercase();
-            let match_in_title = title_lower.contains(&needle);
-            let content_position = text_lower.find(&needle);
-
-            if !match_in_title && content_position.is_none() {
-                continue;
-            }
-
-            let snippet = match content_position {
-                Some(position) => make_snippet(&text_lower, position, needle.len()),
-                None => make_snippet(&text_lower, 0, 0),
+            let (title, body) = if advanced {
+                (
+                    matcher.first(&entry.title)?,
+                    matcher.first(&editor_source(&entry.text))?,
+                )
+            } else {
+                (
+                    matcher.first(&entry.title.to_lowercase())?,
+                    matcher.first(entry.lowered.get_or_init(|| entry.text.to_lowercase()))?,
+                )
             };
-            hits.push((
-                SearchHit {
-                    relative_path: entry.relative_path.clone(),
-                    title: entry.title.clone(),
-                    snippet,
-                    modified_at: entry.modified_at.clone(),
-                    match_in_title,
-                },
-                entry.modified_ns,
-            ));
+            if title.is_some() || body.is_some() {
+                candidates.push(Candidate { entry, title, body });
+            }
         }
 
-        hits.sort_by(|left, right| {
+        candidates.sort_by(|left, right| {
             right
-                .0
-                .match_in_title
-                .cmp(&left.0.match_in_title)
-                .then_with(|| right.1.cmp(&left.1))
+                .title
+                .is_some()
+                .cmp(&left.title.is_some())
+                .then_with(|| right.entry.modified_ns.cmp(&left.entry.modified_ns))
                 .then_with(|| {
-                    left.0
+                    left.entry
                         .title
                         .to_lowercase()
-                        .cmp(&right.0.title.to_lowercase())
+                        .cmp(&right.entry.title.to_lowercase())
                 })
         });
-        hits.into_iter().take(limit).map(|(hit, _)| hit).collect()
-    })
+        let mut hits = Vec::new();
+        for candidate in candidates {
+            if let Some(hit) = build_hit(candidate, advanced)? {
+                hits.push(hit);
+                if hits.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(hits)
+    })?
+}
+
+fn build_hit(candidate: Candidate<'_>, advanced: bool) -> Result<Option<SearchHit>, AppError> {
+    let Candidate { entry, title, body } = candidate;
+    let match_in_title = title.is_some();
+    let (snippet, snippet_match, title_match, content_match) = if advanced {
+        let source = editor_source(&entry.text);
+        if body
+            .as_ref()
+            .is_some_and(|range| range.len() > MAX_EXACT_MATCH_BYTES)
+        {
+            return Err(AppError::invalid_argument(
+                "单次匹配的正文超过 64 KiB，请改用更具体的搜索表达式",
+            ));
+        }
+        let (snippet, snippet_match) = advanced_snippet(&source, body.as_ref());
+        let title_match = title.map(|range| {
+            let from = entry.title[..range.start].encode_utf16().count();
+            SearchDisplayMatch {
+                from,
+                to: from + entry.title[range].encode_utf16().count(),
+            }
+        });
+        (
+            snippet,
+            snippet_match,
+            title_match,
+            body.map(|range| editor_match(&source, range)),
+        )
+    } else {
+        let range = body.and_then(|range| original_match_range(&entry.text, range));
+        if !match_in_title && range.is_none() {
+            return Ok(None);
+        }
+        let (position, length) = range.as_ref().map_or((0, 0), |r| (r.start, r.len()));
+        (
+            make_snippet(&entry.text, position, length),
+            None,
+            None,
+            range.map(|range| editor_match(&entry.text, range)),
+        )
+    };
+    Ok(Some(SearchHit {
+        relative_path: entry.relative_path.clone(),
+        title: entry.title.clone(),
+        snippet,
+        modified_at: entry.modified_at.clone(),
+        match_in_title,
+        content_match,
+        title_match,
+        snippet_match,
+    }))
+}
+
+fn original_match_range(source: &str, lowercase: Range<usize>) -> Option<Range<usize>> {
+    if source
+        .as_bytes()
+        .get(..lowercase.end)
+        .is_some_and(|prefix| prefix.is_ascii())
+    {
+        return Some(lowercase);
+    }
+
+    let mut start = None;
+    let mut lower_end = 0;
+    for (source_start, character) in source.char_indices() {
+        // str::to_lowercase may choose the contextual Greek final sigma, but
+        // both lowercase sigmas occupy the same number of bytes. Expansions
+        // such as İ -> i + combining dot still map to one authored scalar.
+        lower_end += character.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if start.is_none() && lowercase.start < lower_end {
+            start = Some(source_start);
+        }
+        if lowercase.end <= lower_end {
+            return start.map(|start| start..source_start + character.len_utf8());
+        }
+    }
+    None
+}
+
+fn editor_match(source: &str, range: Range<usize>) -> SearchContentMatch {
+    let before = &source[..range.start];
+    let removed_returns = before
+        .as_bytes()
+        .windows(2)
+        .filter(|pair| *pair == b"\r\n")
+        .count();
+    let from = before.encode_utf16().count() - removed_returns;
+    let matched = &source[range];
+    let text = if matched.contains('\r') {
+        matched.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        matched.to_owned()
+    };
+    SearchContentMatch {
+        from,
+        to: from + text.encode_utf16().count(),
+        text,
+    }
 }
 
 /// 强制丢弃内存与磁盘索引并重建。索引损坏时也可调用。
-pub fn rebuild(data_dir: &Path, root: &WorkspaceRoot) -> Result<usize, AppError> {
-    let key = workspace_hash(root);
+pub fn rebuild(data_dir: &Path, root: &WorkspaceRoot, partition: &str) -> Result<usize, AppError> {
+    let key = partition.to_string();
     let mut guard = cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.insert(key.clone(), SearchIndex::default());
-    let index = guard.get_mut(&key).expect("索引已插入");
-    refresh(index, root);
-    persist(data_dir, root, index)?;
-    Ok(index.entries.len())
+    guard.insert(
+        key.clone(),
+        CachedIndex {
+            index: SearchIndex::default(),
+            last_refresh: None,
+        },
+    );
+    let cached = guard.get_mut(&key).expect("索引已插入");
+    refresh(&mut cached.index, root);
+    cached.last_refresh = Some(Instant::now());
+    persist(data_dir, partition, &cached.index)?;
+    Ok(cached.index.entries.len())
 }
 
-fn make_snippet(lowered: &str, position: usize, match_len: usize) -> String {
-    if lowered.is_empty() {
+fn make_snippet(source: &str, position: usize, match_len: usize) -> String {
+    if source.is_empty() {
         return String::new();
     }
-    let start = floor_char_boundary(lowered, position.saturating_sub(60));
-    let end = ceil_char_boundary(lowered, (position + match_len + 90).min(lowered.len()));
-    let slice = &lowered[start..end];
+    let start = floor_char_boundary(source, position.saturating_sub(60));
+    let end = ceil_char_boundary(source, (position + match_len + 90).min(source.len()));
+    let slice = &source[start..end];
     let compact = slice.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut snippet = String::new();
     if start > 0 {
         snippet.push('…');
     }
     snippet.push_str(&compact);
-    if end < lowered.len() {
+    if end < source.len() {
         snippet.push('…');
     }
     if snippet.is_empty() {
         snippet = "（空笔记）".to_string();
     }
     snippet
+}
+
+fn advanced_snippet(
+    source: &str,
+    matched: Option<&Range<usize>>,
+) -> (String, Option<SearchDisplayMatch>) {
+    let Some(matched) = matched else {
+        return (make_snippet(source, 0, 0), None);
+    };
+    let start = floor_char_boundary(source, matched.start.saturating_sub(60));
+    let end = if matched.len() > MAX_SNIPPET_MATCH_BYTES {
+        floor_char_boundary(source, matched.start + MAX_SNIPPET_MATCH_BYTES)
+    } else {
+        ceil_char_boundary(source, (matched.end + 90).min(source.len()))
+    };
+    let mut snippet = String::new();
+    let mut units = 0;
+    if start > 0 {
+        snippet.push('…');
+        units += 1;
+    }
+    let mut highlight: Option<SearchDisplayMatch> = None;
+    let mut append = |character: char, authored: Range<usize>| {
+        let from = units;
+        snippet.push(character);
+        units += character.len_utf16();
+        if authored.start < matched.end && matched.start < authored.end {
+            highlight
+                .get_or_insert(SearchDisplayMatch { from, to: units })
+                .to = units;
+        }
+    };
+    let mut whitespace = None;
+    let mut has_text = false;
+    for (offset, character) in source[start..end].char_indices() {
+        let at = start + offset;
+        if character.is_whitespace() {
+            whitespace.get_or_insert(at);
+            continue;
+        }
+        if let Some(first) = whitespace.take() {
+            if has_text {
+                append(' ', first..at);
+            }
+        }
+        append(character, at..at + character.len_utf8());
+        has_text = true;
+    }
+    if end < source.len() {
+        snippet.push('…');
+    }
+    if snippet.is_empty() {
+        snippet = "（空笔记）".to_string();
+    }
+    (snippet, highlight)
 }
 
 fn floor_char_boundary(text: &str, mut index: usize) -> usize {
@@ -305,8 +612,8 @@ fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
 }
 
 /// 供后端内部在保存/删除后使缓存失效（磁盘索引会在下次查询时按 mtime 刷新）。
-pub fn invalidate(root: &WorkspaceRoot) {
-    let key = workspace_hash(root);
+pub fn invalidate(partition: &str) {
+    let key = partition.to_string();
     let mut guard = cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -327,6 +634,29 @@ mod tests {
         (workspace, data, root)
     }
 
+    fn partition() -> String {
+        crate::services::storage::workspace_partition("test-workspace")
+    }
+
+    fn query(
+        data_dir: &Path,
+        root: &WorkspaceRoot,
+        key: &str,
+        query: &str,
+        folder: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<SearchHit>, AppError> {
+        super::query(
+            data_dir,
+            root,
+            key,
+            query,
+            folder,
+            limit,
+            SearchOptions::default(),
+        )
+    }
+
     #[test]
     fn searches_chinese_title_and_content() {
         let (workspace, data, root) = setup();
@@ -342,15 +672,326 @@ mod tests {
         )
         .expect("写入英文笔记");
 
-        let hits = query(data.path(), &root, "中文全文", None, None).expect("搜索正文");
+        let hits =
+            query(data.path(), &root, &partition(), "中文全文", None, None).expect("搜索正文");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].relative_path, "工作/周报.md");
         assert!(hits[0].snippet.contains("中文全文"));
         assert!(!hits[0].match_in_title);
 
-        let title_hits = query(data.path(), &root, "周报", None, None).expect("搜索标题");
+        let title_hits =
+            query(data.path(), &root, &partition(), "周报", None, None).expect("搜索标题");
         assert_eq!(title_hits.len(), 1);
         assert!(title_hits[0].match_in_title);
+        assert_eq!(title_hits[0].content_match.as_ref().unwrap().text, "周报");
+    }
+
+    #[test]
+    fn result_uses_authored_first_match_and_editor_utf16_offsets() {
+        let (workspace, data, root) = setup();
+        let prefix = "\u{feff}# Heading\r\n😄 First\rSecond\r\nFound ";
+        fs::write(
+            workspace.path().join("report.md"),
+            format!("{prefix}MiXeD Case\r\nAnd another mixed case"),
+        )
+        .unwrap();
+        let hits = query(data.path(), &root, &partition(), "mixed case", None, None).unwrap();
+        assert_eq!(hits.len(), 1);
+        let match_position = hits[0].content_match.as_ref().unwrap();
+        let before = "\u{feff}# Heading\n😄 First\nSecond\nFound ";
+        assert_eq!(match_position.from, before.encode_utf16().count());
+        assert_eq!(match_position.to - match_position.from, 10);
+        assert_eq!(match_position.text, "MiXeD Case");
+        assert!(hits[0].snippet.contains("Found MiXeD Case"));
+        assert!(hits[0].snippet.contains("And another mixed case"));
+        let json = serde_json::to_value(&hits[0]).unwrap();
+        assert_eq!(
+            json["contentMatch"],
+            serde_json::json!({
+                "from": match_position.from,
+                "to": match_position.to,
+                "text": "MiXeD Case",
+            }),
+        );
+    }
+
+    #[test]
+    fn preserves_literal_case_folding_and_maps_expanded_or_shorter_unicode_scalars() {
+        let (workspace, data, root) = setup();
+        let source = "😄 前İz KELVIN needle.* ΟΣ 后";
+        fs::write(workspace.path().join("unicode.md"), source).unwrap();
+        for (keyword, authored) in [
+            ("i", "İ"),
+            ("\u{307}z", "İz"),
+            ("kelvin", "KELVIN"),
+            ("needle.*", "needle.*"),
+            ("ος", "ΟΣ"),
+            ("ς", "Σ"),
+        ] {
+            let hits = query(data.path(), &root, &partition(), keyword, None, None).unwrap();
+            assert_eq!(hits.len(), 1, "{keyword:?}");
+            let position = hits[0].content_match.as_ref().unwrap();
+            let byte_start = source.find(authored).unwrap();
+            assert_eq!(position.from, source[..byte_start].encode_utf16().count());
+            assert_eq!(position.to - position.from, authored.encode_utf16().count());
+            assert_eq!(position.text, authored);
+            assert!(hits[0].snippet.contains(authored));
+        }
+        assert!(
+            query(data.path(), &root, &partition(), "needle.+", None, None)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn multiline_literal_keeps_exact_normalized_text_in_the_jump_range() {
+        let (workspace, data, root) = setup();
+        fs::write(
+            workspace.path().join("mixed.md"),
+            "Start only\r\nA\r\nb\rC\r\nTail",
+        )
+        .unwrap();
+        let hits = query(data.path(), &root, &partition(), "a\r\nB\rc", None, None).unwrap();
+        assert_eq!(hits.len(), 1);
+        let position = hits[0].content_match.as_ref().unwrap();
+        assert_eq!(position.from, "Start only\n".len());
+        assert_eq!(position.to, position.from + 5);
+        assert_eq!(position.text, "A\nb\nC");
+        assert_eq!(hits[0].snippet, "Start only A b C Tail");
+    }
+
+    fn utf16_slice(source: &str, from: usize, to: usize) -> String {
+        let wide: Vec<_> = source.encode_utf16().collect();
+        String::from_utf16(&wide[from..to]).unwrap()
+    }
+
+    #[test]
+    fn advanced_literal_preserves_case_regex_punctuation_and_exact_preview_intervals() {
+        let (workspace, data, root) = setup();
+        fs::write(
+            workspace.path().join("🧪 API[1].md"),
+            "🧪 api[1] wrong case\r\nAPI[1] 正确；API1 不匹配",
+        )
+        .unwrap();
+        let options: SearchOptions = serde_json::from_str(r#"{"caseSensitive":true}"#).unwrap();
+        assert!(!options.whole_word && !options.regexp);
+        assert!(serde_json::from_str::<SearchOptions>(r#"{"caseSensitive":42}"#).is_err());
+        let hits = super::query(
+            data.path(),
+            &root,
+            &partition(),
+            " API[1] ",
+            None,
+            None,
+            options,
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        let serialized = serde_json::to_value(hit).unwrap();
+        assert_eq!(
+            serialized["titleMatch"],
+            serde_json::json!({ "from": 3, "to": 9 })
+        );
+        let snippet = hit.snippet_match.as_ref().unwrap();
+        assert_eq!(
+            utf16_slice(&hit.snippet, snippet.from, snippet.to),
+            "API[1]"
+        );
+        assert_eq!(hit.content_match.as_ref().unwrap().text, "API[1]");
+        assert!(hit.snippet.contains("api[1] wrong case"));
+        let legacy_hits = query(data.path(), &root, &partition(), " API[1] ", None, None).unwrap();
+        let legacy = &legacy_hits[0];
+        assert_eq!(legacy.content_match.as_ref().unwrap().text, "api[1]");
+        assert!(legacy.title_match.is_none() && legacy.snippet_match.is_none());
+    }
+
+    #[test]
+    fn whole_word_keeps_cjk_and_combining_marks_and_combines_with_regular_expressions() {
+        let (workspace, data, root) = setup();
+        fs::write(
+            workspace.path().join("word.md"),
+            "系统设置 系统，Cafe\u{301} Cafe; aAPI10, APi20, API30下一段, API40!",
+        )
+        .unwrap();
+        let word = SearchOptions {
+            whole_word: true,
+            ..SearchOptions::default()
+        };
+        for (query, prefix, target) in [
+            ("系统", "系统设置 ", "系统"),
+            ("Cafe", "系统设置 系统，Cafe\u{301} ", "Cafe"),
+        ] {
+            let hits =
+                super::query(data.path(), &root, &partition(), query, None, None, word).unwrap();
+            let range = hits[0].content_match.as_ref().unwrap();
+            assert_eq!(range.from, prefix.encode_utf16().count());
+            assert_eq!(range.text, target);
+        }
+        let hits = super::query(
+            data.path(),
+            &root,
+            &partition(),
+            r"API[0-9]+",
+            None,
+            None,
+            SearchOptions {
+                case_sensitive: true,
+                whole_word: true,
+                regexp: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(hits[0].content_match.as_ref().unwrap().text, "API40");
+    }
+
+    #[test]
+    fn advanced_regex_matches_normalized_multiline_text_and_collapsed_snippet() {
+        let (workspace, data, root) = setup();
+        fs::write(
+            workspace.path().join("multiline.md"),
+            "🧪 before\r\nBEGIN\r\n\tMiXeD 🧷\rEND\r\nafter",
+        )
+        .unwrap();
+        let options = SearchOptions {
+            regexp: true,
+            ..SearchOptions::default()
+        };
+        let hits = super::query(
+            data.path(),
+            &root,
+            &partition(),
+            r"^begin\n.*\nend$",
+            None,
+            None,
+            options,
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        let body = hit.content_match.as_ref().unwrap();
+        assert_eq!(body.from, "🧪 before\n".encode_utf16().count());
+        assert_eq!(
+            body.to - body.from,
+            "BEGIN\n\tMiXeD 🧷\nEND".encode_utf16().count()
+        );
+        assert_eq!(body.text, "BEGIN\n\tMiXeD 🧷\nEND");
+        let display = hit.snippet_match.as_ref().unwrap();
+        assert_eq!(
+            utf16_slice(&hit.snippet, display.from, display.to),
+            "BEGIN MiXeD 🧷 END"
+        );
+        assert!(super::query(
+            data.path(),
+            &root,
+            &partition(),
+            r"^$|^",
+            None,
+            None,
+            options
+        )
+        .unwrap()
+        .is_empty());
+        fs::write(workspace.path().join("nonzero.md"), "START-END").unwrap();
+        invalidate(&partition());
+        assert!(super::query(
+            data.path(),
+            &root,
+            &partition(),
+            r"^|END",
+            None,
+            None,
+            options
+        )
+        .unwrap()
+        .iter()
+        .any(|hit| hit
+            .content_match
+            .as_ref()
+            .is_some_and(|target| target.text == "END")));
+    }
+
+    #[test]
+    fn validates_regex_diagnostics_and_bounds_query_matches_and_snippets() {
+        let (workspace, data, root) = setup();
+        let options = SearchOptions {
+            regexp: true,
+            ..SearchOptions::default()
+        };
+        for (invalid, reason) in [("(", "未闭合"), ("x(?=y)", "前瞻"), (r"(x)\1", "反向引用")]
+        {
+            let error = super::query(
+                data.path(),
+                &root,
+                &partition(),
+                invalid,
+                None,
+                None,
+                options,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+            assert!(error.message.contains(reason), "{error:?}");
+        }
+        assert_eq!(
+            Matcher::new(&"x".repeat(MAX_EXPRESSION_BYTES + 1), options)
+                .err()
+                .unwrap()
+                .code,
+            ErrorCode::InvalidArgument
+        );
+        let text = format!("S{}E after", "🧪".repeat(1024));
+        fs::write(workspace.path().join("bounds.md"), &text).unwrap();
+        let hits = super::query(
+            data.path(),
+            &root,
+            &partition(),
+            r"S[^\s]+E",
+            None,
+            Some(1),
+            options,
+        )
+        .unwrap();
+        let hit = &hits[0];
+        assert_eq!(
+            hit.content_match.as_ref().unwrap().text,
+            text.strip_suffix(" after").unwrap()
+        );
+        assert!(hit.snippet.len() <= MAX_SNIPPET_MATCH_BYTES + '…'.len_utf8());
+        assert!(hit.snippet.ends_with('…'));
+        let display = hit.snippet_match.as_ref().unwrap();
+        assert_eq!(
+            utf16_slice(&hit.snippet, display.from, display.to),
+            hit.snippet.trim_end_matches('…')
+        );
+
+        fs::write(
+            workspace.path().join("bounds.md"),
+            format!("S{}E", "x".repeat(MAX_EXACT_MATCH_BYTES)),
+        )
+        .unwrap();
+        invalidate(&partition());
+        let error = super::query(
+            data.path(),
+            &root,
+            &partition(),
+            "S.+E",
+            None,
+            None,
+            options,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("64 KiB"));
+        let pattern = Matcher::new("x*", options).unwrap();
+        assert_eq!(
+            pattern
+                .first(&"y".repeat(MAX_REGEX_CANDIDATES + 1))
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidArgument
+        );
     }
 
     #[test]
@@ -361,22 +1002,30 @@ mod tests {
         fs::write(workspace.path().join("甲").join("计划.md"), "内容包含预算").expect("写入");
         fs::write(workspace.path().join("乙").join("预算表.md"), "其他内容").expect("写入");
 
-        let hits = query(data.path(), &root, "预算", Some("甲"), None).expect("按文件夹搜索");
+        let hits = query(data.path(), &root, &partition(), "预算", Some("甲"), None)
+            .expect("按文件夹搜索");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].relative_path, "甲/计划.md");
 
-        let all = query(data.path(), &root, "预算", None, None).expect("全部搜索");
+        let all = query(data.path(), &root, &partition(), "预算", None, None).expect("全部搜索");
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].relative_path, "乙/预算表.md", "标题命中应优先");
+        assert!(all[0].content_match.is_none());
+        assert!(serde_json::to_value(&all[0])
+            .unwrap()
+            .get("contentMatch")
+            .is_none());
+        assert_eq!(all[1].content_match.as_ref().unwrap().text, "预算");
     }
 
     #[test]
     fn reindexes_after_file_change_and_corruption() {
         let (workspace, data, root) = setup();
+        let key = partition();
         let path = workspace.path().join("a.md");
         fs::write(&path, "初始内容").expect("写入");
         assert_eq!(
-            query(data.path(), &root, "初始内容", None, None)
+            query(data.path(), &root, &key, "初始内容", None, None)
                 .expect("首次搜索")
                 .len(),
             1
@@ -384,24 +1033,26 @@ mod tests {
 
         std::thread::sleep(Duration::from_millis(12));
         fs::write(&path, "更新后的内容").expect("更新");
-        assert!(query(data.path(), &root, "初始内容", None, None)
+        // 应用内保存/删除会调用 invalidate；外部修改最迟在刷新间隔后的下一次查询生效。
+        invalidate(&key);
+        assert!(query(data.path(), &root, &key, "初始内容", None, None)
             .expect("旧词搜索")
             .is_empty());
         assert_eq!(
-            query(data.path(), &root, "更新后", None, None)
+            query(data.path(), &root, &key, "更新后", None, None)
                 .expect("新词搜索")
                 .len(),
             1
         );
 
         // 损坏磁盘索引后，重建应恢复可用。
-        let index_file = index_path(data.path(), &root);
+        let index_file = index_path(data.path(), &key);
         fs::write(&index_file, "{broken").expect("损坏索引");
-        invalidate(&root);
-        let rebuilt = rebuild(data.path(), &root).expect("重建索引");
+        invalidate(&key);
+        let rebuilt = rebuild(data.path(), &root, &key).expect("重建索引");
         assert_eq!(rebuilt, 1);
         assert_eq!(
-            query(data.path(), &root, "更新后", None, None)
+            query(data.path(), &root, &key, "更新后", None, None)
                 .expect("重建后搜索")
                 .len(),
             1
@@ -411,14 +1062,57 @@ mod tests {
     #[test]
     fn empty_query_and_empty_folder_return_nothing() {
         let (_workspace, data, root) = setup();
-        assert!(query(data.path(), &root, "   ", None, None)
+        assert!(query(data.path(), &root, &partition(), "   ", None, None)
             .expect("空查询")
             .is_empty());
         assert_eq!(
-            query(data.path(), &root, "x", Some("../escape"), None)
-                .expect_err("非法文件夹必须失败")
-                .code,
+            query(
+                data.path(),
+                &root,
+                &partition(),
+                "x",
+                Some("../escape"),
+                None
+            )
+            .expect_err("非法文件夹必须失败")
+            .code,
             ErrorCode::PathOutsideWorkspace
+        );
+    }
+
+    /// F01：搜索索引按工作区身份分区，同一路径的新工作区不会复用旧索引文件。
+    #[test]
+    fn index_partitions_are_identity_scoped() {
+        let (workspace, data, root) = setup();
+        fs::write(workspace.path().join("a.md"), "旧工作区内容").expect("写入");
+        assert_eq!(
+            query(data.path(), &root, &partition(), "旧工作区", None, None)
+                .expect("建立索引")
+                .len(),
+            1
+        );
+        let other = crate::services::storage::workspace_partition("other-workspace");
+        assert!(index_path(data.path(), &partition()).exists());
+        // 另一个身份还没有自己的索引文件，读取时不会复用前一个身份的分区。
+        assert!(!index_path(data.path(), &other).exists());
+        let hits = super::query(
+            data.path(),
+            &root,
+            &other,
+            "旧工作区",
+            None,
+            None,
+            SearchOptions {
+                case_sensitive: true,
+                ..SearchOptions::default()
+            },
+        )
+        .expect("其他工作区索引");
+        assert_eq!(hits.len(), 1);
+        assert!(index_path(data.path(), &other).exists());
+        assert_ne!(
+            index_path(data.path(), &partition()),
+            index_path(data.path(), &other)
         );
     }
 }

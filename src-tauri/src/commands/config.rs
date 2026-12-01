@@ -7,7 +7,7 @@ use crate::state::AppState;
 
 #[tauri::command]
 pub fn config_get(state: State<'_, AppState>) -> Result<AppConfig, AppError> {
-    Ok(state.current_config())
+    Ok(state.effective_config())
 }
 
 #[tauri::command]
@@ -16,10 +16,15 @@ pub fn config_update(
     patch: ConfigPatch,
 ) -> Result<AppConfig, AppError> {
     config_service::validate_patch(&patch)?;
-    let mut config = state.current_config();
-    config_service::apply_patch(&mut config, &patch);
-    config_service::save(&state.config_path, &config)?;
-    state.replace_config(config.clone());
+    if patch.gitee_remote_url.is_some()
+        || patch.gitee_username.is_some()
+        || patch.gitee_branch.is_some()
+    {
+        return Err(AppError::invalid_argument(
+            "请通过工作区同步设置修改远端、账号和分支",
+        ));
+    }
+    let config = state.update_config(|config| config_service::apply_patch(config, &patch))?;
     log::info!("应用配置已更新");
     Ok(config)
 }

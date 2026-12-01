@@ -1,0 +1,50 @@
+.qn-block-drag-grip,
+.qn-block-drag-edge {
+  position: absolute;
+  z-index: 3;
+}
+
+.qn-block-drag-grip[hidden],
+.qn-block-drag-edge[hidden] {
+  display: none;
+}
+
+.qn-block-drag-grip {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.qn-block-drag-grip::before {
+  width: 8px;
+  height: 12px;
+  background: radial-gradient(circle, currentColor 1px, transparent 1.2px) 0 0 / 4px 4px;
+  content: "";
+}
+
+.qn-block-drag-grip:hover,
+.qn-block-drag-grip:focus-visible,
+.qn-block-drag-grip.qn-block-dragging {
+  border-color: var(--color-border);
+  color: var(--color-accent);
+}
+
+.qn-block-drag-grip.qn-block-dragging {
+  cursor: grabbing;
+  pointer-events: none;
+}
+
+.qn-block-drag-edge {
+  height: 2px;
+  background: var(--color-accent);
+  pointer-events: none;
+}

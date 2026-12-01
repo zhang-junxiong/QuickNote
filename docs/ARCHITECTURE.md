@@ -200,9 +200,9 @@ QuickNote/
 ### 6.3 退出协调
 
 - Rust `QuitCoordinator` 维护退出 generation 与待确认窗口集合。
-- 退出请求向 `main` 与 `quick-capture` 发送 `quicknote-request-quit`；各窗口先提交表格输入，再 `session.flush()`，随后调用 `system_quit_ready`。
+- 向主窗口、快速记录和外部文档窗口定向发送带 generation 的 `quicknote-request-quit`。窗口锁定整个文档的交互与应用快捷键，包括挂载到 `body` 的对话框，再保存并回报本代结果。已回报的窗口继续持锁，直到整个应用退出或主进程取消本代退出。
 - 全部窗口成功：`app.exit(0)`。
-- 任一窗口失败或 8 秒超时：取消退出，显示主窗口并发送 `quicknote-quit-blocked`，绝不丢弃内容。
+- 任一窗口失败、8 秒超时或发现新编辑窗口时，取消本代退出，通知所有参与者解除对应锁。主窗口显示 `quicknote-quit-blocked` 的原因。
 
 ### 6.4 Gitee 手动同步
 
@@ -234,6 +234,16 @@ QuickNote/
 - 旧账户兼容：`needsreauth` 读取时归一化为 `needs_reauth`；单条记录损坏不清空列表；迁移原子写入并保留备份。
 - Gitee PAT：无绑定时继续走 M5 配置与 `gitee:default` 凭据，行为不变。
 - 未实现：Gitee OAuth/Broker、Gitee Provider、程序化撤销、Private Key/Installation Token。
+
+### 6.6 多工作区与文件关联（G1 Core 2.0）
+
+- 本机注册：`%APPDATA%\QuickNote\workspaces.json` 保存 `id`（本机 UUID）、`canonicalRoot`、`displayName`、`lineageId`、状态与时间。
+- 共享身份：`<root>/.quicknote/workspace.json` 保存 `workspaceLineageId`；同一知识库的多设备副本共享该 ID，本机 UUID 各自独立。
+- 旧单根目录在首次运行时迁移为一个注册项；`config.json` 的 `workspaceRoot` 继续表示当前工作区，兼容旧命令。
+- 命令级隔离：笔记、搜索、回收站、恢复、附件命令接受可选 `workspaceId`；编辑会话记录打开时的工作区，迟到保存写回原工作区。
+- 移除只解除注册并保留磁盘文件；永久删除是独立入口，需预览真实根目录并二次确认，拒绝受保护目录与重解析点。
+- 文件关联：NSIS 注册 `.md` 与 `.markdown`；单实例与冷启动参数进入同一 `OpenFileIntent` 队列，工作区内文件路由到所属工作区，工作区外文件在独立外部文档窗口打开，不进入索引、备份与同步。
+- 备份：手动 ZIP 包含笔记、附件与共享身份文件，可选 Git 历史（`git bundle`）；清单含逐条目 SHA-256，恢复先校验后写入新目录，AppData 与凭据始终排除。
 
 ## 7. 文件系统安全
 
@@ -275,3 +285,37 @@ UI 展示用户可理解的中文说明；日志记录错误码和脱敏上下�
 - Git 操作在后台任务执行。
 - 大文件/大目录扫描显示进度。
 - 避免将整个笔记库内容一次性载入前端。
+
+## 10. G2 Wiki 1.0
+
+### 10.1 范围与来源
+
+- 主窗口的「Wiki」入口提供离线配置、生成、浏览、搜索、编辑和历史恢复。每个工作区内，同一实际目录只对应一个 Wiki，默认递归扫描 `.md` 与 `.markdown`。排除项使用相对于源目录的路径，目录排除覆盖其子树。
+- 扫描原笔记时跳过隐藏目录、应用元数据、所有 Wiki 输出和重解析点。父 Wiki 的范围遇到最近的子 Wiki 即停止向下扫描，子 Wiki 尚未发布也会形成边界。父 Wiki 只引用经共享发布历史和内容摘要验证的子 Wiki `OVERVIEW.md`。
+- 来源路径相对于工作区。来源缺失时保留引用并标示缺失，来源内容、集合或范围变化时标示过期。相同 Markdown 在 Git 副本间因为换行格式变化而重新签出时，使用统一换行的共享内容摘要。人工保存与发布确认另用本机原字节摘要校验。
+
+### 10.2 数据位置
+
+| 位置 | 内容 |
+| --- | --- |
+| `<源目录>/.quicknote-wiki/` | 已发布的 `INDEX.md`、`OVERVIEW.md`、`topics/*.md`，可用 Markdown 编辑器读写。 |
+| `.quicknote-wiki/metadata/manifest.json` | 版本为 `1` 的共享清单，保存 Wiki ID、相对来源范围、范围与来源摘要、文档及当前发布记录。 |
+| `.quicknote-wiki/metadata/bases/`、`.quicknote-wiki/metadata/versions/` | 生成基线、历史发布 JSON 与按内容摘要保存的 Markdown 快照。 |
+| `%APPDATA%\QuickNote\wiki\<工作区分区>\` | 按本机工作区 UUID 派生的独立分区，保存 `wiki-scopes.json`、`reviews/` 候选与 `pending/` 中断发布记录。 |
+
+共享 Wiki 文件随工作区 Git 文件和普通 ZIP 载荷携带。AppData 范围覆盖、候选和中断记录留在本机。新 Git 副本或恢复到新目录的 ZIP 从共享清单发现已发布 Wiki。配置范围和生成候选只写 AppData，首次确认发布后才建立共享 Wiki。
+
+### 10.3 发布、编辑与恢复
+
+- 在发布预览中比较现稿、上次生成基线与新候选。非重叠改动可合并到候选，基线缺失或改动重叠时由用户显式选择保留、替换或编辑。可以逐篇选择或整批确认。确认前若源、批准文档的目标、范围或工作区位置有变化，旧候选失效并需重新预览。
+- 直接保存 Wiki Markdown 更新当前文件。历史恢复先形成候选，确认后新增一次发布。若批准恢复将替换或移除尚未发布的人工内容，先将这些页面纳入可恢复的历史快照。
+- 发布先在 AppData 记录已批准事务，再写 Markdown、基线和历史，最后提交 manifest。中断后从 Wiki 恢复入口校验目录身份和文件摘要，并续做同一事务。遇到额外变化时保留现场并报告冲突。QuickNote 会在补完待恢复发布前拦截该工作区的应用内备份和同步。
+
+## 11. G3 可选 AI
+
+- AI 默认关闭。设备上的所有工作区共用 Windows Credential Manager 中的 QuickNote OpenAI Key。每个工作区分别允许整理、增强 Wiki、语义索引与证据问答，设置相对目录、排除项和本机 USD 预算。停止使用或清除 Key 保留原授权设置与 Markdown。
+- 凭据、权限、工作区身份和文件版本由 Rust 复核。仅在用户触发任务时调用固定 OpenAI Responses 或 Embeddings 端点。输入是经过授权的笔记或有限片段。内容与指令分离，模型只返回结构化文本和本机分配的标识。
+- 并发调度先原子预留单次、每 UTC 日和每 UTC 月预算，再依返回 token 用量结算。无法确认的费用继续占用相应账期预算。取消、凭据变化和授权变动使排队请求与未应用结果失效。
+- 整理只更新已选择的 Markdown。候选、差异、批准和撤销都绑定来源版本与工作区身份。增强 Wiki 从已发布的基础 Wiki 生成审阅候选，复用共享基线、Diff、逐篇或整批确认和历史保护。
+- 问答先找当前且授权的 Wiki 证据，证据不足时查原笔记。没有 Wiki 时提供生成基础 Wiki 和直接查原笔记两个入口。模型引用使用本机发放的标识，导航前复查路径、版本和行段。历史回答还校验该轮实际发送的全部来源。
+- 设置、用量、向量、对话和未发布候选存于 `AppData/.quicknote/ai/<设备工作区分区>/`。分区来自本机 UUID；线索和分析结果留在本地。Git 与 ZIP 既有的 `.quicknote` 过滤同样覆盖私有 AI 数据。确认写入的 Markdown 根据原工作区规则参与 Git 与 ZIP。

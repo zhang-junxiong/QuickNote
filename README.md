@@ -2,7 +2,7 @@
 
 **项目名称：** QuickNote  
 **目标平台：** Windows 10 / Windows 11 x64  
-**产品定位：** 本地优先、Typora 式编辑、Gitee 手动双向同步的轻量 Markdown 笔记软件  
+**产品定位：** 本地优先、Typora 式编辑、Gitee / GitHub 手动双向同步的轻量 Markdown 笔记软件  
 **文档版本：** 1.0  
 **状态：** 开发基线 / 待技术验证
 
@@ -20,7 +20,7 @@
 | 笔记格式 | 普通 `.md` 文件；图片作为独立附件 |
 | 快速记录 | 主窗口内新建 + 全局快捷键独立小窗口 |
 | 快捷键 | 默认 `Ctrl + Shift + N`，允许修改 |
-| 云端 | Gitee 私有 Git 仓库 |
+| 云端 | Gitee / GitHub 私有 Git 仓库 |
 | 同步 | 手动触发；同步前预览；双向同步 |
 | 数据原则 | 本地文件为正文权威来源；同步失败绝不删除本地内容 |
 
@@ -29,9 +29,12 @@
 - `docs/PRD.md`：产品需求与范围
 - `docs/ARCHITECTURE.md`：技术架构与模块边界
 - `docs/DEVELOPMENT_RULES.md`：开发规范与 Codex 行为约束
+- [应用内更新与签名发行包](docs/UPDATES.md)
+- [Windows 常用快捷键](docs/SHORTCUTS.md)
 - `docs/UI_SPEC.md`：界面与交互规范
 - `docs/DATA_MODEL.md`：本地目录、数据模型和文件约定
 - `docs/GIT_SYNC_SPEC.md`：Gitee/Git 同步协议与安全策略
+- [Gitee 团队子目录同步](docs/TEAM_DIRECTORY_SYNC.md)：绑定、预览、换绑与回退
 - `docs/TECH_SPIKE_PLAN.md`：必须先完成的技术验证
 - `docs/TEST_PLAN.md`：测试策略与验收标准
 - `docs/TASKS.md`：阶段任务清单
@@ -106,7 +109,16 @@ cargo test
 npm run tauri build
 ```
 
-输出目录：`src-tauri/target/release/bundle/nsis/`。
+输出目录：`src-tauri/target/release/bundle/nsis/`，安装界面为简体中文。
+
+可选 Inno Setup 本地构建（不纳入发布，需安装 Inno Setup 6）：
+
+```powershell
+npm run tauri build -- --no-bundle
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" src-tauri\installer\QuickNote.iss
+```
+
+输出目录：`src-tauri/target/release/bundle/inno/`，安装界面为简体中文。
 
 ### 前后端通信冒烟测试
 

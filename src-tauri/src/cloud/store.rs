@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::error::AppError;
 use crate::filesystem::atomic;
-use crate::filesystem::paths::WorkspaceRoot;
+#[cfg(test)]
 use crate::services::storage;
 
 use super::model::{
@@ -150,8 +150,8 @@ impl CloudStore {
         atomic::write_atomic(&self.credentials_path(), text.as_bytes())
     }
 
-    pub fn load_binding(&self, root: &WorkspaceRoot) -> Option<WorkspaceRemoteBinding> {
-        let path = self.binding_path(&storage::workspace_hash(root));
+    pub fn load_binding(&self, partition: &str) -> Option<WorkspaceRemoteBinding> {
+        let path = self.binding_path(partition);
         let text = std::fs::read_to_string(path).ok()?;
         serde_json::from_str(&text).ok()
     }
@@ -226,12 +226,10 @@ mod tests {
         store.save_accounts(&[account]).expect("保存账号");
         assert_eq!(store.load_accounts().accounts.len(), 1);
 
-        let workspace = temp.path().join("notes");
-        std::fs::create_dir_all(&workspace).expect("工作区");
-        let root = WorkspaceRoot::new(&workspace).expect("根目录");
+        let partition = storage::workspace_partition("workspace-1");
         let binding = WorkspaceRemoteBinding {
             schema_version: CLOUD_SCHEMA_VERSION,
-            workspace_hash: storage::workspace_hash(&root),
+            workspace_hash: partition.clone(),
             mode: "oauth".to_string(),
             provider: "github".to_string(),
             account_id: Some("uuid-1".to_string()),
@@ -265,11 +263,15 @@ mod tests {
         store.save_binding(&binding).expect("保存绑定");
         assert_eq!(
             store
-                .load_binding(&root)
+                .load_binding(&partition)
                 .map(|value| value.remote_url)
                 .as_deref(),
             Some("https://github.com/octocat/notes.git")
         );
+        // 同一路径但不同工作区身份读不到其他分区的绑定。
+        assert!(store
+            .load_binding(&storage::workspace_partition("workspace-2"))
+            .is_none());
         assert_eq!(store.binding_count_for_account("uuid-1"), 1);
         assert!(store.delete_binding(&binding.workspace_hash).expect("删除"));
         assert_eq!(store.binding_count_for_account("uuid-1"), 0);

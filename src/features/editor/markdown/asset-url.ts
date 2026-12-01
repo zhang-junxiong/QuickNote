@@ -10,8 +10,14 @@ export function isRelativeAssetReference(src: string): boolean {
   return trimmed.split("/").every((segment) => segment !== "" && segment !== ".");
 }
 
-export function buildAssetUrl(notePath: string, src: string): string {
-  return `http://qnasset.localhost/?note=${encodeURIComponent(notePath)}&src=${encodeURIComponent(src)}`;
+export function buildAssetUrl(notePath: string, src: string, workspaceId?: string | null): string {
+  const base = `http://qnasset.localhost/?note=${encodeURIComponent(notePath)}&src=${encodeURIComponent(src)}`;
+  // 多工作区下必须带上工作区标识，否则附件会按当前工作区解析。
+  return workspaceId ? `${base}&ws=${encodeURIComponent(workspaceId)}` : base;
+}
+
+export function buildExternalAssetUrl(docId: string, src: string): string {
+  return `http://qnasset.localhost/?doc=${encodeURIComponent(docId)}&src=${encodeURIComponent(src)}`;
 }
 
 /** 把工作区相对附件路径转换为相对当前笔记目录的 Markdown 路径。 */

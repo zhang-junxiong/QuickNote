@@ -202,6 +202,8 @@ interface SyncPreview {
   deviceName: string;
   repoInitialized: boolean;
   requiresInit: boolean;
+  initialPull: boolean; // 确认后只拉取受审的远端分支
+  availableFolders: string[]; // 绑定分支中的可选相对目录
   remoteEmpty: boolean;
   localChanges: SyncChange[];
   remoteChanges: SyncChange[];
@@ -297,6 +299,7 @@ interface CredentialStatus {
 | `workspace_set_root` | `{ path }` | `WorkspaceStatus` | 已实现；写入配置并刷新工作区 |
 | `workspace_change_root` | `{ path }` | `WorkspaceStatus` | 已实现；`workspace_set_root` 的别名 |
 | `workspace_scan` | — | `WorkspaceScan` | 已实现；跳过 `.git`、隐藏项、`logs`、`cache`、`node_modules`、`target`、`dist` 等目录及符号链接 |
+| `folder_create` | `{ name, parent?, workspaceId?, expectedWorkspaceRoot? }` | `string` | 仅在可见的现有父目录下新建一层。空父路径表示工作区根。返回使用 `/` 分隔的相对路径。同名时报错。 |
 
 ### Notes
 
@@ -304,7 +307,7 @@ interface CredentialStatus {
 |---|---|---|---|
 | `note_list` | — | `NoteSummary[]` | 已实现；合并置顶/最近编辑元数据，置顶优先 |
 | `note_read` | `{ relativePath }` | `NoteDocument` | 已实现；UTF-8、≤ 8MB、SHA-256 revision |
-| `note_create` | `{ parentRelativePath?, title, content }` | `NoteDocument` | 已实现；默认 `Inbox`；同名自动加 `-2` 后缀，不覆盖 |
+| `note_create` | `{ parentRelativePath?, title, content, workspaceId?, expectedWorkspaceRoot? }` | `NoteDocument` | 省略父路径或传 `null` 保存到 `Inbox`，空字符串保存到工作区根。同名自动添加编号。传入预期根路径时，目录变更会拒绝创建。 |
 | `note_write` | `{ relativePath, content, expectedRevision }` | `NoteDocument` | 已实现；工作区/文件写锁 + revision 校验 + 原子写入 |
 | `note_rename` | `{ relativePath, newName }` | `NoteDocument` | 已实现；同目录重命名，不覆盖 |
 | `note_move` | `{ relativePath, newParentRelativePath }` | `NoteDocument` | 已实现；目标目录必须存在，不覆盖 |
@@ -362,6 +365,8 @@ Token 的写入/更新/删除将在 M5 通过 Windows Credential Manager 封装�
 | `sync_clone_repository` | `{ targetPath, branch? }` | `WorkspaceInspection` | 已实现；目标必须为空目录 |
 | `sync_get_status` | — | `SyncStatus` | 已实现 |
 | `sync_preview` | — | `SyncPreview` | 已实现；持仓库锁执行 fetch 与差异比较 |
+| `sync_get_scope` | `{ workspaceId? }` | `string[] \| null` | 读取本机目录选择。null 表示全部。 |
+| `sync_set_scope` | `{ workspaceId, expectedWorkspaceRoot, folders }` | `string[] \| null` | 更新当前设备上该工作区的检出目录，使用仓库相对路径。null 恢复全部目录。需要重新预览同步。 |
 | `sync_execute` | — | `SyncResult` | 已实现；commit → ff/merge → push |
 | `sync_cancel` | — | `void` | 已实现；安全阶段取消 |
 | `sync_get_history` | — | `SyncRecord[]` | 已实现；AppData JSON，最多 50 条 |
@@ -384,7 +389,7 @@ Token 的写入/更新/删除将在 M5 通过 Windows Credential Manager 封装�
 | `system_open_url` | `{ url }` | `void` | 已实现；只允许 http/https/mailto，Rust 再次校验 |
 | `system_set_zoom` | `{ factor }` | `void` | 已实现；0.5–3.0，用于 DPI/缩放验证 |
 | `system_request_quit` | — | `void` | 已实现；向所有编辑窗口发起 flush 协调 |
-| `system_quit_ready` | `{ label, success, message? }` | `void` | 已实现；窗口回报保存结果，全部成功才退出 |
+| `system_quit_ready` | `{ generation, success, message? }` | `void` | 由调用 WebView 的 label 标识窗口；只接受本代参与窗口的回报 |
 | `system_flush_quick_window` | — | `boolean` | 已实现；同步前要求快速窗口 flush，8 秒超时 |
 | `system_sync_flush_ready` | `{ generation, success, message? }` | `void` | 已实现；快速窗口回报同步前 flush 结果 |
 | `system_quit` | — | `void` | 已实现；等同 `system_request_quit`，不再直接 `exit` |
@@ -447,7 +452,8 @@ invokeCommand<NoteDocument>("note_read", { relativePath: "Inbox/hello.md" });
 | `quicknote-quick-focus` | Rust → quick-capture | 无 | 复用窗口时聚焦编辑器 |
 | `quicknote-workspace-changed` | quick-capture → 所有窗口 | `string \| null` | 主窗口防抖刷新列表 |
 | `quicknote-file-drop` | Rust → 当前窗口 | `string[]` | 图片拖放导入 |
-| `quicknote-request-quit` | Rust → main / quick-capture | `number`（generation） | 请求窗口 flush |
+| `quicknote-request-quit` | Rust → 主窗口、快速记录和外部文档窗口 | `number`（generation） | 定向请求窗口锁定并保存 |
+| `quicknote-quit-cancelled` | Rust → 所有窗口 | `number`（generation） | 取消本代退出，释放对应窗口锁 |
 | `quicknote-quit-blocked` | Rust → main | `string` | 保存失败或超时，退出已取消 |
 | `quicknote-window-error` | Rust → main | `string` | 创建快速窗口失败 |
 | `quicknote-open-sync` | Rust → main | 无 | 托盘“同步中心”打开设置页 |
@@ -464,10 +470,10 @@ invokeCommand<NoteDocument>("note_read", { relativePath: "Inbox/hello.md" });
 ### 8.4 退出协调
 
 1. 托盘退出、设置页退出或 `system_quit` 调用 `system_request_quit`。
-2. Rust 记录本次退出 generation，向当前存在的 `main` / `quick-capture` 发送 `quicknote-request-quit`。
-3. 每个窗口执行 `flushActiveTableEdit()` → `session.flush()`，然后调用 `system_quit_ready(label, success, message?)`。
+2. Rust 记录本次退出 generation，向参与的主窗口、快速记录和外部文档窗口定向发送 `quicknote-request-quit`。主窗口在任意页面都参与。
+3. 窗口提交尚未完成的表格输入，锁定交互并保存。锁覆盖整个文档、对话框和应用快捷键。工作区编辑器处理所有脏标签，外部文档窗口处理本文件。窗口调用 `system_quit_ready(generation, success, message?)` 后继续保持本代锁。
 4. 全部成功：`app.exit(0)`。
-5. 任一失败或 8 秒超时：清空协调状态，显示主窗口并发送 `quicknote-quit-blocked`，应用继续运行。
+5. 任一失败、8 秒超时或发现新编辑窗口时，取消本代退出。在所有参与窗口广播 `quicknote-quit-cancelled`，主窗口另收 `quicknote-quit-blocked`。过期回报和过期取消均不影响后续退出请求。
 
 ## 9. M5 Gitee 同步
 
@@ -638,3 +644,164 @@ M5.2-C1 只调整 Rust 内部架构，**未新增、删除或重命名任何 Tau
 - `mode=oauth`：AccountService 取/刷新 Token → Provider `GitCredentialProvider` → `GitAuth`。
 - 无绑定或 `mode=pat`：继续使用 M5 Gitee PAT（`gitee:default`）。
 - `GitAuth`、`git/sync.rs` 与同步算法未改变；Token 不出现在命令参数、返回值或前端。
+
+## 12. G1 Core 2.0：多工作区、外部文件与 ZIP 备份
+
+### 12.1 工作区身份
+
+```ts
+interface WorkspaceStatus {
+  configured: boolean;
+  root: string | null;
+  exists: boolean;
+  id?: string | null; // 本机 UUID
+  name?: string | null;
+  state?: string | null; // active / missing
+}
+
+interface WorkspaceRecord {
+  id: string; // 本机 UUID
+  root: string;
+  name: string;
+  state: "active" | "missing";
+  lineageId: string | null; // 跨设备共享身份
+  lastOpenedAt: string | null;
+  isCurrent: boolean;
+}
+```
+
+### 12.2 命令
+
+| 命令 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `workspace_list` | — | `WorkspaceRecord[]` | 本机工作区注册表 |
+| `workspace_add_root` | `path` | `WorkspaceStatus` | 注册并切换；已注册则直接切换 |
+| `workspace_switch` | `workspaceId` | `WorkspaceStatus` | 切换当前工作区 |
+| `workspace_relocate` | `workspaceId, path` | `WorkspaceStatus` | 重新定位，校验共享身份并迁移 AppData 分区 |
+| `workspace_remove` | `workspaceId` | `WorkspaceStatus` | 解除注册，磁盘文件保留 |
+| `workspace_delete_preview` | `workspaceId` | `WorkspaceDeletePreview` | 永久删除前的真实根目录与影响范围 |
+| `workspace_delete_permanently` | `workspaceId, expectedRoot, confirm` | `WorkspaceDeleteResult` | 独立入口，需真实根路径与二次确认 |
+| `workspace_resolve_file` | `path` | `WorkspaceFileRoute` | 判断文件属于工作区还是外部文档 |
+
+`WorkspaceDeletePreview`：`id`、`root`、`name`、`markdownCount`、`entryCount`、`canDelete`、`warnings`。
+
+### 12.3 带 `workspaceId` 的既有命令
+
+以下命令新增可选参数 `workspaceId`（省略时使用当前工作区，旧调用与旧测试不受影响）：
+
+- 笔记：`note_list`、`note_read`、`note_create`、`note_write`、`note_rename`、`note_move`、`note_trash`、`note_restore`、`note_stat`、`note_mark_opened`、`note_set_pinned`
+- 回收站与恢复：`trash_list`、`recovery_put`、`recovery_get`、`recovery_list`、`recovery_delete`
+- 搜索：`search_query`、`search_rebuild_index`
+- 附件：`asset_import_file`、`asset_save_clipboard_image`、`asset_stat`
+- 文件夹：`workspace_scan`、`folder_create`
+
+会话在前端记录打开时的工作区 ID，异步保存始终写回原工作区，避免切换后串写。
+
+### 12.4 外部文档与文件关联
+
+| 命令 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `open_files_take` | — | `string[]` | 取出冷启动/二次启动排队的文件路径 |
+| `external_open` | `path` | `ExternalOpenResult` | 打开工作区外 Markdown 的独立窗口 |
+| `external_read` | `id` | `ExternalDocument` | 读取外部文档 |
+| `external_write` | `id, content, expectedRevision` | `ExternalDocument` | 写回原文件，revision 不符时拒绝 |
+| `external_close` | `id` | `void` | 结束外部会话 |
+| `external_import` | `id, workspaceId, parentRelativePath?` | `ImportExternalResult` | 显式导入到工作区，保留原件 |
+
+外部文档不进入工作区笔记列表、搜索索引、Wiki、Git 与 ZIP；`external_import` 复制内容并把相对附件复制到 `assets/imported/` 后重写链接。
+
+### 12.5 ZIP 备份与恢复
+
+| 命令 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `backup_pick_output` / `backup_pick_archive` / `backup_pick_target` | — | `string \| null` | 原生路径选择器 |
+| `backup_create` | `workspaceId?, outputPath, includeGit?` | `BackupCreateResult` | 手动备份，临时文件写入后原子发布 |
+| `backup_inspect` | `path` | `BackupInspection` | 读取清单摘要，不解压 |
+| `backup_restore` | `path, targetParent, directoryName?` | `BackupRestoreResult` | 校验后恢复到新目录 |
+
+清单结构（归档根目录 `quicknote-backup.json`）：`formatVersion`、`workspaceLineageId`、`createdAt`、`includeGit`、`entries[{path, bytes, sha256}]`、`git`。
+
+创建与恢复按同一规则校验共享身份、条目路径与大小。创建发现无效共享身份或恢复时会冲突的条目名称时返回 `INVALID_ARGUMENT`，保留已有备份文件。
+
+### 12.6 Windows 默认应用引导
+
+| 命令 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `system_open_default_apps` | — | `void` | 打开系统“默认应用”设置页（固定 URI） |
+| `system_default_apps_prompt` | — | `boolean` | 是否仍需提示 |
+| `system_dismiss_default_apps_prompt` | — | `void` | 用户选择“不再提示” |
+
+### 12.7 资源协议
+
+`qnasset` 查询参数新增可选 `ws`（工作区 UUID）：带 `ws` 时按该工作区解析附件；缺省时沿用当前工作区，保持旧链接可用。
+
+## 13. G2 Wiki 1.0
+
+所有 Wiki 命令都要求本机注册的 `workspaceId`（UUID）。`sourceRoot` 为工作区相对目录，`""` 表示工作区根目录。页面 `relativePath` 相对于该 Wiki 的 `.quicknote-wiki`。返回的来源引用使用工作区相对路径。相对路径使用 `/` 分隔。
+
+| 命令 | `workspaceId` 以外的参数 | 返回 | 行为 |
+| --- | --- | --- | --- |
+| `wiki_list` | — | `WikiSummary[]` | 列出本机配置和发现的共享 Wiki。 |
+| `wiki_folders` | — | `string[]` | 列出可选来源目录，含 `""`。 |
+| `wiki_configure` | `sourceRoot`, `scopeRules` | `WikiSummary` | 保存本机范围，`scopeRules` 包含 `recursive`、`exclusions`。 |
+| `wiki_documents` | `sourceRoot`, `query` | `WikiPageSummary[]` | 按标题、路径或正文搜索已发布页面。空查询也列出未纳入清单的可读 Wiki Markdown。 |
+| `wiki_read` | `sourceRoot`, `relativePath` | `WikiPage` | 读入 Markdown、原字节摘要和来源。 |
+| `wiki_save` | `sourceRoot`, `relativePath`, `content`, `expectedRevision`, `expectedWorkspaceRoot` | `WikiPage` | 保存到原页面，拒绝外部变化或过期的工作区根。 |
+| `wiki_preview` | `sourceRoot` | `ReviewBatch` | 生成候选和 Diff，保存在本机。 |
+| `wiki_preview_restore` | `sourceRoot`, `releaseId` | `ReviewBatch` | 根据共享历史生成恢复候选。 |
+| `wiki_publish` | `sourceRoot`, `batchId`, `expectedReviewRevision`, `decisions` | `WikiManifest` | 核验预览和来源后，提交明确批准的文档。 |
+| `wiki_discard` | `batchId` | `void` | 丢弃本机候选，保留当前发布。 |
+| `wiki_history` | `sourceRoot` | `WikiRelease[]` | 读取共享历史发布记录。 |
+| `wiki_recover` | `sourceRoot` | `boolean` | 续做已批准的中断发布。完成恢复返回 `true`，没有待恢复事务返回 `false`。 |
+
+`WikiSummary` 返回 `wikiId`、`sourceRootRelative`、`scopeRules`、`published`、`status`。`WikiPageSummary` 返回 `relativePath`、`title`、`managed`、`status` 与 `sources`。`WikiPage` 另外返回 `content` 和原字节 SHA-256 `revision`，作为保存的 `expectedRevision`。`expectedWorkspaceRoot` 是打开编辑时捕获的工作区实际根。状态包括 `fresh`、`stale`、`source_missing`、`conflict`、`unknown` 与 `unpublished`。来源记录含 `kind`（`note` 或 `child_summary`）、`relativePath`、`sourceRevision`、`available` 及可选 `anchor`、`childWikiId`。
+
+`WikiManifest` 返回共享范围、当前发布与文档摘要。`WikiRelease` 返回 `releaseId`、`parentReleaseId`、`targetRevisions`、`sourceSetRevision`、`publishedAt` 和 `snapshotRefs`。共享字段使用相对路径和 `wiki-v1:` 内容摘要。
+
+`ReviewBatch` 返回 `batchId`、`sourceRootRelative`、`reviewRevision`、`entries` 与 `operation`（`generate` 或 `restore`）。每项包含 `relativePath`、`before`、`after`、`conflict`、`reason`。`before` / `after` 为 `null` 表示对应一侧无文档。回传 `reviewRevision` 作为 `expectedReviewRevision`。每篇最多一次决策，`accept` 采用无冲突候选，`replace` 显式采用候选，`edit` 用提供的 `content`，`reject` 或 `keep` 保留现稿。每次发布至少需批准一篇。预览过期或恢复冲突返回 `EXTERNAL_MODIFICATION_CONFLICT`。
+
+从 Wiki 跳转到普通笔记和该会话后续重读使用 `note_read` 的可选参数 `viaWiki: true`。后端只接受工作区内普通 Markdown，并从已校验的文件句柄读取，拒绝隐藏路径、越界、重解析点与硬链接。原有笔记入口可省略此参数。
+
+## 14. G3 AI 命令
+
+AI 命令和 AI 候选发布只接受 Tauri 主窗口的调用。除全局 Key 保存和清除外，AI 命令都接受已登记且显式指定的本机 `workspaceId`。网络动作需要前端生成一次性的 `operationId` UUID，取消使用相同标识。模型、URL、数据源、用量和写入权限由 Rust 管理。
+
+| 命令 | 其余参数 | 结果 |
+| --- | --- | --- |
+| `ai_status` | 无 | 工作区设置、全局 Key 是否可用、当日／月用量、预留和未知费用。 |
+| `ai_save_settings` | `settings` | 更新当前工作区的授权范围、动作及独立预算。 |
+| `ai_pick_scope_folder` | 无 | 在 Windows 文件夹选择器内选取当前工作区目录，返回规范相对路径。空字符串表示根目录，取消返回 `null`。选择只更新界面草稿。 |
+| `ai_set_key` / `ai_delete_key` | `key` / 无 | 将全局 Key 写入或移出 Windows Credential Manager；响应为空。 |
+| `ai_cancel` | `operationId` | 取消对应工作区任务。 |
+| `ai_organize_preview` | `relativePath`, `operationId` | 候选 ID、原文、建议稿、摘要、审阅版本。 |
+| `ai_organize_apply` / `ai_organize_undo` | `id`, `reviewRevision`, `confirm` | 显式批准后应用或撤销，返回记录。 |
+| `ai_organize_resume` / `ai_organize_undo_preview` | `id` | 读取候选或预览撤销差异。 |
+| `ai_organize_discard` / `ai_organize_history` | `id, reviewRevision` / 无 | 放弃候选，或读取本机整理历史。 |
+| `ai_wiki_preview` | `sourceRoot`, `operationId` | 工作区授权范围内的 Wiki 增强候选，后续仍用 `wiki_publish`。 |
+| `ai_search_local` | `question`, `mode` | Wiki 优先或原始笔记本地证据，不发送请求。 |
+| `ai_index_plan` / `ai_index_rebuild` | 无 / `operationId, expectedRevision` | 待向量化的来源、既有记录数与范围指纹，或授权范围内新索引数量。 |
+| `ai_answer` | `question`, `mode`, `semantic`, `operationId` | 经 Rust 核对的回答、来源和状态。 |
+| `ai_validate_evidence` / `ai_history` | `evidence` / 无 | 打开引用前检查授权、文件版本与行段，或返回仍可核对的本机对话。 |
+| `ai_clear_local` | `index`, `conversations`, `organizeHistory`, `confirm` | 显式清理选择的私有记录。 |
+
+设置中的空相对目录字符串代表完整工作区，空数组代表未授权。预算采用百万分之一美元整数。检索 `mode` 使用 `auto` 或 `raw`。结果状态为 `wiki`、`raw`、`noWiki` 或 `noEvidence`，证据绑定相对路径、版本、具体行段和本机分配的 ID。
+
+## 15. G4 Cloud 2.0
+
+本节为当前同步合同。同步状态按本机工作区 UUID 保存，既有可靠绑定沿用启用状态，新工作区默认关闭。云端账号可独立管理，仓库和 Git 网络操作须由主窗口在启用同步的工作区发起。关闭或暂停返回 `SYNC_DISABLED` 或 `SYNC_PAUSED`。启用检查本机配置，网络检查由后续显式操作触发。
+
+| 命令 | 参数 | 行为 |
+| --- | --- | --- |
+| `sync_get_status` / `sync_set_mode` | `workspaceId?` / `workspaceId?, mode` | 返回或更新 `disabled`、`enabled`、`paused`。绑定及本地笔记保留。 |
+| `cloud_add_gitee_account` | `token` | 经固定 API 核对身份后保存私人令牌，返回无令牌的账号 DTO。 |
+| `cloud_list_repositories` / `cloud_list_organizations` / `cloud_create_repository` / `cloud_bind_workspace` | 原参数及 `workspaceId?` | 固定选定的工作区和账号。创建默认私有，绑定不转换成其他账号。 |
+| `cloud_get_binding` / `cloud_binding_status` / `cloud_unbind_workspace` | `workspaceId?` | 本机读写绑定，解绑保留磁盘和 Git。 |
+| `git_test_remote` / `sync_preview` | `workspaceId?` | 用当前绑定显式测试远端或预览，预览返回 `revision`。 |
+| `sync_execute` | `workspaceId?, expectedRevision` | 核对确认的预览和当前两端状态，变更后要求重新预览。 |
+| `sync_conflict_detail` / `sync_resolve_conflict` | 原参数及 `workspaceId?`，确认另需 `expectedRevision` | 显示三方内容，逐路径核对再记录决策。 |
+| `sync_clone_repository` | `targetPath, branch?, workspaceId?, expectedRemoteUrl?, expectedAccountId?` | 账号绑定克隆需要确认账号和远端，复制到空目录。 |
+| `cloud_copy_cloned_binding` | `sourceWorkspaceId, targetWorkspaceId, expectedAccountId, expectedRemoteUrl, expectedBranch` | 校验新副本和原绑定，登记同一账号与远端，新副本仍须显式启用同步。 |
+
+GitHub 继续使用设备授权。Gitee 的账号级私人令牌与旧 `gitee:default` 隔离，账号退出后绑定身份仍保留。应用内 Git 传输固定到已确认 URL 和分支，预览修订绑定本地、远端和冲突决策，允许共享的工作区标识及已发布 Wiki 元数据经路径和内容检查。
+
+确认后，Git 使用隔离暂存区核对实际对象字节和预览中记录的版本。提交以通过检查的 Git 树为准。读取本机文件时拒绝硬链接别名和重解析点，落盘前拒绝 Windows 文件或目录大小写冲突。核对失败时停止推送，保留可恢复的本机工作区状态。

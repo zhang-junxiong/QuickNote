@@ -3,16 +3,34 @@ import { EditorState } from "@codemirror/state";
 import { markdown } from "@codemirror/lang-markdown";
 import { GFM } from "@lezer/markdown";
 import type { DecorationSet } from "@codemirror/view";
+import { quicknoteMarkdownParser } from "@/features/editor/markdown/markdown-extensions";
 import {
   buildBlockDecorations,
   buildInlineDecorations,
 } from "@/features/editor/markdown/inline-render";
 import { markdownFixtures } from "../fixtures/markdown-fixtures";
 
-function stateOf(text: string, selection = 0): EditorState {
+it("keeps later task-like paragraphs literal in whole and discontinuous Markdown input", () => {
+  const source = "> - [ ] 首项\n>\n>   [X]\t后续";
+  const tree = quicknoteMarkdownParser.parse(source);
+  expect(tree.resolveInner(source.indexOf("[ ]") + 1, 1).name).toBe("TaskMarker");
+  expect(tree.resolveInner(source.indexOf("[X]") + 1, 1).name).toBe("Link");
+
+  // A skipped input range can expose a marker which does not start a physical
+  // line in the full document. Partial input must use the parser's syntax tree.
+  const segmented = "- 段落\n\n  OMIT[x] 后续";
+  const excluded = segmented.indexOf("OMIT");
+  const partial = quicknoteMarkdownParser.parse(segmented, [], [
+    { from: 0, to: excluded },
+    { from: excluded + 4, to: segmented.length },
+  ]);
+  expect(partial.resolveInner(segmented.indexOf("[x]") + 1, 1).name).toBe("Link");
+});
+
+function stateOf(text: string, selection = 0, head = selection): EditorState {
   return EditorState.create({
     doc: text,
-    selection: { anchor: selection },
+    selection: { anchor: selection, head },
     extensions: [markdown({ extensions: [GFM] })],
   });
 }
@@ -51,11 +69,50 @@ describe("24 个 Markdown 样本", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("多行选区保留行内装饰，折叠光标仍可编辑标题标记", () => {
+    const text = [
+      "## Audio 部分",
+      "",
+      "**粗体**与[链接](https://example.com)",
+      "",
+      "> 引用",
+      "",
+      "![图](image.png)",
+    ].join("\n");
+    function hiddenMarkers(state: EditorState) {
+      const removed: string[] = [];
+      const decorations = buildInlineDecorations(state, 0, text.length, {
+        notePath: "Inbox/note.md",
+      });
+      decorations.between(0, text.length, (from, to, decoration) => {
+        if (!decoration.spec.class) removed.push(state.sliceDoc(from, to));
+      });
+      return removed;
+    }
+    const selected = stateOf(text, 0, text.length);
+    expect(hiddenMarkers(selected)).toEqual(
+      expect.arrayContaining(["## ", "**", "https://example.com", "> ", "![图](image.png)"]),
+    );
+    expect(hiddenMarkers(stateOf(text, 4))).not.toContain("## ");
+    expect(selected.doc.toString()).toBe(text);
+  });
   it("选中表格源码时不修改 doc", () => {
     const state = stateOf(markdownFixtures.find((item) => item.id === "F08")!.markdown, 10);
     const before = state.doc.toString();
     buildInlineDecorations(state, 0, state.doc.length, { notePath: "Inbox/note.md" });
     expect(state.doc.toString()).toBe(before);
+  });
+
+  it("视口外的起始编号与引用标记不影响当前项的自动编号", () => {
+    const text = "> 3) 第一项\n> 1) 第二项\n> 1) 第三项";
+    const state = stateOf(text);
+    const last = state.doc.line(3);
+    const ranges = buildInlineDecorations(state, last.from, last.to, { notePath: "note.md" });
+    const labels: string[] = [];
+    ranges.between(last.from, last.to, (_from, _to, { spec }) => {
+      if (spec.widget?.label) labels.push(spec.widget.label);
+    });
+    expect(labels).toEqual(["5)"]);
   });
 
   it("200 个表格与 500 个图片引用可构建装饰且源码不变", () => {

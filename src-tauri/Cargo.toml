@@ -1,6 +1,6 @@
 [package]
 name = "quicknote"
-version = "0.1.0"
+version = "0.1.21"
 description = "QuickNote — 本地优先的 Windows Markdown 笔记应用"
 authors = ["QuickNote"]
 edition = "2021"
@@ -33,9 +33,24 @@ async-trait = "0.1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 tokio = { version = "1", features = ["sync"] }
-
-[dev-dependencies]
+# C4 手动 ZIP 备份与安全恢复：需要标准 ZIP 读写（含 deflate 与 CRC 校验），
+# 自行实现归档格式风险高，因此引入维护良好的 zip crate，不启用时间戳等多余特性。
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["rustls-tls"] }
 tempfile = "3"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+base64 = "0.23"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.62"
+webview2-com = "0.39.1"
 
 [profile.release]
 codegen-units = 1

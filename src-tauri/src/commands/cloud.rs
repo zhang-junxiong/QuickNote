@@ -1,3 +1,5 @@
+use super::sync::SyncMainWindow;
+use super::team_sync::require_whole_mode;
 use tauri::State;
 
 use crate::cloud::model::{
@@ -5,17 +7,30 @@ use crate::cloud::model::{
     CloudOrganizationDto, CloudProviderInfo, CloudRepositoryDto, CloudRepositoryPage,
     CloudSyncStatus, CreateCloudRepositoryRequest,
 };
+use crate::domain::dto::WorkspaceSyncMode;
 use crate::domain::error::AppError;
-use crate::filesystem::paths::WorkspaceRoot;
 use crate::state::AppState;
 
 #[tauri::command]
-pub fn cloud_list_providers(state: State<'_, AppState>) -> Vec<CloudProviderInfo> {
-    vec![state.cloud.provider_info()]
+pub fn cloud_list_providers(
+    _caller: SyncMainWindow,
+    state: State<'_, AppState>,
+) -> Vec<CloudProviderInfo> {
+    state.cloud.list_providers()
+}
+
+#[tauri::command]
+pub async fn cloud_add_gitee_account(
+    _caller: SyncMainWindow,
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<CloudAccountDto, AppError> {
+    state.cloud.add_gitee_account(token).await
 }
 
 #[tauri::command]
 pub async fn cloud_begin_github_login(
+    _caller: SyncMainWindow,
     state: State<'_, AppState>,
 ) -> Result<CloudLoginStart, AppError> {
     state.cloud.begin_login().await
@@ -23,6 +38,7 @@ pub async fn cloud_begin_github_login(
 
 #[tauri::command]
 pub async fn cloud_poll_github_login(
+    _caller: SyncMainWindow,
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<CloudLoginPoll, AppError> {
@@ -31,6 +47,7 @@ pub async fn cloud_poll_github_login(
 
 #[tauri::command]
 pub async fn cloud_cancel_github_login(
+    _caller: SyncMainWindow,
     state: State<'_, AppState>,
     session_id: String,
 ) -> Result<(), AppError> {
@@ -39,12 +56,16 @@ pub async fn cloud_cancel_github_login(
 }
 
 #[tauri::command]
-pub fn cloud_list_accounts(state: State<'_, AppState>) -> Vec<CloudAccountDto> {
+pub fn cloud_list_accounts(
+    _caller: SyncMainWindow,
+    state: State<'_, AppState>,
+) -> Vec<CloudAccountDto> {
     state.cloud.list_accounts()
 }
 
 #[tauri::command]
 pub fn cloud_logout_account(
+    _caller: SyncMainWindow,
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<(), AppError> {
@@ -53,12 +74,15 @@ pub fn cloud_logout_account(
 
 #[tauri::command]
 pub async fn cloud_list_repositories(
+    _caller: SyncMainWindow,
     state: State<'_, AppState>,
     account_id: String,
     page: Option<u32>,
     per_page: Option<u32>,
     search: Option<String>,
+    workspace_id: Option<String>,
 ) -> Result<CloudRepositoryPage, AppError> {
+    let (_scope, _permit) = state.begin_remote_workspace(workspace_id.as_deref(), false)?;
     state
         .cloud
         .list_repositories(
@@ -72,35 +96,56 @@ pub async fn cloud_list_repositories(
 
 #[tauri::command]
 pub async fn cloud_list_organizations(
+    _caller: SyncMainWindow,
     state: State<'_, AppState>,
     account_id: String,
+    workspace_id: Option<String>,
 ) -> Result<Vec<CloudOrganizationDto>, AppError> {
+    let (_scope, _permit) = state.begin_remote_workspace(workspace_id.as_deref(), false)?;
     state.cloud.list_organizations(&account_id).await
 }
 
 #[tauri::command]
 pub async fn cloud_create_repository(
+    _caller: SyncMainWindow,
     state: State<'_, AppState>,
     account_id: String,
     request: CreateCloudRepositoryRequest,
+    workspace_id: Option<String>,
 ) -> Result<CloudRepositoryDto, AppError> {
+    let (_scope, _permit) = state.begin_remote_workspace(workspace_id.as_deref(), false)?;
     state.cloud.create_repository(&account_id, &request).await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Keep the existing flat Tauri payload for repository binding.
 pub async fn cloud_bind_workspace(
+    _caller: SyncMainWindow,
     state: State<'_, AppState>,
     account_id: String,
     owner: String,
     repo: String,
     branch: String,
     overwrite: Option<bool>,
+    workspace_id: Option<String>,
 ) -> Result<CloudBindingResult, AppError> {
-    let root = state.workspace_root()?;
+    let (scope, _permit) = state.begin_remote_workspace(workspace_id.as_deref(), false)?;
+    require_whole_mode(&state, &scope.partition)?;
+    if state
+        .effective_config_for(Some(&scope.id))
+        .gitee_remote_url
+        .is_some()
+    {
+        return Err(AppError::invalid_argument(
+            "请先断开此工作区的旧 Gitee PAT 远端，再绑定云端仓库",
+        ));
+    }
+    let _guard = state.repo_locks.try_acquire(scope.root.path())?;
     state
         .cloud
         .bind_workspace(
-            &root,
+            &scope.root,
+            &scope.partition,
             &account_id,
             &owner,
             &repo,
@@ -111,19 +156,47 @@ pub async fn cloud_bind_workspace(
 }
 
 #[tauri::command]
-pub fn cloud_get_binding(state: State<'_, AppState>) -> Result<Option<CloudBindingDto>, AppError> {
-    let root = state.workspace_root()?;
-    Ok(state.cloud.get_binding(&root))
+pub fn cloud_get_binding(
+    _caller: SyncMainWindow,
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<Option<CloudBindingDto>, AppError> {
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    Ok(state.cloud.get_binding(&scope.partition))
 }
 
 #[tauri::command]
-pub fn cloud_binding_status(state: State<'_, AppState>) -> Result<CloudSyncStatus, AppError> {
-    let root: WorkspaceRoot = state.workspace_root()?;
-    Ok(state.cloud.binding_summary(&root))
+pub fn cloud_binding_status(
+    _caller: SyncMainWindow,
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<CloudSyncStatus, AppError> {
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    Ok(state.cloud.binding_summary(&scope.partition))
 }
 
 #[tauri::command]
-pub fn cloud_unbind_workspace(state: State<'_, AppState>) -> Result<bool, AppError> {
-    let root = state.workspace_root()?;
-    state.cloud.unbind_workspace(&root)
+pub fn cloud_unbind_workspace(
+    _caller: SyncMainWindow,
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<bool, AppError> {
+    let scope = state.workspace_scope_for(workspace_id.as_deref())?;
+    if state.cloud.get_binding(&scope.partition).is_some()
+        && state
+            .effective_config_for(Some(&scope.id))
+            .gitee_remote_url
+            .is_some()
+    {
+        // Mixed historical data must not silently resume the legacy remote.
+        state
+            .sync_policy
+            .set_mode(&scope.partition, WorkspaceSyncMode::Disabled, || {
+                require_whole_mode(&state, &scope.partition)
+            })?;
+    }
+    state.sync_policy.while_idle(&scope.partition, || {
+        require_whole_mode(&state, &scope.partition)?;
+        state.cloud.unbind_workspace(&scope.partition)
+    })
 }

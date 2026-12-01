@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import { useWorkspaceStore, type FolderNode } from "@/stores/workspace";
 
-const props = withDefaults(defineProps<{ node: FolderNode; depth?: number }>(), {
-  depth: 0,
-});
+const props = withDefaults(
+  defineProps<{ node: FolderNode; revealRequest: number; depth?: number }>(),
+  {
+    depth: 0,
+  },
+);
+const emit = defineEmits<{ "create-child": [parent: string]; "select-folder": [] }>();
 
 const workspace = useWorkspaceStore();
 const expanded = ref(props.depth < 1);
@@ -16,40 +20,65 @@ const active = computed(
 const hasChildren = computed(() => props.node.children.length > 0);
 const indent = computed(() => `${10 + props.depth * 12}px`);
 
-function toggle(event: MouseEvent) {
-  event.stopPropagation();
-  expanded.value = !expanded.value;
-}
+watch(
+  [() => workspace.selectedFolder, () => props.revealRequest],
+  ([folder]) => {
+    if (folder?.startsWith(`${props.node.path}/`)) expanded.value = true;
+  },
+  { immediate: true },
+);
 
 function select() {
   workspace.selectFolder(props.node.path);
   if (hasChildren.value) expanded.value = true;
+  emit("select-folder");
 }
 </script>
 
 <template>
   <div class="folder-node">
-    <div class="folder-row" :class="{ active }" :style="{ paddingLeft: indent }" @click="select">
+    <div class="folder-row" :class="{ active }" :style="{ paddingLeft: indent }">
       <button
         v-if="hasChildren"
         class="chevron"
         type="button"
         :aria-label="expanded ? '收起文件夹' : '展开文件夹'"
         :class="{ expanded }"
-        @click="toggle"
+        :aria-expanded="expanded"
+        @click="expanded = !expanded"
       >
         <AppIcon name="chevron" :size="12" />
       </button>
       <span v-else class="chevron-placeholder" />
-      <AppIcon name="folder" :size="15" />
-      <span class="folder-name" :title="node.path">{{ node.name }}</span>
+      <button
+        class="folder-select"
+        type="button"
+        :title="node.path"
+        :aria-pressed="active"
+        @click="select"
+      >
+        <AppIcon name="folder" :size="15" />
+        <span class="folder-name">{{ node.name }}</span>
+      </button>
+      <button
+        class="folder-add"
+        type="button"
+        title="新建子文件夹"
+        :aria-label="`在 ${node.path} 下新建子文件夹`"
+        @click="emit('create-child', node.path)"
+      >
+        <AppIcon name="plus" :size="13" />
+      </button>
     </div>
     <div v-if="hasChildren && expanded" class="folder-children">
       <FolderTreeItem
         v-for="child in node.children"
         :key="child.path"
         :node="child"
+        :reveal-request="revealRequest"
         :depth="depth + 1"
+        @create-child="emit('create-child', $event)"
+        @select-folder="emit('select-folder')"
       />
     </div>
   </div>
@@ -64,11 +93,10 @@ function select() {
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 10px 6px 10px;
+  padding: 1px 5px 1px 10px;
   border-radius: var(--radius-sm);
   color: var(--color-text-muted);
-  font-size: 12px;
-  cursor: pointer;
+  font-size: 13px;
 }
 
 .folder-row:hover {
@@ -84,6 +112,45 @@ function select() {
 
 .folder-row :deep(svg) {
   flex-shrink: 0;
+}
+
+.folder-select,
+.folder-add {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.folder-select {
+  flex: 1;
+  padding: 5px 0;
+  text-align: left;
+}
+
+.folder-add {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  justify-content: center;
+  padding: 0;
+  opacity: 0;
+}
+
+.folder-row:hover .folder-add,
+.folder-row:focus-within .folder-add,
+.folder-row.active .folder-add {
+  opacity: 1;
+}
+
+.folder-add:hover {
+  background: var(--color-surface-muted);
 }
 
 .chevron,

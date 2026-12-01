@@ -5,7 +5,6 @@ use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::paths::WorkspaceRoot;
 use crate::git::auth::GitAuth;
 use crate::git::sync::{self as git_sync};
-use crate::services::storage;
 
 use super::account_service::AccountService;
 use super::model::{
@@ -47,10 +46,12 @@ impl RepositoryService {
             .ok_or_else(|| AppError::new(ErrorCode::CloudUnsupported, "未知的云端 Provider"))?;
         let handle = self.registry.get(provider)?;
         let token = self.accounts.ensure_access_token(account_id).await?;
-        let page_result = handle
-            .repository
-            .list(&token, page, per_page, search)
-            .await?;
+        let page = page.max(1);
+        let per_page = per_page.clamp(1, 100);
+        let result = handle.repository.list(&token, page, per_page, search).await;
+        let page_result = self
+            .accounts
+            .observe_provider_result(&account, &token, result)?;
         Ok(CloudRepositoryPage {
             items: page_result.items.into_iter().map(repository_dto).collect(),
             page,
@@ -83,12 +84,24 @@ impl RepositoryService {
             .ok_or_else(|| AppError::new(ErrorCode::CloudUnsupported, "未知的云端 Provider"))?;
         let handle = self.registry.get(provider)?;
         let token = self.accounts.ensure_access_token(account_id).await?;
-        let info = handle.repository.create(&token, request).await?;
+        let result = handle.repository.create(&token, request).await;
+        let info = self
+            .accounts
+            .observe_provider_result(&account, &token, result)?;
+        if provider == ProviderId::Gitee
+            && (!info.owner.eq_ignore_ascii_case(&account.login)
+                || !info.name.eq_ignore_ascii_case(&request.name))
+        {
+            return Err(AppError::new(
+                ErrorCode::CloudRepoCreateFailed,
+                "Gitee 返回的仓库归属或名称与所选账号和名称不符",
+            ));
+        }
         Ok(repository_dto(info))
     }
 
-    pub fn get_binding(&self, workspace: &WorkspaceRoot) -> Option<CloudBindingDto> {
-        self.store.load_binding(workspace).map(|binding| {
+    pub fn get_binding(&self, partition: &str) -> Option<CloudBindingDto> {
+        self.store.load_binding(partition).map(|binding| {
             let login = binding
                 .account_id
                 .as_deref()
@@ -103,30 +116,28 @@ impl RepositoryService {
         })
     }
 
-    pub fn binding_summary(&self, workspace: &WorkspaceRoot) -> CloudSyncStatus {
-        let Some(binding) = self.store.load_binding(workspace) else {
+    pub fn binding_summary(&self, partition: &str) -> CloudSyncStatus {
+        let Some(binding) = self.store.load_binding(partition) else {
             return CloudSyncStatus {
                 binding_mode: None,
                 account_login: None,
+                account_status: None,
                 repository_full_name: None,
                 provider: None,
                 remote_url: None,
                 branch: None,
             };
         };
-        let login = binding
-            .account_id
-            .as_deref()
-            .and_then(|id| {
-                self.accounts
-                    .accounts_snapshot()
-                    .into_iter()
-                    .find(|item| item.id == id)
-            })
-            .map(|account| account.login);
+        let account = binding.account_id.as_deref().and_then(|id| {
+            self.accounts
+                .accounts_snapshot()
+                .into_iter()
+                .find(|item| item.id == id)
+        });
         CloudSyncStatus {
             binding_mode: Some(binding.mode),
-            account_login: login,
+            account_login: account.as_ref().map(|account| account.login.clone()),
+            account_status: account.map(|account| account.status),
             repository_full_name: binding
                 .repository
                 .as_ref()
@@ -137,9 +148,12 @@ impl RepositoryService {
         }
     }
 
+    /// 绑定参数由命令层逐项映射，保持扁平以便与 IPC 字段一一对应。
+    #[allow(clippy::too_many_arguments)]
     pub async fn bind_workspace(
         &self,
         workspace: &WorkspaceRoot,
+        partition: &str,
         account_id: &str,
         owner: &str,
         repo: &str,
@@ -147,7 +161,7 @@ impl RepositoryService {
         overwrite: bool,
     ) -> Result<CloudBindingResult, AppError> {
         git_sync::validate_branch(branch)?;
-        let existing = self.store.load_binding(workspace);
+        let existing = self.store.load_binding(partition);
         if existing.is_some() && !overwrite {
             return Err(AppError::invalid_argument(
                 "当前笔记库已绑定远端仓库；如需更换请先解绑或确认覆盖",
@@ -158,15 +172,20 @@ impl RepositoryService {
             .ok_or_else(|| AppError::new(ErrorCode::CloudUnsupported, "未知的云端 Provider"))?;
         let handle = self.registry.get(provider)?;
         let token = self.accounts.ensure_access_token(account_id).await?;
-        let repository = handle.repository.get(&token, owner, repo).await?;
-        if repository.writable() == Some(false) {
+        let result = handle.repository.get(&token, owner, repo).await;
+        let repository = self
+            .accounts
+            .observe_provider_result(&account, &token, result)?;
+        if repository.writable() == Some(false)
+            || (provider == ProviderId::Gitee && repository.writable() != Some(true))
+        {
             return Err(AppError::new(
                 ErrorCode::CloudRepoPermissionDenied,
-                "当前 GitHub 账号没有该仓库的写入权限，不能绑定为双向同步仓库",
+                "无法确认当前账号有写权限，不能绑定为双向同步仓库",
             ));
         }
-        validate_binding_remote(&repository.clone_url_https)?;
-        let hash = storage::workspace_hash(workspace);
+        validate_binding_remote(provider, &repository.clone_url_https)?;
+        let hash = partition.to_string();
         let is_repo = git_sync::is_repository(workspace.path());
         let has_head = is_repo && git_sync::has_head(workspace.path());
         let current_branch = if is_repo {
@@ -192,6 +211,8 @@ impl RepositoryService {
             warnings.push("本地笔记目录尚未初始化 Git；首次同步将创建仓库".to_string());
         }
         let credential = handle.git.credential(&account, &repository, &token)?;
+        self.accounts
+            .require_current_credential(account_id, &token)?;
         let auth = Some(GitAuth::new(
             credential.username,
             credential.secret.expose(),
@@ -199,10 +220,11 @@ impl RepositoryService {
         let remote_empty = match remote_has_heads(&repository.clone_url_https, auth.as_ref()).await
         {
             Ok(empty) => empty,
-            Err(error) => {
+            Err(error) if provider == ProviderId::GitHub => {
                 warnings.push(format!("无法读取远端分支：{}", error.message));
                 true
             }
+            Err(error) => return Err(error),
         };
         if !remote_empty && !has_head {
             warnings.push(
@@ -214,7 +236,11 @@ impl RepositoryService {
         let binding = WorkspaceRemoteBinding {
             schema_version: CLOUD_SCHEMA_VERSION,
             workspace_hash: hash,
-            mode: "oauth".to_string(),
+            mode: match provider {
+                ProviderId::GitHub => "oauth",
+                ProviderId::Gitee => "pat",
+            }
+            .to_string(),
             provider: account.provider.clone(),
             account_id: Some(account.id.clone()),
             repository: Some(repository.clone()),
@@ -227,13 +253,10 @@ impl RepositoryService {
                 .unwrap_or_else(|| now.clone()),
             updated_at: now,
         };
-        self.store.save_binding(&binding)?;
-        if is_repo {
-            if let Err(error) = git_sync::ensure_remote(workspace.path(), &binding.remote_url, None)
-            {
-                warnings.push(format!("写入本地 Git remote 失败：{}", error.message));
-            }
-        }
+        self.accounts
+            .with_active_credential(account_id, Some(&token), |_| {
+                self.store.save_binding(&binding)
+            })?;
         log::info!(
             "已绑定工作区到 {} 仓库：{}（账号 {}）",
             account.provider,
@@ -249,13 +272,48 @@ impl RepositoryService {
         })
     }
 
-    pub fn unbind_workspace(&self, workspace: &WorkspaceRoot) -> Result<bool, AppError> {
-        self.store
-            .delete_binding(&storage::workspace_hash(workspace))
+    pub fn unbind_workspace(&self, partition: &str) -> Result<bool, AppError> {
+        self.store.delete_binding(partition)
     }
 
-    pub fn touch_binding_sync_time(&self, workspace: &WorkspaceRoot, at: &str) {
-        if let Some(mut binding) = self.store.load_binding(workspace) {
+    pub fn copy_clone_binding(
+        &self,
+        source_partition: &str,
+        expected_account_id: &str,
+        expected_remote_url: &str,
+        expected_branch: &str,
+        target_partition: &str,
+    ) -> Result<CloudBindingDto, AppError> {
+        let mut binding = self.store.load_binding(source_partition).ok_or_else(|| {
+            AppError::new(ErrorCode::CloudAuthRequired, "克隆来源的云端绑定已变更")
+        })?;
+        if binding.account_id.as_deref() != Some(expected_account_id)
+            || binding.remote_url != expected_remote_url
+            || binding.branch != expected_branch
+            || self.store.load_binding(target_partition).is_some()
+        {
+            return Err(AppError::invalid_argument("克隆来源或目标的绑定已变更"));
+        }
+        self.accounts
+            .with_active_credential(expected_account_id, None, |account| {
+                if account.provider != binding.provider {
+                    return Err(AppError::new(
+                        ErrorCode::CloudAuthRequired,
+                        "克隆来源的云端账号已失效",
+                    ));
+                }
+                let now = now_iso();
+                binding.workspace_hash = target_partition.to_string();
+                binding.last_sync_at = None;
+                binding.created_at = now.clone();
+                binding.updated_at = now;
+                self.store.save_binding(&binding)?;
+                Ok(binding_dto(binding, Some(account.login.clone())))
+            })
+    }
+
+    pub fn touch_binding_sync_time(&self, partition: &str, at: &str) {
+        if let Some(mut binding) = self.store.load_binding(partition) {
             binding.last_sync_at = Some(at.to_string());
             binding.updated_at = now_iso();
             if let Err(error) = self.store.save_binding(&binding) {
@@ -301,26 +359,40 @@ fn binding_dto(binding: WorkspaceRemoteBinding, login: Option<String>) -> CloudB
     }
 }
 
-fn validate_binding_remote(url: &str) -> Result<(), AppError> {
-    if url.starts_with("https://github.com/") {
-        return Ok(());
+pub(super) fn validate_binding_remote(provider: ProviderId, url: &str) -> Result<(), AppError> {
+    let expected_host = match provider {
+        ProviderId::GitHub => "github.com",
+        ProviderId::Gitee => "gitee.com",
+    };
+    if let Ok(parsed) = url::Url::parse(url) {
+        let credential_free = parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none();
+        let valid_https = parsed.scheme() == "https"
+            && parsed.host_str() == Some(expected_host)
+            && parsed.port().is_none();
+        let mock_loopback = cfg!(debug_assertions)
+            && parsed.scheme() == "http"
+            && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
+            && parsed.port().is_some();
+        if credential_free && (valid_https || mock_loopback) {
+            return Ok(());
+        }
     }
     let allow_local = cfg!(debug_assertions)
         || std::env::var("QUICKNOTE_ALLOW_LOCAL_REMOTE")
             .map(|value| value == "1")
             .unwrap_or(false);
-    if allow_local {
-        if url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:") {
-            return Ok(());
-        }
+    if allow_local && provider == ProviderId::GitHub {
         let path = url.strip_prefix("file://").unwrap_or(url);
         if Path::new(path).is_absolute() {
             return Ok(());
         }
     }
-    Err(AppError::invalid_argument(
-        "GitHub 仓库地址必须是 https://github.com/owner/repo.git",
-    ))
+    Err(AppError::invalid_argument(format!(
+        "云端仓库地址必须是 https://{expected_host}/owner/repo.git"
+    )))
 }
 
 async fn remote_has_heads(url: &str, auth: Option<&GitAuth>) -> Result<bool, AppError> {
@@ -334,8 +406,7 @@ async fn remote_has_heads(url: &str, auth: Option<&GitAuth>) -> Result<bool, App
         return Err(AppError::new(
             crate::git::runner::classify(&output.stderr, output.timed_out),
             "读取远端分支失败",
-        )
-        .with_details(output.stderr.chars().take(500).collect::<String>()));
+        ));
     }
     Ok(output.stdout.trim().is_empty())
 }

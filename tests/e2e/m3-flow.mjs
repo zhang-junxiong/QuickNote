@@ -159,12 +159,33 @@ const headingFont = await page
   .first()
   .evaluate((element) => {
     const style = window.getComputedStyle(element);
-    return { fontSize: style.fontSize, fontWeight: style.fontWeight };
+    return {
+      fontSize: style.fontSize,
+      fontWeight: style.fontWeight,
+      underlined: [element, ...element.querySelectorAll("span")].some((node) =>
+        getComputedStyle(node).textDecorationLine.includes("underline"),
+      ),
+    };
   });
 record(
   "标题行内样式",
-  Number.parseFloat(headingFont.fontSize) > 20 && Number(headingFont.fontWeight) >= 600,
+  Number.parseFloat(headingFont.fontSize) > 20 &&
+    Number(headingFont.fontWeight) >= 600 &&
+    !headingFont.underlined,
   headingFont,
+);
+
+const writingArea = await page.locator(".cm-content").evaluate((content) => ({
+  width: content.getBoundingClientRect().width,
+  available: content.closest(".cm-scroller")?.clientWidth ?? 0,
+  maxWidth: getComputedStyle(content).maxWidth,
+}));
+record(
+  "正文宽度跟随编辑区",
+  writingArea.available > 0 &&
+    Math.abs(writingArea.width - writingArea.available) <= 2 &&
+    writingArea.maxWidth === "none",
+  writingArea,
 );
 
 const image = page.locator(".cm-image-widget img").first();
@@ -219,7 +240,7 @@ const cell = page
   .first()
   .locator("td")
   .first()
-  .locator("input");
+  .locator(".cm-table-cell");
 await cell.fill("香蕉");
 await page.waitForTimeout(1300);
 let disk = fs.readFileSync(path.join(workspaceDir, "Inbox", "渲染测试.md"), "utf8");
@@ -229,12 +250,39 @@ record(
   { line: disk.split("\n").find((line) => line.includes("香蕉")) },
 );
 
+const singleLineHeight = await cell.evaluate((element) => element.clientHeight);
+const longCellValue = `中文长说明${"测试内容".repeat(50)} https://example.com/${"a".repeat(300)}`;
+await cell.fill(longCellValue);
+const liveHeight = await cell.evaluate((element) => element.clientHeight);
+await page.waitForTimeout(1300);
+await cell.blur();
+const displayHeight = await cell.evaluate((element) => element.clientHeight);
+disk = fs.readFileSync(path.join(workspaceDir, "Inbox", "渲染测试.md"), "utf8");
+record(
+  "表格长中文和链接在编辑及显示时自动折行，保持 Markdown 源码单行",
+  liveHeight > singleLineHeight &&
+    displayHeight > singleLineHeight &&
+    disk.includes(`| ${longCellValue} | 3 | 水果 |`),
+  { singleLineHeight, liveHeight, displayHeight },
+);
+await cell.fill("第一行\n第二行|竖线");
+await cell.press("Enter");
+await page.waitForTimeout(900);
+disk = fs.readFileSync(path.join(workspaceDir, "Inbox", "渲染测试.md"), "utf8");
+record(
+  "单元格多行输入保留换行且不会破坏表格行",
+  disk.includes("| 第一行<br>第二行\\|竖线 | 3 | 水果 |"),
+);
+await cell.fill("香蕉");
+await page.waitForTimeout(1300);
+disk = fs.readFileSync(path.join(workspaceDir, "Inbox", "渲染测试.md"), "utf8");
+
 await cell.focus();
 await page.keyboard.press("Tab");
 await page.waitForTimeout(200);
 const tabFocus = await page.evaluate(() => {
   const active = document.activeElement;
-  if (!(active instanceof HTMLInputElement)) return null;
+  if (!(active instanceof HTMLTextAreaElement)) return null;
   return { row: active.dataset.row, col: active.dataset.col, value: active.value };
 });
 record("表格 Tab 切换单元格", tabFocus?.row === "1" && tabFocus?.col === "1", tabFocus);
@@ -243,7 +291,7 @@ await page.keyboard.press("Shift+Tab");
 await page.waitForTimeout(200);
 const shiftFocus = await page.evaluate(() => {
   const active = document.activeElement;
-  if (!(active instanceof HTMLInputElement)) return null;
+  if (!(active instanceof HTMLTextAreaElement)) return null;
   return { row: active.dataset.row, col: active.dataset.col };
 });
 record("表格 Shift+Tab 切换单元格", shiftFocus?.row === "1" && shiftFocus?.col === "0", shiftFocus);
@@ -255,7 +303,7 @@ const lastCell = page
   .last()
   .locator("td")
   .last()
-  .locator("input");
+  .locator(".cm-table-cell");
 await lastCell.focus();
 await page.keyboard.press("Tab");
 await page.waitForTimeout(900);
@@ -282,7 +330,7 @@ const firstCell = page
   .first()
   .locator("td")
   .first()
-  .locator("input");
+  .locator(".cm-table-cell");
 await firstCell.focus();
 await page.locator('.cm-table-widget button[data-align="center"]').first().click();
 await page.waitForTimeout(900);
@@ -297,7 +345,7 @@ const addedColumnCell = page
   .first()
   .locator("td")
   .nth(1)
-  .locator("input");
+  .locator(".cm-table-cell");
 await addedColumnCell.focus();
 await page.locator('.cm-table-widget button[data-action="delete-column"]').first().click();
 await page.waitForTimeout(900);
@@ -316,7 +364,7 @@ const lastRowCell = page
   .last()
   .locator("td")
   .first()
-  .locator("input");
+  .locator(".cm-table-cell");
 await lastRowCell.focus();
 const rowsBeforeDelete = disk.split("\n").filter((line) => line.startsWith("|")).length;
 await page.locator('.cm-table-widget button[data-action="delete-row"]').first().click();
@@ -344,7 +392,7 @@ const undoCell = page
   .first()
   .locator("td")
   .first()
-  .locator("input");
+  .locator(".cm-table-cell");
 await undoCell.fill("撤销测试");
 await page.waitForTimeout(700);
 await page.keyboard.press("Control+z");
@@ -364,8 +412,11 @@ await page.waitForTimeout(900);
 
 // 模式切换源码一致
 const revisionBefore = await invoke("note_stat", { relativePath: "Inbox/渲染测试.md" });
-await page.getByRole("button", { name: "源码", exact: true }).click();
-await page.waitForTimeout(400);
+await page.locator(".cm-content").focus();
+await page.keyboard.press("Control+/");
+await page.waitForFunction(
+  () => document.querySelector(".mode-switch button.active")?.textContent?.trim() === "源码",
+);
 const sourceText = await page.locator(".cm-content").innerText();
 const tableWidgetsInSource = await page.locator(".cm-table-widget").count();
 record(
@@ -374,7 +425,7 @@ record(
   { tableWidgetsInSource },
 );
 await page.screenshot({ path: ".screenshots/m3-source.png" });
-await page.getByRole("button", { name: "行内", exact: true }).click();
+await page.keyboard.press("Control+/");
 await page.waitForSelector(".cm-table-widget");
 const revisionAfter = await invoke("note_stat", { relativePath: "Inbox/渲染测试.md" });
 record(
@@ -427,12 +478,12 @@ await page.locator(".cm-content").click();
 await page.keyboard.press("Control+End");
 await page.waitForTimeout(300);
 await page.locator(".cm-md-link").first().click({ button: "right" });
-await page.waitForSelector(".link-menu");
-const menuUrl = await page.locator(".link-menu-url").innerText();
+const contextMenu = page.getByRole("menu", { name: "文档编辑菜单" });
+const menuUrl = await contextMenu.getByText("https://example.com", { exact: true }).innerText();
 record("链接右键菜单", menuUrl.includes("https://example.com"), { menuUrl });
-await page.getByRole("menuitem", { name: "复制链接" }).click();
-await page.waitForTimeout(200);
-record("复制链接", true);
+await contextMenu.getByRole("menuitem", { name: "复制链接地址" }).click();
+await page.getByText("链接已复制", { exact: true }).waitFor();
+record("复制链接", !(await contextMenu.isVisible()));
 
 const dangerLink = page.locator(".cm-md-link-danger").first();
 await dangerLink.click({ modifiers: ["Control"] });
@@ -611,11 +662,12 @@ await invoke("note_create", {
 const longTableContent =
   "# 长表格\n\n| 序号 | 内容 |\n| ---: | --- |\n" +
   Array.from({ length: 150 }, (_, index) => `| ${index + 1} | 第 ${index + 1} 行 |\n`).join("");
-await invoke("note_create", {
+const longTable = await invoke("note_create", {
   parentRelativePath: null,
   title: "M3 长表格",
   content: longTableContent,
 });
+if (!longTable.ok) throw new Error("Create long table fixture failed");
 const longCodeContent =
   "# 长代码\n\n```js\n" +
   Array.from({ length: 5000 }, (_, index) => `console.log(${index});\n`).join("") +
@@ -643,7 +695,7 @@ record("1MB 文档载入", bigLoadMs < 15000, {
 });
 
 const bigStatBefore = await invoke("note_stat", { relativePath: "Inbox/M3 1MB.md" });
-await page.locator(".cm-content").click();
+await page.locator(".cm-content").focus();
 await page.keyboard.press("Control+End");
 await page.keyboard.insertText("X");
 let bigStatAfter = bigStatBefore;
@@ -710,6 +762,37 @@ await page.waitForTimeout(300);
 const secondPageRow = await page.locator('.cm-table-cell[data-row="101"]').first().count();
 record("长表格翻页到第 101 行", secondPageRow > 0, { secondPageRow });
 
+await page.locator(".cm-table-footer button", { hasText: "上一页" }).first().click();
+const boundaryCell = page.locator('.cm-table-cell[data-row="100"][data-col="0"]');
+await boundaryCell.click();
+await page.keyboard.press("End");
+await page.keyboard.insertText("【跨页草稿】");
+await page.keyboard.press("Alt+Shift+ArrowRight");
+await page.keyboard.press("Alt+Shift+ArrowDown");
+await page.waitForFunction(() => {
+  const active = document.activeElement;
+  const selected = active?.closest(".cm-table-widget");
+  return (
+    active?.classList.contains("cm-table-cell") &&
+    active.dataset.row === "101" &&
+    active.dataset.col === "1" &&
+    selected?.querySelectorAll('[data-table-row="101"] > [data-table-region]').length === 2 &&
+    selected.querySelector(".cm-table-selection-status")?.textContent === "已选 2 行 × 2 列"
+  );
+});
+await page.keyboard.press("Control+s");
+await page.waitForFunction(
+  async ({ relativePath, expected }) => {
+    const note = await window.__TAURI_INTERNALS__.invoke("note_read", { relativePath });
+    return note.content === expected;
+  },
+  {
+    relativePath: longTable.value.relativePath,
+    expected: longTableContent.replace("| 100 |", "| 100【跨页草稿】 |"),
+  },
+);
+record("真实键盘跨页框选保留原格草稿和新页选区", true);
+
 const longCodeStart = Date.now();
 await page.locator(".note-item", { hasText: "M3 长代码" }).first().click();
 await page.waitForSelector(".cm-code-header");
@@ -721,6 +804,78 @@ record(
   renderedCodeLines > 0 && renderedCodeLines < 2000 && longCodeLoadMs < 15000,
   { renderedCodeLines, longCodeLoadMs },
 );
+
+// Real pointer navigation catches collapsed inline button geometry missed by jsdom.
+const footnoteSource = "# M3 脚注\n\n第一处[^来源]。\n\n第二处[^来源]。\n\n[^来源]: 详细说明。\n";
+const footnotePath = "Inbox/M3 脚注.md";
+await invoke("note_create", {
+  parentRelativePath: null,
+  title: "M3 脚注",
+  content: footnoteSource,
+});
+await page.reload();
+await openNote("M3 脚注");
+const secondFootnote = page.locator(".cm-content .qn-footnote-ref button").nth(1);
+await secondFootnote.click();
+await page.locator(".cm-content .qn-footnote-definition button").click();
+await page.keyboard.insertText("已返回");
+await page.keyboard.press("Control+s");
+const expectedFootnote = footnoteSource.replace("第二处[^来源]", "第二处已返回[^来源]");
+await page.waitForFunction(
+  async ({ relativePath, expected }) => {
+    const note = await window.__TAURI_INTERNALS__.invoke("note_read", { relativePath });
+    return note.content === expected;
+  },
+  { relativePath: footnotePath, expected: expectedFootnote },
+);
+record("脚注可点击并返回第二处引用", true);
+
+const typographySource = [
+  "# M3 块旁排版",
+  "",
+  "[TOC]",
+  "",
+  "表格旁文字",
+  "",
+  "| A | B |",
+  "| --- | --- |",
+  "| 1 | 2 |",
+].join("\n");
+const typographyPath = "Inbox/M3 块旁排版.md";
+await invoke("note_create", {
+  parentRelativePath: null,
+  title: "M3 块旁排版",
+  content: typographySource,
+});
+await page.reload();
+await openNote("M3 块旁排版");
+await page.waitForSelector(".qn-document-contents");
+await page.waitForSelector(".cm-table-widget");
+const prose = page.locator(".cm-line", { hasText: /^表格旁文字$/ });
+const hit = await prose.evaluate((line) => {
+  const range = document.createRange();
+  range.selectNodeContents(line);
+  const { top, height, left, right } = range.getBoundingClientRect();
+  return { y: top + height / 2, left, right };
+});
+await page.mouse.move(hit.left + 1, hit.y);
+await page.mouse.down();
+await page.mouse.move(hit.right + 2, hit.y, { steps: 6 });
+await page.mouse.up();
+await page.mouse.click((hit.left + hit.right) / 2, hit.y, { button: "right" });
+await page.getByRole("menuitem", { name: "高亮", exact: true }).click();
+await page.keyboard.press("Control+s");
+await page.waitForFunction(
+  async ({ relativePath, expected }) => {
+    const note = await window.__TAURI_INTERNALS__.invoke("note_read", { relativePath });
+    return note.content === expected;
+  },
+  {
+    relativePath: typographyPath,
+    expected: typographySource.replace("表格旁文字", "==表格旁文字=="),
+  },
+);
+record("表格和目录旁的指针选区及右键格式精确保存", true);
 
 // 缩放
 await openNote("渲染测试");

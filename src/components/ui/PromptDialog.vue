@@ -11,6 +11,7 @@ const props = withDefaults(
     placeholder?: string;
     confirmText?: string;
     hint?: string;
+    busy?: boolean;
   }>(),
   {
     label: "名称",
@@ -18,6 +19,7 @@ const props = withDefaults(
     placeholder: "",
     confirmText: "确定",
     hint: "",
+    busy: false,
   },
 );
 
@@ -43,6 +45,7 @@ watch(
 );
 
 function submit() {
+  if (props.busy) return;
   const trimmed = value.value.trim();
   if (!trimmed) {
     localError.value = "请输入名称";
@@ -61,6 +64,7 @@ function submit() {
           ref="input"
           v-model="value"
           type="text"
+          :disabled="busy"
           :placeholder="placeholder"
           @input="localError = ''"
         />
@@ -70,8 +74,10 @@ function submit() {
       <button type="submit" hidden />
     </form>
     <template #footer>
-      <button class="btn" type="button" @click="emit('cancel')">取消</button>
-      <button class="btn btn-primary" type="button" @click="submit">{{ confirmText }}</button>
+      <button class="btn" type="button" :disabled="busy" @click="emit('cancel')">取消</button>
+      <button class="btn btn-primary" type="button" :disabled="busy" @click="submit">
+        {{ confirmText }}
+      </button>
     </template>
   </BaseDialog>
 </template>
@@ -109,13 +115,13 @@ function submit() {
 .field-error {
   margin: 0;
   color: var(--color-danger);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .field-hint {
   margin: 0;
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 </style>

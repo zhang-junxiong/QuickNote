@@ -1,4 +1,4 @@
-import { chromium } from "playwright-core";
+﻿import { chromium } from "playwright-core";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -177,6 +177,7 @@ const written = await invoke("note_write", {
   relativePath: created.value.relativePath,
   content: "# IPC 笔记\n\n写入内容\n",
   expectedRevision: created.value.revision,
+  expectedWorkspaceRoot: workspaceDir,
 });
 record("note_write 原子保存", written.ok === true && written.value.content.includes("写入内容"));
 
@@ -184,6 +185,7 @@ const staleWrite = await invoke("note_write", {
   relativePath: created.value.relativePath,
   content: "旧 revision 覆盖尝试",
   expectedRevision: created.value.revision,
+  expectedWorkspaceRoot: workspaceDir,
 });
 record(
   "旧 revision 写入被拒绝",
@@ -222,6 +224,7 @@ const bigWrite = await invoke("note_write", {
   relativePath: bigCreated.value.relativePath,
   content: bigContent,
   expectedRevision: bigCreated.value.revision,
+  expectedWorkspaceRoot: workspaceDir,
 });
 const bigRead = await invoke("note_read", {
   relativePath: bigCreated.value.relativePath,

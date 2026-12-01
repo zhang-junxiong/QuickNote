@@ -59,7 +59,7 @@ function cancel() {
       </dl>
 
       <p v-if="inspection.isEmpty" class="notice empty">
-        这是一个空文件夹，QuickNote 会在新建笔记时创建 Inbox 目录。
+        这是一个空文件夹。新建笔记时默认保存到 Inbox，也可以选择其他位置。
       </p>
       <p v-else class="notice">
         该目录已有内容。QuickNote 只读取并展示 Markdown 文件，不会自动覆盖、移动或迁移任何已有文件。
@@ -134,7 +134,7 @@ function cancel() {
 
 .stats dt {
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .stats dd {
@@ -167,7 +167,7 @@ function cancel() {
 .sample-title {
   margin: 0 0 6px;
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.05em;
   text-transform: uppercase;
 }
@@ -188,7 +188,7 @@ function cancel() {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .sample li :deep(svg) {
@@ -207,14 +207,14 @@ function cancel() {
 .sample-more {
   margin: 6px 0 0;
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .warnings {
   margin: 0;
   padding-left: 18px;
   color: var(--color-warning);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 </style>

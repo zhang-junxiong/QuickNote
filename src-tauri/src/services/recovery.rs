@@ -1,11 +1,11 @@
-﻿use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
 use crate::domain::dto::{RecoveryDraft, MAX_NOTE_BYTES};
 use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::atomic;
-use crate::filesystem::paths::{display_path, validate_relative, WorkspaceRoot};
+use crate::filesystem::paths::{display_path, validate_relative};
 use crate::services::storage::workspace_dir;
 use crate::services::workspace::format_system_time;
 
@@ -21,16 +21,26 @@ struct StoredDraft {
     saved_at: String,
 }
 
-pub fn draft_path(data_dir: &Path, root: &WorkspaceRoot, relative_path: &str) -> PathBuf {
+pub(super) fn migration_saved_at(path: &Path) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    let bytes = std::fs::read(path).ok()?;
+    let draft = serde_json::from_slice::<StoredDraft>(&bytes).ok()?;
+    if draft.version != DRAFT_VERSION {
+        return None;
+    }
+    validate_relative(&draft.relative_path).ok()?;
+    chrono::DateTime::parse_from_rfc3339(&draft.saved_at).ok()
+}
+
+pub fn draft_path(data_dir: &Path, partition: &str, relative_path: &str) -> PathBuf {
     let mut hasher = Sha256::new();
     hasher.update(relative_path.as_bytes());
     let digest = format!("{:x}", hasher.finalize());
-    workspace_dir(data_dir, "recovery", root).join(format!("{}.json", &digest[..32]))
+    workspace_dir(data_dir, "recovery", partition).join(format!("{}.json", &digest[..32]))
 }
 
 pub fn put(
     data_dir: &Path,
-    root: &WorkspaceRoot,
+    partition: &str,
     relative_path: &str,
     content: &str,
     base_revision: &str,
@@ -52,16 +62,19 @@ pub fn put(
     let text = serde_json::to_string(&draft).map_err(|error| {
         AppError::internal("恢复草稿序列化失败").with_details(error.to_string())
     })?;
-    atomic::write_atomic(&draft_path(data_dir, root, relative_path), text.as_bytes())
+    atomic::write_atomic(
+        &draft_path(data_dir, partition, relative_path),
+        text.as_bytes(),
+    )
 }
 
 pub fn get(
     data_dir: &Path,
-    root: &WorkspaceRoot,
+    partition: &str,
     relative_path: &str,
 ) -> Result<Option<RecoveryDraft>, AppError> {
     validate_relative(relative_path)?;
-    let path = draft_path(data_dir, root, relative_path);
+    let path = draft_path(data_dir, partition, relative_path);
     match std::fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str::<StoredDraft>(&text) {
             Ok(draft) if draft.relative_path.eq_ignore_ascii_case(relative_path) => {
@@ -86,8 +99,8 @@ pub fn get(
     }
 }
 
-pub fn list(data_dir: &Path, root: &WorkspaceRoot) -> Result<Vec<RecoveryDraft>, AppError> {
-    let dir = workspace_dir(data_dir, "recovery", root);
+pub fn list(data_dir: &Path, partition: &str) -> Result<Vec<RecoveryDraft>, AppError> {
+    let dir = workspace_dir(data_dir, "recovery", partition);
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -121,9 +134,9 @@ pub fn list(data_dir: &Path, root: &WorkspaceRoot) -> Result<Vec<RecoveryDraft>,
     Ok(drafts)
 }
 
-pub fn delete(data_dir: &Path, root: &WorkspaceRoot, relative_path: &str) -> Result<(), AppError> {
+pub fn delete(data_dir: &Path, partition: &str, relative_path: &str) -> Result<(), AppError> {
     validate_relative(relative_path)?;
-    let path = draft_path(data_dir, root, relative_path);
+    let path = draft_path(data_dir, partition, relative_path);
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -136,36 +149,37 @@ mod tests {
     use super::*;
     use std::fs;
 
+    fn partition() -> String {
+        crate::services::storage::workspace_partition("test-workspace")
+    }
+
     #[test]
     fn stores_and_lists_draft() {
-        let workspace = tempfile::tempdir().expect("工作区");
         let data = tempfile::tempdir().expect("数据目录");
-        let root = WorkspaceRoot::new(workspace.path()).expect("根目录");
+        let key = partition();
 
-        put(data.path(), &root, "Inbox/中文.md", "未保存内容", "abc").expect("写入草稿");
-        let draft = get(data.path(), &root, "Inbox/中文.md")
+        put(data.path(), &key, "Inbox/中文.md", "未保存内容", "abc").expect("写入草稿");
+        let draft = get(data.path(), &key, "Inbox/中文.md")
             .expect("读取草稿")
             .expect("草稿存在");
         assert_eq!(draft.content, "未保存内容");
         assert_eq!(draft.base_revision, "abc");
 
-        let drafts = list(data.path(), &root).expect("列出草稿");
+        let drafts = list(data.path(), &key).expect("列出草稿");
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].relative_path, "Inbox/中文.md");
 
-        delete(data.path(), &root, "Inbox/中文.md").expect("删除草稿");
-        assert!(get(data.path(), &root, "Inbox/中文.md")
+        delete(data.path(), &key, "Inbox/中文.md").expect("删除草稿");
+        assert!(get(data.path(), &key, "Inbox/中文.md")
             .expect("再次读取")
             .is_none());
     }
 
     #[test]
     fn rejects_traversal_paths() {
-        let workspace = tempfile::tempdir().expect("工作区");
         let data = tempfile::tempdir().expect("数据目录");
-        let root = WorkspaceRoot::new(workspace.path()).expect("根目录");
         assert_eq!(
-            put(data.path(), &root, "../x.md", "x", "abc")
+            put(data.path(), &partition(), "../x.md", "x", "abc")
                 .expect_err("路径穿越必须失败")
                 .code,
             ErrorCode::PathOutsideWorkspace
@@ -174,15 +188,27 @@ mod tests {
 
     #[test]
     fn corrupt_draft_is_ignored() {
-        let workspace = tempfile::tempdir().expect("工作区");
         let data = tempfile::tempdir().expect("数据目录");
-        let root = WorkspaceRoot::new(workspace.path()).expect("根目录");
-        let path = draft_path(data.path(), &root, "a.md");
+        let key = partition();
+        let path = draft_path(data.path(), &key, "a.md");
         fs::create_dir_all(path.parent().expect("父目录")).expect("创建目录");
         fs::write(&path, "{bad").expect("写入损坏文件");
-        assert!(get(data.path(), &root, "a.md")
+        assert!(get(data.path(), &key, "a.md")
             .expect("读取损坏草稿")
             .is_none());
-        assert!(list(data.path(), &root).expect("列出").is_empty());
+        assert!(list(data.path(), &key).expect("列出").is_empty());
+    }
+
+    /// F01：草稿分区按工作区身份隔离，同一路径的新工作区看不到旧草稿。
+    #[test]
+    fn draft_partitions_are_identity_scoped() {
+        let data = tempfile::tempdir().expect("数据目录");
+        let first = partition();
+        let second = crate::services::storage::workspace_partition("other-workspace");
+        put(data.path(), &first, "a.md", "旧内容", "rev").expect("写入草稿");
+        assert!(get(data.path(), &second, "a.md")
+            .expect("其他分区")
+            .is_none());
+        assert!(list(data.path(), &second).expect("其他分区列表").is_empty());
     }
 }

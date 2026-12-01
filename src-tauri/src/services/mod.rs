@@ -1,11 +1,33 @@
+pub mod ai_organize;
+mod ai_private;
+pub mod ai_runtime;
+pub mod ai_search;
+pub mod ai_wiki;
 pub mod assets;
 pub mod background;
+pub mod backup;
 pub mod config;
+#[cfg(test)]
+pub mod installer_hooks;
 pub mod meta;
+pub(crate) mod note_images;
+pub(crate) mod note_templates;
 pub mod notes;
+pub mod open_files;
 pub mod recovery;
 pub mod search;
 pub mod storage;
 pub mod sync;
+pub mod sync_policy;
+mod team_files;
+pub(crate) mod team_sync;
 pub mod trash;
+pub mod ui_state;
+pub mod wiki_browse;
+#[cfg(test)]
+mod wiki_integration_tests;
+pub mod wiki_model;
+pub mod wiki_publish;
+pub mod wiki_scope;
 pub mod workspace;
+pub mod workspace_registry;

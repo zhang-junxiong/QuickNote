@@ -1,14 +1,30 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import PromptDialog from "@/components/ui/PromptDialog.vue";
+import { markdownToClipboardHtml } from "@/features/editor/markdown/rich-clipboard";
+import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
 import { normalizeApiError } from "@/services/ipc";
-import { useNoteSessionStore } from "@/stores/note-session";
+import { searchKeyword } from "@/services/search.service";
+import { useNoteSessionStore, type MoveNoteSource } from "@/stores/note-session";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore, type FolderNode } from "@/stores/workspace";
-import type { NoteSummary, RecoveryDraft, TrashItem } from "@/types/api";
+import type {
+  NoteSummary,
+  RecoveryDraft,
+  SearchHit,
+  SearchOptions,
+  SearchTextRange,
+  TrashItem,
+} from "@/types/api";
+import {
+  builtinNoteTemplates,
+  noteTemplateService,
+  renderNoteTemplate,
+  type CreatedFromTemplate,
+} from "./note-templates";
 
 interface HighlightPart {
   text: string;
@@ -19,21 +35,51 @@ const workspace = useWorkspaceStore();
 const session = useNoteSessionStore();
 const toast = useToastStore();
 
+const emit = defineEmits<{
+  "opened-from-search": [hit: SearchHit, workspaceId: string, root: string, generation: number];
+  "opened-note": [];
+  "created-from-template": [document: CreatedFromTemplate];
+}>();
 const searchInput = ref("");
-const createOpen = ref(false);
+const searchBox = ref<HTMLInputElement | null>(null);
+const searchFocused = ref(false);
+const searchTimer = ref<number | null>(null);
+const searchToggles = [
+  { key: "caseSensitive", label: "区分大小写", symbol: "Aa" },
+  { key: "wholeWord", label: "整词匹配", symbol: "Ab" },
+  { key: "regexp", label: "正则表达式", symbol: ".*" },
+] as const;
+const invalidSearch = computed(() => workspace.searchError?.code === "INVALID_ARGUMENT");
+const pane = ref<HTMLElement | null>(null);
+let openingSearchResult = false;
+const createTarget = ref<{ id: string | null; root: string | null } | null>(null);
+const createTitle = ref("");
+const createTitleInput = ref<HTMLInputElement | null>(null);
+const createParent = ref("Inbox");
+const createError = ref("");
+const creating = ref(false);
+const templateChoice = ref("");
+const templateNow = ref(new Date());
+const templateEntries = ref<Awaited<ReturnType<typeof noteTemplateService.list>>>([]);
+const templateLoading = ref(false);
+const templateError = ref("");
+const templateReading = ref(false);
+const templateReadError = ref("");
+const openingTemplateFolder = ref(false);
+const localTemplate = ref<{ id: string; path: string; markdown: string } | null>(null);
+const templatePreview = ref<HTMLElement | null>(null);
+let templateListRequest = 0;
+let templateReadRequest = 0;
 const renameTarget = ref<NoteSummary | null>(null);
-const moveTarget = ref<NoteSummary | null>(null);
+const moveTarget = ref<(MoveNoteSource & { parent: string }) | null>(null);
 const moveFolder = ref("");
+const moveError = ref("");
+const moving = ref(false);
 const deleteTarget = ref<NoteSummary | null>(null);
 const menu = ref<{ x: number; y: number; note: NoteSummary } | null>(null);
 const rebuilding = ref(false);
-let searchTimer: number | null = null;
 
-const createParent = computed(() =>
-  workspace.viewMode === "folder" ? workspace.selectedFolder : null,
-);
-
-const moveFolders = computed(() => {
+const workspaceFolders = computed(() => {
   const list: Array<{ path: string; label: string }> = [{ path: "", label: "根目录" }];
   const walk = (nodes: FolderNode[], prefix: string) => {
     for (const node of nodes) {
@@ -45,6 +91,139 @@ const moveFolders = computed(() => {
   return list;
 });
 
+const createFolders = computed(() =>
+  workspaceFolders.value.some((folder) => folder.path === "Inbox")
+    ? workspaceFolders.value
+    : [...workspaceFolders.value, { path: "Inbox", label: "Inbox" }],
+);
+
+const chosenTemplate = computed(() => {
+  const id = templateChoice.value;
+  if (localTemplate.value?.id === id) return localTemplate.value;
+  const builtin = builtinNoteTemplates.find((item) => item.id === id);
+  return builtin ? { id, path: null, markdown: builtin.markdown } : null;
+});
+
+const preparedTemplate = computed(() => {
+  if (!chosenTemplate.value) return { preview: null, error: "" };
+  try {
+    return {
+      preview: renderNoteTemplate(chosenTemplate.value.markdown, {
+        title: createTitle.value.trim(),
+        now: templateNow.value,
+      }),
+      error: "",
+    };
+  } catch (error) {
+    return { preview: null, error: errorMessage(error) };
+  }
+});
+const previewLimit = 12_000;
+
+const selectedLocalEntry = computed(() =>
+  templateEntries.value.find(({ path }) => localTemplateId(path) === templateChoice.value),
+);
+
+function localTemplateId(path: string): string {
+  return `local:${path}`;
+}
+
+async function readSelectedTemplate() {
+  const request = ++templateReadRequest;
+  const target = createTarget.value;
+  const id = templateChoice.value;
+  const entry = selectedLocalEntry.value;
+  localTemplate.value = null;
+  templateReadError.value = "";
+  templateReading.value = false;
+  if (!target || !id.startsWith("local:")) return;
+  if (!entry) {
+    templateReadError.value = "所选模板已不在列表中，请重新选择";
+    return;
+  }
+  const isCurrent = () =>
+    createTarget.value === target && templateChoice.value === id && request === templateReadRequest;
+  templateReading.value = true;
+  try {
+    const markdown = await noteTemplateService.read(entry.path);
+    if (isCurrent()) localTemplate.value = { id, path: entry.path, markdown };
+  } catch (error) {
+    if (isCurrent()) templateReadError.value = `无法读取模板：${errorMessage(error)}`;
+  } finally {
+    if (isCurrent()) templateReading.value = false;
+  }
+}
+
+watch(
+  templateChoice,
+  () => {
+    createError.value = "";
+    void readSelectedTemplate();
+  },
+  { flush: "sync" },
+);
+
+async function refreshTemplates() {
+  const target = createTarget.value;
+  if (!target || templateLoading.value || creating.value) return;
+  const request = ++templateListRequest;
+  const isCurrent = () => createTarget.value === target && request === templateListRequest;
+  templateLoading.value = true;
+  templateError.value = "";
+  try {
+    const entries = await noteTemplateService.list();
+    if (!isCurrent()) return;
+    templateEntries.value = entries;
+    if (!creating.value) await readSelectedTemplate();
+  } catch (error) {
+    if (isCurrent()) templateError.value = `无法加载本地模板：${errorMessage(error)}`;
+  } finally {
+    if (isCurrent()) templateLoading.value = false;
+  }
+}
+
+async function openTemplateFolder() {
+  const target = createTarget.value;
+  if (!target || openingTemplateFolder.value || creating.value) return;
+  openingTemplateFolder.value = true;
+  templateError.value = "";
+  try {
+    await noteTemplateService.openFolder();
+  } catch (error) {
+    if (createTarget.value === target)
+      templateError.value = `无法打开模板文件夹：${errorMessage(error)}`;
+  } finally {
+    if (createTarget.value === target) openingTemplateFolder.value = false;
+  }
+}
+
+watch(
+  [templatePreview, preparedTemplate],
+  ([host, { preview }]) => {
+    if (!host) return;
+    const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+    const style = host.ownerDocument.createElement("style");
+    style.textContent = `
+      :host { display: block; font-size: 13px; line-height: 1.6; }
+      article > :first-child { margin-top: 0; }
+      article > :last-child { margin-bottom: 0; }
+      h1, h2, h3, h4, h5, h6 { margin: .55em 0 .25em; line-height: 1.3; }
+      h1 { font-size: 1.4em; } h2 { font-size: 1.2em; }
+      ul, ol { padding-inline-start: 1.4em; }
+      pre { white-space: pre-wrap; }
+      table { border-collapse: collapse; }
+      th, td, blockquote { border: 1px solid var(--color-border); padding: .2em .5em; }
+    `;
+    const article = host.ownerDocument.createElement("article");
+    article.innerHTML = preview
+      ? markdownToClipboardHtml(preview.markdown.slice(0, previewLimit))
+      : "";
+    for (const link of article.querySelectorAll("a[href]")) link.removeAttribute("href");
+    shadow.replaceChildren(style, article);
+  },
+  { flush: "post" },
+);
+
 const menuStyle = computed(() => {
   if (!menu.value) return {};
   const width = 168;
@@ -54,23 +233,56 @@ const menuStyle = computed(() => {
   return { left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` };
 });
 
-watch(searchInput, (value) => {
-  if (searchTimer !== null) window.clearTimeout(searchTimer);
-  searchTimer = window.setTimeout(() => {
-    searchTimer = null;
-    void workspace.runSearch(value);
-  }, 250);
-});
+function cancelSearchTimer() {
+  if (searchTimer.value === null) return;
+  window.clearTimeout(searchTimer.value);
+  searchTimer.value = null;
+}
+
+watch(
+  searchInput,
+  (value) => {
+    cancelSearchTimer();
+    if (!searchKeyword(value, workspace.searchOptions)) {
+      void workspace.runSearch("");
+      return;
+    }
+    workspace.invalidateSearchResults();
+    const { currentWorkspaceId, root, selectedFolder } = workspace;
+    searchTimer.value = window.setTimeout(() => {
+      searchTimer.value = null;
+      if (
+        workspace.configured &&
+        workspace.currentWorkspaceId === currentWorkspaceId &&
+        workspace.root === root &&
+        workspace.selectedFolder === selectedFolder
+      ) {
+        void workspace.runSearch(value);
+      }
+    }, 250);
+  },
+  { flush: "sync" },
+);
 
 watch(
   () => workspace.viewMode,
   (mode) => {
-    if (mode !== "search" && searchInput.value) {
-      if (searchTimer !== null) window.clearTimeout(searchTimer);
-      searchInput.value = "";
-    }
+    if (mode !== "search") searchInput.value = "";
+    if (mode === "trash" || mode === "recovery") searchFocused.value = false;
     menu.value = null;
   },
+);
+
+watch([() => workspace.currentWorkspaceId, () => workspace.root], () => {
+  searchInput.value = "";
+  if (!creating.value) createTarget.value = null;
+  if (!moving.value) moveTarget.value = null;
+  menu.value = null;
+});
+
+watch(
+  () => workspace.selectedFolder,
+  () => (searchInput.value = ""),
 );
 
 function formatDate(iso: string | null): string {
@@ -94,68 +306,307 @@ function errorMessage(error: unknown): string {
   return normalizeApiError(error).message;
 }
 
-function highlightParts(text: string, keyword: string): HighlightPart[] {
+function highlightParts(text: string, exact?: SearchTextRange): HighlightPart[] {
+  if (
+    exact &&
+    Number.isInteger(exact.from) &&
+    Number.isInteger(exact.to) &&
+    exact.from >= 0 &&
+    exact.to > exact.from &&
+    exact.to <= text.length
+  ) {
+    return [
+      { text: text.slice(0, exact.from), match: false },
+      { text: text.slice(exact.from, exact.to), match: true },
+      { text: text.slice(exact.to), match: false },
+    ];
+  }
+  // Advanced matching is evaluated against the indexed source by the backend.
+  if (Object.values(workspace.searchOptions).some(Boolean)) return [{ text, match: false }];
+  const keyword = workspace.searchQuery;
   if (!keyword) return [{ text, match: false }];
   const lower = text.toLowerCase();
   const needle = keyword.toLowerCase();
-  if (!needle) return [{ text, match: false }];
+  // An expanded lowercase character such as İ still occupies one source character.
+  const original: Array<{ from: number; to: number }> = [];
+  if (lower.length !== text.length) {
+    let from = 0;
+    for (const character of text) {
+      const to = from + character.length;
+      for (let index = 0; index < character.toLowerCase().length; index += 1) {
+        original.push({ from, to });
+      }
+      from = to;
+    }
+  }
   const parts: HighlightPart[] = [];
   let cursor = 0;
-  while (cursor < text.length) {
-    const index = lower.indexOf(needle, cursor);
-    if (index < 0) {
-      parts.push({ text: text.slice(cursor), match: false });
-      break;
-    }
-    if (index > cursor) parts.push({ text: text.slice(cursor, index), match: false });
-    parts.push({ text: text.slice(index, index + needle.length), match: true });
-    cursor = index + needle.length;
+  for (let index = lower.indexOf(needle); index >= 0;) {
+    const next = index + needle.length;
+    const from = Math.max(cursor, original[index]?.from ?? index);
+    const to = original[next - 1]?.to ?? next;
+    index = lower.indexOf(needle, next);
+    if (to <= cursor) continue;
+    if (from > cursor) parts.push({ text: text.slice(cursor, from), match: false });
+    parts.push({ text: text.slice(from, to), match: true });
+    cursor = to;
   }
-  return parts.length ? parts : [{ text, match: false }];
+  if (cursor < text.length) parts.push({ text: text.slice(cursor), match: false });
+  return parts;
+}
+
+function finishTableEdit(): boolean {
+  if (flushActiveTableEdit()) return true;
+  toast.error("表格单元格仍有未提交的编辑，请完成输入后重试。");
+  return false;
 }
 
 async function chooseRoot() {
+  if (!finishTableEdit()) return;
   const selected = await workspace.chooseRoot();
   if (!selected && workspace.error) toast.error(workspace.error.message);
 }
 
-async function openNote(relativePath: string) {
-  if (workspace.selectedPath === relativePath) return;
-  const closed = await session.close();
-  if (!closed) {
-    toast.error("当前笔记尚未保存，无法切换");
-    return;
+async function openNote(relativePath: string, announce = true) {
+  if (!finishTableEdit()) return false;
+  if (workspace.selectedPath === relativePath && session.path === relativePath) {
+    if (announce) emit("opened-note");
+    return true;
   }
+  // 单编辑器视图：切换文档时保留当前文档的内存缓冲区，可从已打开文档切回。
   workspace.selectNote(relativePath);
   const opened = await session.open(relativePath);
   if (!opened) {
     toast.error(session.saveError?.message ?? "无法打开笔记");
+  } else if (announce) emit("opened-note");
+  return opened;
+}
+
+async function focusSearch() {
+  if (!finishTableEdit()) return;
+  if (
+    workspace.selectedFolder ||
+    workspace.viewMode === "trash" ||
+    workspace.viewMode === "recovery"
+  ) {
+    workspace.selectFolder(null);
+  }
+  await nextTick();
+  searchBox.value?.focus();
+  searchBox.value?.select();
+}
+
+async function focusArticleList() {
+  const workspaceId = workspace.currentWorkspaceId;
+  const root = workspace.root;
+  await nextTick();
+  if (workspace.currentWorkspaceId !== workspaceId || workspace.root !== root) return;
+  const target =
+    pane.value?.querySelector<HTMLButtonElement>(".note-item.active") ??
+    pane.value?.querySelector<HTMLButtonElement>(".note-item") ??
+    searchBox.value ??
+    pane.value;
+  target?.focus();
+}
+
+async function openSearchResult(hit: SearchHit) {
+  const { currentWorkspaceId, root, selectedFolder, searchQuery, searchGeneration } = workspace;
+  const current = () =>
+    !session.exitLocked &&
+    workspace.currentWorkspaceId === currentWorkspaceId &&
+    workspace.root === root &&
+    workspace.selectedFolder === selectedFolder &&
+    workspace.viewMode === "search" &&
+    workspace.searchGeneration === searchGeneration &&
+    workspace.searchHits.includes(hit) &&
+    workspace.searchQuery === searchQuery &&
+    searchKeyword(searchInput.value, workspace.searchOptions) === searchQuery;
+  if (!currentWorkspaceId || !root || session.loading || !current()) return;
+  if (!(await openNote(hit.relativePath, false)) || !current()) return;
+  emit("opened-note");
+  emit("opened-from-search", hit, currentWorkspaceId, root, searchGeneration);
+}
+
+async function openFirstSearchResult(event: KeyboardEvent) {
+  if (
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.repeat ||
+    openingSearchResult ||
+    session.exitLocked
+  )
+    return;
+  const query = searchKeyword(searchInput.value, workspace.searchOptions);
+  if (!query) return;
+  event.preventDefault();
+  if (!finishTableEdit()) return;
+  cancelSearchTimer();
+  openingSearchResult = true;
+  try {
+    const search = workspace.runSearch(query);
+    const { searchGeneration, currentWorkspaceId, root, selectedFolder } = workspace;
+    await search;
+    if (
+      workspace.searchGeneration !== searchGeneration ||
+      workspace.currentWorkspaceId !== currentWorkspaceId ||
+      workspace.root !== root ||
+      workspace.selectedFolder !== selectedFolder ||
+      searchKeyword(searchInput.value, workspace.searchOptions) !== query ||
+      workspace.searchQuery !== query ||
+      session.exitLocked
+    )
+      return;
+    const first = workspace.searchHits[0];
+    if (first) await openSearchResult(first);
+  } finally {
+    openingSearchResult = false;
   }
 }
 
-function promptCreate() {
+function searchFocusOut(event: FocusEvent) {
+  if (
+    event.currentTarget instanceof HTMLElement &&
+    event.relatedTarget instanceof Node &&
+    event.currentTarget.contains(event.relatedTarget)
+  )
+    return;
+  searchFocused.value = false;
+}
+
+function toggleSearchOption(key: keyof SearchOptions) {
+  cancelSearchTimer();
+  void workspace.toggleSearchOption(key, searchInput.value);
+}
+
+function clearSearchInput() {
+  searchInput.value = "";
+  searchBox.value?.focus();
+}
+
+async function promptCreate() {
+  if (createTarget.value || session.exitLocked) return;
   if (!workspace.configured) {
     void chooseRoot();
     return;
   }
-  createOpen.value = true;
+  if (!finishTableEdit()) return;
+  createTitle.value = "未命名笔记";
+  createError.value = "";
+  createParent.value = workspace.selectedFolder ?? "Inbox";
+  templateChoice.value = "";
+  localTemplate.value = null;
+  templateEntries.value = [];
+  templateLoading.value = false;
+  templateReading.value = false;
+  openingTemplateFolder.value = false;
+  templateError.value = "";
+  templateReadError.value = "";
+  templateNow.value = new Date();
+  createTarget.value = { id: workspace.currentWorkspaceId, root: workspace.root };
+  void refreshTemplates();
+  await nextTick();
+  createTitleInput.value?.focus();
+  createTitleInput.value?.select();
 }
 
-async function submitCreate(title: string) {
-  createOpen.value = false;
-  const closed = await session.close();
-  if (!closed) {
-    toast.error("当前笔记尚未保存，已取消新建");
+function cancelCreate() {
+  if (!creating.value) createTarget.value = null;
+}
+
+async function submitCreate() {
+  const target = createTarget.value;
+  if (!target || creating.value || session.exitLocked || !finishTableEdit()) return;
+  const isCurrentWorkspace = () =>
+    workspace.currentWorkspaceId === target.id && workspace.root === target.root;
+  const isCurrentTarget = () => createTarget.value === target && isCurrentWorkspace();
+  if (!isCurrentTarget()) return;
+  const title = createTitle.value.trim();
+  if (!title) {
+    createError.value = "请输入标题";
     return;
   }
+  const parent = createParent.value === "Inbox" ? null : createParent.value;
+  const selected = chosenTemplate.value;
+  const prepared = preparedTemplate.value.preview;
+  if (templateChoice.value && (!selected || !prepared)) return;
+  const previous = { path: session.path, id: session.workspaceId, root: session.workspaceRoot };
+  creating.value = true;
+  createError.value = "";
   try {
-    const document = await workspace.createNote(createParent.value, title);
-    workspace.selectNote(document.relativePath);
-    await session.open(document.relativePath);
-    toast.success("已新建笔记");
+    if (selected?.path) {
+      try {
+        const markdown = await noteTemplateService.read(selected.path);
+        if (!isCurrentTarget() || session.exitLocked) return;
+        if (markdown !== selected.markdown) {
+          localTemplate.value = { ...selected, path: selected.path, markdown };
+          createError.value = "模板文件已更新，请查看预览后再次创建";
+          return;
+        }
+      } catch (error) {
+        if (isCurrentTarget()) {
+          localTemplate.value = null;
+          templateReadError.value = `无法读取模板：${errorMessage(error)}`;
+        }
+        return;
+      }
+    }
+    if (
+      session.path !== previous.path ||
+      session.workspaceId !== previous.id ||
+      session.workspaceRoot !== previous.root
+    ) {
+      createError.value = "当前笔记已切换，请重新确认创建";
+      return;
+    }
+    if (!(await session.close())) {
+      createError.value = "当前笔记尚未保存，请保存后重试";
+      return;
+    }
+    if (!isCurrentTarget() || session.exitLocked) return;
+    const document = await workspace.createNote(parent, title, prepared?.markdown);
+    if (!isCurrentTarget()) return;
+    const opened = await session.open(document.relativePath, target.id);
+    if (!isCurrentTarget()) return;
+    createTarget.value = null;
+    if (opened) {
+      toast.success("已新建笔记");
+      emit("opened-note");
+    } else if (!session.exitLocked) {
+      toast.error(session.saveError?.message ?? "笔记已创建，但暂时无法打开");
+    }
+    if (
+      opened &&
+      prepared &&
+      prepared.cursor !== null &&
+      target.id &&
+      target.root &&
+      document.content === prepared.markdown
+    ) {
+      await nextTick();
+      if (
+        isCurrentWorkspace() &&
+        !session.exitLocked &&
+        session.path === document.relativePath &&
+        session.workspaceId === target.id &&
+        session.workspaceRoot === target.root &&
+        session.content === document.content
+      ) {
+        emit("created-from-template", {
+          path: document.relativePath,
+          workspaceId: target.id,
+          root: target.root,
+          markdown: document.content,
+          cursor: prepared.cursor,
+        });
+      }
+    }
   } catch (error) {
-    toast.error(`新建失败：${errorMessage(error)}`);
-    if (workspace.selectedPath) await session.open(workspace.selectedPath);
+    if (!isCurrentTarget()) return;
+    createError.value = `新建失败：${errorMessage(error)}`;
+    if (workspace.selectedPath) await session.open(workspace.selectedPath, target.id);
+  } finally {
+    if (!isCurrentTarget()) createTarget.value = null;
+    creating.value = false;
   }
 }
 
@@ -188,6 +639,7 @@ async function submitRename(newName: string) {
   if (!note) return;
   const selected = workspace.selectedPath === note.relativePath;
   if (selected) {
+    if (!finishTableEdit()) return;
     const flushed = await session.flush();
     if (!flushed) {
       toast.error("当前笔记尚未保存，已取消重命名");
@@ -205,31 +657,39 @@ async function submitRename(newName: string) {
 
 function startMove(note: NoteSummary) {
   menu.value = null;
-  moveTarget.value = note;
+  const { currentWorkspaceId, root } = workspace;
+  if (moving.value || !currentWorkspaceId || !root) return;
   const parent = note.relativePath.includes("/")
     ? note.relativePath.slice(0, note.relativePath.lastIndexOf("/"))
     : "";
+  moveTarget.value = {
+    relativePath: note.relativePath,
+    workspaceId: currentWorkspaceId,
+    workspaceRoot: root,
+    parent,
+  };
   moveFolder.value = parent;
+  moveError.value = "";
+}
+
+function cancelMove() {
+  if (!moving.value) moveTarget.value = null;
 }
 
 async function submitMove() {
   const note = moveTarget.value;
-  moveTarget.value = null;
-  if (!note) return;
-  const selected = workspace.selectedPath === note.relativePath;
-  if (selected) {
-    const flushed = await session.flush();
-    if (!flushed) {
-      toast.error("当前笔记尚未保存，已取消移动");
-      return;
-    }
-  }
+  const parent = moveFolder.value;
+  if (!note || moving.value || parent === note.parent) return;
+  moving.value = true;
+  moveError.value = "";
   try {
-    const document = await workspace.moveNote(note.relativePath, moveFolder.value);
-    if (selected) await session.open(document.relativePath);
+    await session.moveNote(note, parent);
+    moveTarget.value = null;
     toast.success("已移动笔记");
   } catch (error) {
-    toast.error(`移动失败：${errorMessage(error)}`);
+    moveError.value = `移动失败：${errorMessage(error)}`;
+  } finally {
+    moving.value = false;
   }
 }
 
@@ -244,6 +704,7 @@ async function confirmDelete() {
   if (!note) return;
   const selected = workspace.selectedPath === note.relativePath;
   if (selected) {
+    if (!finishTableEdit()) return;
     const flushed = await session.flush();
     if (!flushed) {
       toast.error("当前笔记尚未保存，已取消删除");
@@ -260,6 +721,7 @@ async function confirmDelete() {
 }
 
 async function restore(item: TrashItem) {
+  if (!finishTableEdit()) return;
   const closed = await session.close();
   if (!closed) {
     toast.error("当前笔记尚未保存，无法恢复笔记");
@@ -286,6 +748,7 @@ function draftPreview(draft: RecoveryDraft): string {
 }
 
 async function restoreDraft(draft: RecoveryDraft) {
+  if (!finishTableEdit()) return;
   const closed = await session.close();
   if (!closed) {
     toast.error("当前笔记尚未保存，无法恢复草稿");
@@ -340,17 +803,24 @@ async function rebuildIndex() {
 
 onMounted(() => window.addEventListener("click", closeMenu));
 onBeforeUnmount(() => {
+  createTarget.value = null;
   window.removeEventListener("click", closeMenu);
-  if (searchTimer !== null) window.clearTimeout(searchTimer);
+  cancelSearchTimer();
 });
 
-defineExpose({ promptCreate });
+defineExpose({ promptCreate, focusSearch, focusArticleList });
 </script>
 
 <template>
-  <section class="note-list-pane">
+  <section
+    ref="pane"
+    class="note-list-pane"
+    tabindex="-1"
+    aria-label="笔记列表"
+    aria-keyshortcuts="Control+Shift+2"
+  >
     <header class="pane-header">
-      <div class="pane-title">
+      <div class="pane-title" title="笔记列表（Ctrl+Shift+2）">
         <h2>{{ workspace.viewTitle }}</h2>
         <p class="muted">{{ workspace.viewSubtitle }}</p>
       </div>
@@ -377,27 +847,54 @@ defineExpose({ promptCreate });
 
     <div
       v-if="workspace.viewMode !== 'trash' && workspace.viewMode !== 'recovery'"
-      class="search-box"
+      class="search-tools"
+      @focusin="searchFocused = true"
+      @focusout="searchFocusOut"
     >
-      <AppIcon name="search" />
-      <input
-        v-model="searchInput"
-        type="search"
-        placeholder="搜索标题与正文…"
-        aria-label="搜索标题与正文"
-      />
-      <button
-        v-if="searchInput"
-        class="search-clear"
-        type="button"
-        aria-label="清空搜索"
-        @click="searchInput = ''"
+      <div class="search-box">
+        <AppIcon name="search" />
+        <input
+          ref="searchBox"
+          v-model="searchInput"
+          type="search"
+          :placeholder="workspace.selectedFolder ? '搜索当前文件夹…' : '搜索标题与正文…'"
+          :aria-label="workspace.selectedFolder ? '搜索当前文件夹的标题与正文' : '搜索标题与正文'"
+          :title="workspace.selectedFolder ?? '跨笔记搜索（Ctrl+Shift+F）'"
+          @keydown.enter="openFirstSearchResult"
+        />
+        <button
+          v-if="searchInput"
+          class="search-clear"
+          type="button"
+          aria-label="清空搜索"
+          @click="clearSearchInput"
+        >
+          ×
+        </button>
+      </div>
+      <div
+        v-if="searchFocused || searchInput || workspace.viewMode === 'search'"
+        class="search-options"
+        role="group"
+        aria-label="搜索选项"
       >
-        ×
-      </button>
+        <button
+          v-for="toggle in searchToggles"
+          :key="toggle.key"
+          class="search-option"
+          type="button"
+          :aria-label="toggle.label"
+          :title="toggle.label"
+          :aria-pressed="workspace.searchOptions[toggle.key]"
+          :disabled="session.exitLocked"
+          @click="toggleSearchOption(toggle.key)"
+        >
+          {{ toggle.symbol }}
+        </button>
+      </div>
     </div>
 
-    <div v-if="workspace.viewMode === 'search'" class="index-row">
+    <div v-if="workspace.viewMode === 'search' && !invalidSearch" class="index-row">
       <button class="link-btn" type="button" :disabled="rebuilding" @click="rebuildIndex">
         {{ rebuilding ? "重建中…" : "重建搜索索引" }}
       </button>
@@ -406,9 +903,6 @@ defineExpose({ promptCreate });
     <div v-if="!workspace.configured" class="pane-empty">
       <AppIcon name="folder" class="empty-icon" />
       <h3>选择笔记根目录</h3>
-      <p class="muted">
-        QuickNote 使用普通 Markdown 文件作为正文来源。选择目录不会修改其中已有内容。
-      </p>
       <button class="btn btn-primary" @click="chooseRoot">选择本地文件夹</button>
     </div>
 
@@ -416,7 +910,6 @@ defineExpose({ promptCreate });
       <div v-if="!workspace.trashItems.length" class="pane-empty">
         <AppIcon name="trash" class="empty-icon" />
         <h3>回收站为空</h3>
-        <p class="muted">删除的笔记会先移入回收站，可在这里恢复。</p>
       </div>
       <ul v-else class="note-list trash-list">
         <li v-for="item in workspace.trashItems" :key="item.trashId">
@@ -438,7 +931,6 @@ defineExpose({ promptCreate });
       <div v-if="!workspace.recoveryDrafts.length" class="pane-empty">
         <AppIcon name="clock" class="empty-icon" />
         <h3>没有恢复草稿</h3>
-        <p class="muted">编辑后未成功保存时，QuickNote 会把内容暂存到这里。</p>
       </div>
       <ul v-else class="note-list recovery-list">
         <li v-for="draft in workspace.recoveryDrafts" :key="draft.relativePath">
@@ -465,31 +957,32 @@ defineExpose({ promptCreate });
     </div>
 
     <div v-else-if="workspace.viewMode === 'search'" class="pane-scroll">
-      <div v-if="workspace.searchPending" class="pane-empty">
+      <div v-if="workspace.searchPending || searchTimer !== null" class="pane-empty">
         <p class="muted">正在搜索标题与正文…</p>
       </div>
       <div v-else-if="workspace.searchError" class="pane-empty">
         <AppIcon name="alert" class="empty-icon" />
-        <h3>搜索失败</h3>
+        <h3>{{ invalidSearch ? "搜索条件无效" : "搜索失败" }}</h3>
         <p class="muted">{{ workspace.searchError.message }}</p>
-        <button class="btn" type="button" @click="rebuildIndex">重建索引并重试</button>
+        <button v-if="!invalidSearch" class="btn" type="button" @click="rebuildIndex">
+          重建索引并重试
+        </button>
       </div>
       <div v-else-if="!workspace.searchHits.length" class="pane-empty">
         <AppIcon name="search" class="empty-icon" />
         <h3>没有匹配的笔记</h3>
-        <p class="muted">尝试更短的关键词，或重建搜索索引。</p>
       </div>
       <ul v-else class="note-list">
         <li v-for="hit in workspace.searchHits" :key="hit.relativePath">
           <button
             class="note-item"
             :class="{ active: hit.relativePath === workspace.selectedPath }"
-            @click="openNote(hit.relativePath)"
+            @click="openSearchResult(hit)"
           >
             <span class="note-title-row">
               <span class="note-title">
                 <template
-                  v-for="(part, index) in highlightParts(hit.title, workspace.searchQuery)"
+                  v-for="(part, index) in highlightParts(hit.title, hit.titleMatch)"
                   :key="index"
                 >
                   <mark v-if="part.match">{{ part.text }}</mark>
@@ -500,7 +993,7 @@ defineExpose({ promptCreate });
             </span>
             <span class="note-snippet">
               <template
-                v-for="(part, index) in highlightParts(hit.snippet, workspace.searchQuery)"
+                v-for="(part, index) in highlightParts(hit.snippet, hit.snippetMatch)"
                 :key="index"
               >
                 <mark v-if="part.match">{{ part.text }}</mark>
@@ -527,13 +1020,6 @@ defineExpose({ promptCreate });
               : "这个位置没有 Markdown 笔记"
         }}
       </h3>
-      <p class="muted">
-        {{
-          workspace.viewMode === "folder"
-            ? "新建笔记会保存为真实的 .md 文件。"
-            : "打开或置顶笔记后会出现在这里。"
-        }}
-      </p>
       <button
         v-if="workspace.viewMode === 'folder'"
         class="btn btn-primary"
@@ -577,16 +1063,103 @@ defineExpose({ promptCreate });
       </button>
     </div>
 
-    <PromptDialog
-      :open="createOpen"
-      title="新建笔记"
-      label="标题"
-      initial="未命名笔记"
-      confirm-text="创建"
-      hint="将保存为 Markdown 文件；同名时自动添加序号，不会覆盖已有文件。"
-      @confirm="submitCreate"
-      @cancel="createOpen = false"
-    />
+    <BaseDialog :open="createTarget !== null" title="新建笔记" @close="cancelCreate">
+      <form id="create-note-form" class="create-form" @submit.prevent="submitCreate">
+        <label class="field">
+          <span>标题</span>
+          <input ref="createTitleInput" v-model="createTitle" type="text" :disabled="creating" />
+        </label>
+        <label class="field">
+          <span>保存位置</span>
+          <select v-model="createParent" :disabled="creating">
+            <option v-for="folder in createFolders" :key="folder.path" :value="folder.path">
+              {{ folder.label }}
+            </option>
+          </select>
+        </label>
+        <label class="field">
+          <span>模板</span>
+          <select v-model="templateChoice" :disabled="creating">
+            <option value="">空白笔记</option>
+            <optgroup label="内置模板">
+              <option v-for="item in builtinNoteTemplates" :key="item.id" :value="item.id">
+                {{ item.title }}
+              </option>
+            </optgroup>
+            <optgroup v-if="templateEntries.length" label="本地模板">
+              <option
+                v-for="item in templateEntries"
+                :key="item.path"
+                :value="localTemplateId(item.path)"
+              >
+                {{ item.title }}
+              </option>
+            </optgroup>
+            <option
+              v-if="templateChoice.startsWith('local:') && !selectedLocalEntry"
+              :value="templateChoice"
+            >
+              所选模板（无法读取）
+            </option>
+          </select>
+        </label>
+        <div class="template-actions">
+          <button
+            class="btn btn-ghost"
+            type="button"
+            :disabled="creating || openingTemplateFolder"
+            @click="openTemplateFolder"
+          >
+            {{ openingTemplateFolder ? "正在打开…" : "打开模板文件夹" }}
+          </button>
+          <button
+            class="btn btn-ghost"
+            type="button"
+            :disabled="creating || templateLoading"
+            @click="refreshTemplates"
+          >
+            刷新模板
+          </button>
+        </div>
+        <p v-if="templateLoading" class="field-hint" role="status">正在加载本地模板…</p>
+        <p v-if="templateError" class="field-error" role="alert">{{ templateError }}</p>
+        <p v-if="templateReading" class="field-hint" role="status">正在读取模板…</p>
+        <p v-if="templateReadError || preparedTemplate.error" class="field-error" role="alert">
+          {{ templateReadError || preparedTemplate.error }}
+        </p>
+        <section
+          v-if="preparedTemplate.preview"
+          class="template-preview-pane"
+          aria-label="模板预览"
+        >
+          <div class="field-hint">模板预览</div>
+          <div
+            ref="templatePreview"
+            class="template-preview"
+            tabindex="0"
+            aria-label="预览正文"
+          ></div>
+          <p v-if="preparedTemplate.preview.markdown.length > previewLimit" class="field-hint">
+            仅显示模板开头，创建时保留完整内容。
+          </p>
+        </section>
+        <p v-if="createError" class="field-error" role="alert">{{ createError }}</p>
+        <p v-else class="field-hint">同名笔记会自动添加序号。</p>
+      </form>
+      <template #footer>
+        <button class="btn" type="button" :disabled="creating" @click="cancelCreate">取消</button>
+        <button
+          class="btn btn-primary"
+          type="submit"
+          form="create-note-form"
+          :disabled="
+            creating || session.exitLocked || (!!templateChoice && !preparedTemplate.preview)
+          "
+        >
+          {{ creating ? "正在创建…" : "创建" }}
+        </button>
+      </template>
+    </BaseDialog>
 
     <PromptDialog
       :open="renameTarget !== null"
@@ -598,24 +1171,29 @@ defineExpose({ promptCreate });
       @cancel="renameTarget = null"
     />
 
-    <BaseDialog
-      :open="moveTarget !== null"
-      title="移动笔记"
-      width="420px"
-      @close="moveTarget = null"
-    >
+    <BaseDialog :open="moveTarget !== null" title="移动笔记" width="420px" @close="cancelMove">
       <label class="field">
         <span>目标文件夹</span>
-        <select v-model="moveFolder">
-          <option v-for="folder in moveFolders" :key="folder.path" :value="folder.path">
+        <select v-model="moveFolder" :disabled="moving">
+          <option v-for="folder in workspaceFolders" :key="folder.path" :value="folder.path">
             {{ folder.label }}
           </option>
         </select>
       </label>
-      <p class="field-hint">移动不会覆盖目标文件夹中的同名笔记。</p>
+      <p v-if="moveError" class="field-error" role="alert">{{ moveError }}</p>
+      <p v-else class="field-hint">
+        自动调整本文的相对链接，图片文件留在原位置。目标有同名笔记时会停止移动。
+      </p>
       <template #footer>
-        <button class="btn" type="button" @click="moveTarget = null">取消</button>
-        <button class="btn btn-primary" type="button" @click="submitMove">移动</button>
+        <button class="btn" type="button" :disabled="moving" @click="cancelMove">取消</button>
+        <button
+          class="btn btn-primary"
+          type="button"
+          :disabled="moving || moveFolder === moveTarget?.parent"
+          @click="submitMove"
+        >
+          {{ moving ? "正在移动…" : "移动" }}
+        </button>
       </template>
     </BaseDialog>
 
@@ -664,7 +1242,7 @@ defineExpose({ promptCreate });
 
 .pane-header p {
   margin: 4px 0 0;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .pane-actions {
@@ -673,11 +1251,14 @@ defineExpose({ promptCreate });
   gap: 4px;
 }
 
+.search-tools {
+  margin: var(--space-3);
+}
+
 .search-box {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: var(--space-3);
   padding: 7px 10px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
@@ -691,8 +1272,12 @@ defineExpose({ promptCreate });
   background: transparent;
   color: var(--color-text);
   font: inherit;
-  font-size: 12px;
+  font-size: 13px;
   outline: none;
+}
+
+.search-box input::-webkit-search-cancel-button {
+  display: none;
 }
 
 .search-clear {
@@ -702,6 +1287,32 @@ defineExpose({ promptCreate });
   font-size: 14px;
   line-height: 1;
   cursor: pointer;
+}
+
+.search-options {
+  display: flex;
+  gap: 4px;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.search-option {
+  min-width: 30px;
+  min-height: 26px;
+  padding: 2px 5px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.search-option:hover:not(:disabled),
+.search-option[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .index-row {
@@ -714,7 +1325,7 @@ defineExpose({ promptCreate });
   border: 0;
   background: transparent;
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
   text-decoration: underline;
   cursor: pointer;
 }
@@ -797,7 +1408,7 @@ defineExpose({ promptCreate });
 
 .note-title {
   overflow: hidden;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -806,7 +1417,7 @@ defineExpose({ promptCreate });
 .pin-badge {
   flex-shrink: 0;
   color: var(--color-accent);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .match-badge {
@@ -815,14 +1426,14 @@ defineExpose({ promptCreate });
   background: var(--color-accent-soft);
   padding: 1px 6px;
   color: var(--color-accent);
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .note-snippet {
   display: -webkit-box;
   overflow: hidden;
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -839,7 +1450,7 @@ defineExpose({ promptCreate });
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--color-text-muted);
 }
 
@@ -902,7 +1513,7 @@ defineExpose({ promptCreate });
   overflow: hidden;
   margin-top: 3px;
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -955,7 +1566,36 @@ defineExpose({ promptCreate });
   color: var(--color-text-muted);
 }
 
-.field select {
+.create-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.template-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.template-preview-pane {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.template-preview {
+  max-height: 180px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-muted);
+}
+
+.field select,
+.field input {
   width: 100%;
   padding: 8px 10px;
   border: 1px solid var(--color-border);
@@ -968,7 +1608,13 @@ defineExpose({ promptCreate });
 .field-hint {
   margin: var(--space-2) 0 0;
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: 12px;
+}
+
+.field-error {
+  margin: 0;
+  color: var(--color-danger);
+  font-size: 12px;
 }
 
 .skeleton-list {
