@@ -17,6 +17,8 @@ import { useWorkspaceStore } from "@/stores/workspace";
 const editor = vi.hoisted(() => ({
   href: "",
   linkOrigin: undefined as { tableCell: { sourceOffset: number } } | undefined,
+  captureMarkdown: vi.fn(() => ""),
+  capturePosition: vi.fn(() => null),
   captureNavigationPosition: vi.fn(() => ({ anchor: 2, head: 1, scrollTop: 0, scrollLeft: 0 })),
   restoreNavigationPosition: vi.fn(() => true),
   focus: vi.fn(),
@@ -172,6 +174,25 @@ beforeEach(async () => {
   app = createApp(EditorPane).use(pinia);
   app.mount(document.body.appendChild(document.createElement("div")));
   await nextTick();
+});
+
+it("closes the selected header tab through its own button without activating it", async () => {
+  expect(await session.open(targetPath, input.workspaceId)).toBe(true);
+  await nextTick();
+  const background = document.querySelector<HTMLButtonElement>('button[aria-label="关闭 来源"]')!;
+  expect(background.previousElementSibling?.getAttribute("role")).toBe("tab");
+  background.click();
+  await vi.waitFor(() => expect(document.body.contains(background)).toBe(false));
+  expect(session.path).toBe(targetPath);
+  expect(session.openSessions).toHaveLength(1);
+
+  const last = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="关闭 新笔记.markdown"]',
+  )!;
+  last.click();
+  await vi.waitFor(() => expect(session.path).toBeNull());
+  expect(session.openSessions).toHaveLength(0);
+  expect(session.canReopenTab).toBe(true);
 });
 
 it("shows the exact outbound file before opening and restores the source on cancel", async () => {

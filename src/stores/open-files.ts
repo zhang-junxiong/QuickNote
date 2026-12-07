@@ -9,6 +9,7 @@ import {
 } from "@/features/editor/note-navigation";
 import { normalizeApiError } from "@/services/ipc";
 import { externalService } from "@/services/open-files.service";
+import { systemService } from "@/services/system.service";
 import { windowQuitGeneration } from "@/services/window-quit";
 import { workspaceService } from "@/services/workspace.service";
 import { useNoteSessionStore } from "@/stores/note-session";
@@ -57,6 +58,40 @@ export const useOpenFilesStore = defineStore("open-files", () => {
   const readingEditorBlocked = ref(false);
   /** 每个打开请求对应的文档会话，批量打开时逐条保留归属。 */
   const openedDocuments = ref<OpenedDocument[]>([]);
+  const watchingExternalTabs = new Set<string>();
+
+  async function externalTabWindow(id: string) {
+    const { Window } = await import("@tauri-apps/api/window");
+    return Window.getByLabel(`external-${id.slice(0, 8)}`);
+  }
+
+  function removeExternalTab(id: string) {
+    watchingExternalTabs.delete(id);
+    openedDocuments.value = openedDocuments.value.filter((tab) => tab.externalId !== id);
+  }
+
+  async function watchExternalTab(id: string) {
+    if (watchingExternalTabs.has(id)) return;
+    watchingExternalTabs.add(id);
+    try {
+      const target = await externalTabWindow(id);
+      if (target) await target.once("tauri://destroyed", () => removeExternalTab(id));
+      else watchingExternalTabs.delete(id);
+    } catch {
+      // The window may already have closed. The close action rechecks its presence.
+      watchingExternalTabs.delete(id);
+    }
+  }
+
+  async function closeExternalTab(id: string) {
+    const target = await externalTabWindow(id);
+    if (target) {
+      await watchExternalTab(id);
+      // A normal close request lets the external editor handle unsaved changes.
+      await target.close();
+    }
+    if (!(await externalTabWindow(id))) removeExternalTab(id);
+  }
 
   /** 把主窗口切到笔记页并呈现刚打开的文档。 */
   async function presentNotesView(): Promise<boolean> {
@@ -118,6 +153,11 @@ export const useOpenFilesStore = defineStore("open-files", () => {
         return true;
       }
       if (route.kind === "workspace" && route.workspaceId) {
+        // A shell launch starts hidden. External files must never raise or navigate main.
+        if (!fromNoteLink) {
+          await systemService.showMainWindow();
+          if (openingBlocked()) return false;
+        }
         if (route.workspaceId !== workspace.currentWorkspaceId) {
           const switched = await workspace.switchWorkspace(route.workspaceId);
           if (!switched) {
@@ -255,7 +295,6 @@ export const useOpenFilesStore = defineStore("open-files", () => {
         return true;
       }
       const external = await externalService.open(path);
-      if (!(await presentNotesView())) return false;
       openedDocuments.value.push({
         kind: "external",
         workspaceId: null,
@@ -263,7 +302,14 @@ export const useOpenFilesStore = defineStore("open-files", () => {
         externalId: external.id,
         absolutePath: path,
       });
+      void watchExternalTab(external.id);
     } catch (error) {
+      // If no document window could be opened, make the error visible on cold start.
+      if (fragment === undefined) {
+        await systemService.showMainWindow().catch((showError) => {
+          toast.error(`无法显示主窗口：${normalizeApiError(showError).message}`);
+        });
+      }
       toast.error(`无法打开文件：${normalizeApiError(error).message}`);
     }
     return true;
@@ -375,6 +421,7 @@ export const useOpenFilesStore = defineStore("open-files", () => {
     queued,
     openedCount,
     openedDocuments,
+    closeExternalTab,
     pendingNoteAnchor,
     readingEditorBlocked,
     readingHandoffBlocked,

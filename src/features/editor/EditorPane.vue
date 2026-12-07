@@ -294,6 +294,7 @@ interface EditorTab {
   workspaceId: string | null;
   relativePath: string | null;
   absolutePath: string | null;
+  externalId: string | null;
 }
 
 function workspaceNameOf(id: string | null): string {
@@ -318,6 +319,7 @@ const docTabs = computed<EditorTab[]>(() => {
     workspaceId: item.workspaceId,
     relativePath: item.path,
     absolutePath: null,
+    externalId: null,
   }));
   const externalTabs: EditorTab[] = openFiles.openedDocuments
     .filter((item) => item.kind === "external")
@@ -331,8 +333,9 @@ const docTabs = computed<EditorTab[]>(() => {
       workspaceId: null,
       relativePath: null,
       absolutePath: item.absolutePath,
+      externalId: item.externalId,
     }));
-  return [...workspaceTabs, ...externalTabs];
+  return [...workspaceTabs, ...new Map(externalTabs.map((tab) => [tab.key, tab])).values()];
 });
 
 /** 从界面切回任一文档：工作区文件切换归属后恢复原缓冲区，外部文件聚焦原窗口。 */
@@ -373,7 +376,9 @@ async function openTab(tab: EditorTab) {
 }
 
 async function closeActiveTab() {
-  if (tabActionInProgress || session.loading || session.exitLocked || !session.path) return;
+  if (tabActionInProgress || tabEditingLocked.value || session.loading || session.exitLocked)
+    return;
+  if (!session.path) return;
   tabActionInProgress = true;
   try {
     if (!finishTabInput()) return;
@@ -394,6 +399,36 @@ async function closeActiveTab() {
     if (next) await openTab(next);
   } finally {
     tabEditingLocked.value = false;
+    tabActionInProgress = false;
+  }
+}
+
+async function closeTab(tab: EditorTab) {
+  if (
+    tab.kind === "workspace" &&
+    tab.relativePath === session.path &&
+    tab.workspaceId === session.workspaceId
+  ) {
+    await closeActiveTab();
+    return;
+  }
+  if (tabActionInProgress || tabEditingLocked.value || session.loading || session.exitLocked)
+    return;
+  tabActionInProgress = true;
+  try {
+    if (tab.kind === "external" && tab.externalId) {
+      await openFiles.closeExternalTab(tab.externalId);
+    } else if (tab.relativePath) {
+      const error = await session.closeInactiveTab(tab.relativePath, tab.workspaceId, {
+        mode: mode.value,
+        writingView: { ...writingView.value },
+        position: null,
+      });
+      if (error) toast.error(`无法关闭「${tab.label}」：${error}`);
+    }
+  } catch (error) {
+    toast.error(`无法关闭「${tab.label}」：${normalizeApiError(error).message}`);
+  } finally {
     tabActionInProgress = false;
   }
 }
@@ -1599,21 +1634,36 @@ onBeforeUnmount(() => {
   >
     <div v-if="docTabs.length || session.canReopenTab" class="doc-tab-strip">
       <div class="doc-tabs" role="tablist" aria-label="已打开文档">
-        <button
+        <div
           v-for="tab in docTabs"
           :key="tab.key"
-          type="button"
-          role="tab"
-          class="doc-tab"
-          :class="{ active: tab.active, dirty: tab.dirty }"
-          :aria-selected="tab.active"
-          :title="tab.workspaceName ? `${tab.label} · ${tab.workspaceName}` : tab.label"
-          @click="activateTab(tab)"
+          class="doc-tab-item"
+          :class="{ active: tab.active }"
         >
-          <span v-if="tab.dirty" class="doc-tab-dot" />
-          <span class="doc-tab-label">{{ tab.label }}</span>
-          <span v-if="tab.workspaceName" class="doc-tab-ws">{{ tab.workspaceName }}</span>
-        </button>
+          <button
+            type="button"
+            role="tab"
+            class="doc-tab"
+            :class="{ active: tab.active }"
+            :aria-selected="tab.active"
+            :title="tab.workspaceName ? `${tab.label} · ${tab.workspaceName}` : tab.label"
+            @click="activateTab(tab)"
+          >
+            <span v-if="tab.dirty" class="doc-tab-dot" />
+            <span class="doc-tab-label">{{ tab.label }}</span>
+            <span v-if="tab.workspaceName" class="doc-tab-ws">{{ tab.workspaceName }}</span>
+          </button>
+          <button
+            type="button"
+            class="doc-tab-close"
+            :aria-label="`关闭 ${tab.label}`"
+            :title="`关闭 ${tab.label}`"
+            :disabled="session.loading || session.exitLocked || tabEditingLocked"
+            @click="closeTab(tab)"
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
       </div>
       <button
         class="btn btn-ghost doc-tab-reopen"
@@ -2038,24 +2088,59 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.doc-tab {
+.doc-tab-item {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
   max-width: 220px;
-  padding: 5px 10px;
+  flex-shrink: 0;
   border: 1px solid transparent;
   border-bottom: 0;
   border-radius: 7px 7px 0 0;
   background: transparent;
   color: var(--color-text-muted);
+}
+
+.doc-tab,
+.doc-tab-close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.doc-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 5px 5px 5px 10px;
   font: inherit;
   font-size: 12px;
-  cursor: pointer;
   white-space: nowrap;
 }
 
-.doc-tab.active {
+.doc-tab-close {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  margin-right: 3px;
+  padding: 0;
+  border-radius: 4px;
+  font: 16px / 1 sans-serif;
+}
+
+.doc-tab-close:hover:not(:disabled) {
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+}
+
+.doc-tab-close:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.doc-tab-item.active {
   border-color: var(--color-border);
   background: var(--color-surface);
   color: var(--color-text);
@@ -2076,6 +2161,7 @@ onBeforeUnmount(() => {
 .doc-tab-dot {
   width: 5px;
   height: 5px;
+  flex-shrink: 0;
   border-radius: 50%;
   background: var(--color-warning);
 }

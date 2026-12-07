@@ -17,25 +17,36 @@ use crate::security::assets::{
     mime_for, parse_asset_protocol_query, read_asset, read_external_raster, AssetQuery,
 };
 
+// The main webview consumes file requests even while hidden. Only a plain launch
+// should raise it before the consumer knows which window owns the document.
+fn handle_launch(app: &tauri::AppHandle, args: &[String], cwd: &std::path::Path) {
+    let parsed = services::open_files::parse_args(args, cwd);
+    if !parsed.rejected.is_empty() {
+        log::warn!("忽略无法打开的文件参数：{} 个", parsed.rejected.len());
+    }
+    if parsed.files.is_empty() {
+        windows::show_main_window(app);
+        return;
+    }
+    app.state::<state::AppState>()
+        .queue_open_files(parsed.files);
+    // On cold start the main webview also drains once after registering its listener.
+    if let Err(error) = app.emit("quicknote-open-files", ()) {
+        log::warn!("通知主窗口打开文档失败：{error}");
+        windows::show_main_window(app);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         // 单实例插件必须最先注册，避免多个 WebView2 争用同一用户数据目录。
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            log::info!("检测到第二个实例，聚焦主窗口");
-            let parsed = crate::services::open_files::parse_args(
-                argv.get(1..).unwrap_or(&[]),
+            handle_launch(
+                app,
+                argv.get(1..).unwrap_or_default(),
                 std::path::Path::new(&cwd),
             );
-            if !parsed.rejected.is_empty() {
-                log::warn!("忽略无法打开的文件参数：{} 个", parsed.rejected.len());
-            }
-            if !parsed.files.is_empty() {
-                let state = app.state::<state::AppState>();
-                state.queue_open_files(parsed.files);
-                let _ = app.emit("quicknote-open-files", ());
-            }
-            windows::show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -148,22 +159,17 @@ pub fn run() {
             }
             log::info!("QuickNote 正在启动");
             let state = state::AppState::initialize(&handle)?;
-            let cold_args: Vec<String> = std::env::args().skip(1).collect();
-            if !cold_args.is_empty() {
-                let cwd = std::env::current_dir().unwrap_or_default();
-                let parsed = crate::services::open_files::parse_args(&cold_args, &cwd);
-                if !parsed.rejected.is_empty() {
-                    log::warn!("冷启动文件参数被拒绝：{} 个", parsed.rejected.len());
-                }
-                if !parsed.files.is_empty() {
-                    state.queue_open_files(parsed.files);
-                }
-            }
             app.manage(state);
             app.manage(commands::updater::UpdateState::default());
             app.manage(commands::assets::ImagePickState::default());
             app.manage(commands::assets::ExternalImagePickState::default());
             app.manage(commands::open_files::WorkspaceRelativeLinkPreviews::default());
+            let cold_args: Vec<String> = std::env::args().skip(1).collect();
+            handle_launch(
+                &handle,
+                &cold_args,
+                &std::env::current_dir().unwrap_or_default(),
+            );
             log::info!("基础设施初始化完成");
 
             if let Err(error) = windows::setup_tray(&handle) {

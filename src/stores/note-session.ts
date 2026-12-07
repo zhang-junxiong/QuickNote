@@ -185,6 +185,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
   let pollBusy = false;
   let sessionId = 0;
   let openedViaWiki = false;
+  let closingBufferedKey: string | null = null;
 
   function sessionKey(targetWorkspace: string | null, targetPath: string): string {
     return `${targetWorkspace ?? "-"}::${targetPath.toLowerCase()}`;
@@ -303,6 +304,35 @@ export const useNoteSessionStore = defineStore("note-session", () => {
 
   function forgetClosedTab(key: string) {
     closedTabs.value = closedTabs.value.filter((entry) => entry.key !== key);
+  }
+
+  function rememberClosedTab(key: string, note: BufferedSession, view: TabEditorView) {
+    if (!note.workspaceId || !note.workspaceRoot) return;
+    forgetClosedTab(key);
+    closedTabs.value = [
+      {
+        key,
+        path: note.path,
+        workspaceId: note.workspaceId,
+        root: note.workspaceRoot,
+        revision: note.baseRevision,
+        viaWiki: note.viaWiki,
+        view,
+      },
+      ...closedTabs.value.slice(0, CLOSED_TAB_LIMIT - 1),
+    ];
+  }
+
+  function writeBufferedNote(note: BufferedSession) {
+    return noteService.write(
+      {
+        relativePath: note.path,
+        content: note.content,
+        expectedRevision: note.baseRevision,
+        expectedWorkspaceRoot: note.workspaceRoot,
+      },
+      note.workspaceId,
+    );
   }
 
   function refreshActiveTab() {
@@ -555,7 +585,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
    * 每个脏标签要么写入磁盘，要么保留为恢复草稿；任一标签两者都失败时阻止退出。
    */
   async function prepareExit(): Promise<ExitPreparation> {
-    if (preparingExit.value || loading.value || movingPaths.value) {
+    if (preparingExit.value || loading.value || movingPaths.value || closingBufferedKey) {
       return {
         ok: false,
         saved: 0,
@@ -603,15 +633,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       let saveErrorForTab: ApiError | null;
       if (!rootMoved) {
         try {
-          const document = await noteService.write(
-            {
-              relativePath: snap.path,
-              content: snap.content,
-              expectedRevision: snap.baseRevision,
-              expectedWorkspaceRoot: snap.workspaceRoot,
-            },
-            snap.workspaceId,
-          );
+          const document = await writeBufferedNote(snap);
           snap.baseRevision = document.revision;
           snap.persistedContent = snap.content;
           snap.saveState = "saved";
@@ -745,7 +767,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     if (exitLocked.value) return false;
     if (reopenRead && !rootsEqual(reopenRead.root, targetRoot)) return false;
     const key = sessionKey(targetWorkspace, nextPath);
-    if (pathIsMoving(key)) return false;
+    if (pathIsMoving(key) || closingBufferedKey === key) return false;
     const sameTarget = path.value && sessionKey(workspaceId.value, path.value) === key;
     const verifySource =
       Boolean(options?.viaWiki) || (sameTarget && openedViaWiki) || buffered.get(key)?.viaWiki;
@@ -785,7 +807,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     }
     // 会话归属由工作区 + 路径共同决定：同路径但不同工作区不是同一个会话。
     // 工作区被重定位后根目录变化，也必须重新读取。
-    if (pathIsMoving(key)) return false;
+    if (pathIsMoving(key) || closingBufferedKey === key) return false;
     if (
       path.value === nextPath &&
       workspaceId.value === targetWorkspace &&
@@ -941,25 +963,60 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     )
       return false;
     const key = sessionKey(workspaceId.value, path.value);
-    if (view && workspaceId.value && workspaceRoot.value) {
-      forgetClosedTab(key);
-      closedTabs.value = [
-        {
-          key,
-          path: path.value,
-          workspaceId: workspaceId.value,
-          root: workspaceRoot.value,
-          revision: baseRevision.value,
-          viaWiki: openedViaWiki,
-          view,
-        },
-        ...closedTabs.value.slice(0, CLOSED_TAB_LIMIT - 1),
-      ];
-    }
+    const note = snapshot();
+    if (view && note) rememberClosedTab(key, note, view);
     buffered.delete(key);
     removeTab(key);
     clearActive();
     return true;
+  }
+
+  /** Close a background tab without changing the active editor or workspace. */
+  async function closeInactiveTab(
+    targetPath: string,
+    targetWorkspace: string | null,
+    fallbackView: TabEditorView,
+  ): Promise<string | null> {
+    const key = sessionKey(targetWorkspace, targetPath);
+    const note = buffered.get(key);
+    const busy = "文档正在处理，请稍后重试";
+    const canClose = () =>
+      !exitLocked.value &&
+      !pathIsMoving(key) &&
+      buffered.get(key) === note &&
+      openSessions.value.some((tab) => tab.key === key && !tab.active);
+    if (!note || closingBufferedKey || loading.value || !canClose()) return busy;
+    closingBufferedKey = key;
+    try {
+      await queue.flush();
+      await Promise.allSettled(recoveryWrites);
+      if (!canClose()) return busy;
+      const needsSave = note.content !== note.persistedContent;
+      if (needsSave) {
+        if (note.conflict) return "文档存在冲突，请切回该标签处理后再关闭";
+        if (
+          !note.workspaceRoot ||
+          !rootsEqual(note.workspaceRoot, workspaceRootOf(targetWorkspace))
+        )
+          return "工作区目录已变更，未保存内容仍保留在标签中";
+        const saved = await writeBufferedNote(note);
+        note.baseRevision = saved.revision;
+        note.persistedContent = note.content;
+        note.saveState = "saved";
+        note.saveError = null;
+        note.recoveryDraft = null;
+        await recoveryService.remove(note.path, note.workspaceId).catch(() => undefined);
+      }
+      if (!canClose()) return busy;
+      rememberClosedTab(key, note, tabViews.get(key)?.view ?? fallbackView);
+      buffered.delete(key);
+      removeTab(key);
+      return null;
+    } catch (error) {
+      return normalizeApiError(error).message;
+    } finally {
+      closingBufferedKey = null;
+    }
   }
 
   async function reopenClosedTab(): Promise<
@@ -1310,7 +1367,10 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       path.value !== null && sessionKey(workspaceId.value, path.value) === key;
     const savedSession = (key: string) => (isActive(key) ? snapshot() : buffered.get(key));
     requireWorkspace();
-    requireCleanDraft(!movingPaths.value && !loading.value, "笔记正在处理，请稍后重试");
+    requireCleanDraft(
+      !movingPaths.value && !loading.value && !closingBufferedKey,
+      "笔记正在处理，请稍后重试",
+    );
     if (sourceKey === targetKey) return noteService.read(relativePath, sourceId);
     requireCleanDraft(!isActive(sourceKey) || flushActiveTableEdit(), "请先完成当前表格输入");
 
@@ -1514,6 +1574,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     prepareExit,
     open,
     close,
+    closeInactiveTab,
     reopenClosedTab,
     closeCleanTabsOutside,
     reset,

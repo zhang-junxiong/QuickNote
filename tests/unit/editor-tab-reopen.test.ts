@@ -207,6 +207,52 @@ describe("open tab views", () => {
 });
 
 describe("reopen closed workspace tabs", () => {
+  it("saves and closes a background tab while keeping the current editor on its own draft", async () => {
+    await session.open(sameName, a.id);
+    session.updateContent("Background draft");
+    await session.open(second, a.id);
+    session.updateContent("Current draft");
+    const saved = document(sameName, "Background draft");
+    mocks.write.mockImplementationOnce(async () => {
+      disk.set(`${a.id}:${sameName}`, saved);
+      return saved;
+    });
+
+    expect(await session.closeInactiveTab(sameName, a.id, savedView)).toBeNull();
+    expect(mocks.write).toHaveBeenCalledExactlyOnceWith(
+      {
+        relativePath: sameName,
+        content: "Background draft",
+        expectedRevision: "revision:A synthetic note",
+        expectedWorkspaceRoot: a.root,
+      },
+      a.id,
+    );
+    expect(session.path).toBe(second);
+    expect(session.content).toBe("Current draft");
+    expect(session.dirty).toBe(true);
+    expect(session.openSessions).toMatchObject([{ path: second, active: true }]);
+    expect(await session.reopenClosedTab()).toEqual({ path: sameName, view: savedView });
+    expect(session.content).toBe("Background draft");
+  });
+
+  it("keeps the background tab and its editable draft when its write fails", async () => {
+    await session.open(sameName, a.id);
+    session.updateContent("Keep this draft");
+    await session.open(second, a.id);
+    mocks.write.mockRejectedValueOnce({ code: "IO_ERROR", message: "writer blocked" });
+
+    expect(await session.closeInactiveTab(sameName, a.id, savedView)).toBe("writer blocked");
+    expect(session.path).toBe(second);
+    expect(session.openSessions).toMatchObject([
+      { path: sameName, active: false, dirty: true },
+      { path: second, active: true },
+    ]);
+    expect(session.canReopenTab).toBe(false);
+    expect(await session.open(sameName, a.id)).toBe(true);
+    expect(session.content).toBe("Keep this draft");
+  });
+
   it("reopens LIFO across workspaces with same paths and keeps each view and active selection", async () => {
     await session.open(sameName, a.id);
     expect(await session.close(savedView)).toBe(true);

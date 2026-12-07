@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   takePending: vi.fn(),
   takeNoteLinks: vi.fn(),
   externalOpen: vi.fn(),
+  showMainWindow: vi.fn(),
   resolveFile: vi.fn(),
   sessionOpen: vi.fn(),
   flushUntilClean: vi.fn(),
@@ -55,6 +56,10 @@ vi.mock("@/services/open-files.service", () => ({
   },
 }));
 
+vi.mock("@/services/system.service", () => ({
+  systemService: { showMainWindow: mocks.showMainWindow },
+}));
+
 vi.mock("@/services/workspace.service", () => ({
   workspaceService: {
     resolveFile: mocks.resolveFile,
@@ -93,6 +98,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
   mocks.takePending.mockResolvedValue([]);
+  mocks.showMainWindow.mockResolvedValue(undefined);
   mocks.takeNoteLinks.mockResolvedValue([]);
   mocks.peekReadingPoint.mockReturnValue(undefined);
   mocks.externalOpen.mockResolvedValue({ id: "ext-1", path: "x", name: "x", reused: false });
@@ -175,6 +181,7 @@ describe("F06 打开队列", () => {
     await store.drain();
 
     expect(mocks.switchWorkspace).toHaveBeenCalledWith("ws-b");
+    expect(mocks.showMainWindow).toHaveBeenCalledTimes(1);
     expect(mocks.sessionOpen).toHaveBeenCalledWith("Inbox/x.md");
     expect(mocks.selectNote).toHaveBeenCalledWith("Inbox/x.md");
     // 打开后必须自动呈现笔记页，而不是停留在设置/同步页。
@@ -227,7 +234,7 @@ describe("F06 打开队列", () => {
     expect(mocks.routerPush).toHaveBeenCalledTimes(2);
   });
 
-  it("工作区外文件走独立外部会话", async () => {
+  it("工作区外文件仅打开独立窗口，保留主窗口的页面和可见状态", async () => {
     const store = useOpenFilesStore();
     mocks.takePending.mockResolvedValueOnce(["C:\\outside\\note.md"]);
     mocks.resolveFile.mockResolvedValue({ kind: "external" });
@@ -235,7 +242,42 @@ describe("F06 打开队列", () => {
     await store.drain();
 
     expect(mocks.externalOpen).toHaveBeenCalledWith("C:\\outside\\note.md");
+    expect(mocks.showMainWindow).not.toHaveBeenCalled();
+    expect(mocks.routerPush).not.toHaveBeenCalled();
     expect(mocks.sessionOpen).not.toHaveBeenCalled();
+  });
+
+  it("重复激活外部文件不会唤醒主窗口，随后仍可打开工作区笔记", async () => {
+    const store = useOpenFilesStore();
+    const path = "C:/outside/资料.markdown";
+    mocks.takePending.mockResolvedValueOnce([path]).mockResolvedValueOnce([path]);
+    mocks.resolveFile.mockResolvedValue({ kind: "external" });
+    await store.drain();
+    await store.drain();
+    expect(mocks.externalOpen).toHaveBeenCalledTimes(2);
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect(mocks.showMainWindow).not.toHaveBeenCalled();
+
+    mocks.takePending.mockResolvedValueOnce(["C:/A/笔记.md"]);
+    mocks.resolveFile.mockResolvedValue({
+      kind: "workspace",
+      workspaceId: "ws-a",
+      relativePath: "笔记.md",
+    });
+    await store.drain();
+    expect(mocks.showMainWindow).toHaveBeenCalledTimes(1);
+    expect(mocks.sessionOpen).toHaveBeenCalledWith("笔记.md");
+  });
+
+  it("创建独立窗口失败时显示主窗口和错误提示", async () => {
+    const store = useOpenFilesStore();
+    mocks.takePending.mockResolvedValueOnce(["C:/outside/文档.md"]);
+    mocks.resolveFile.mockResolvedValue({ kind: "external" });
+    mocks.externalOpen.mockRejectedValueOnce(new Error("文档窗口创建失败"));
+    await store.drain();
+    expect(mocks.showMainWindow).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).toHaveBeenCalledWith("无法打开文件：文档窗口创建失败");
+    expect(store.openedDocuments).toEqual([]);
   });
 
   it("外部链接切到目标工作区后只允许对应的编辑器消费一次锚点", async () => {
