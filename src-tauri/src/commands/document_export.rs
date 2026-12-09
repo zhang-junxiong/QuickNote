@@ -168,9 +168,43 @@ pub async fn document_export_html(
     if html.is_empty() || html.len() > MAX_EXPORT_HTML_BYTES {
         return Err(AppError::invalid_argument("导出文档为空或超过 48 MiB"));
     }
-    run_blocking("document_export_html", move || {
+    save_document(app, window, title, html.into_bytes(), "html").await
+}
+
+#[tauri::command]
+pub async fn document_export_docx(
+    app: AppHandle,
+    window: WebviewWindow,
+    title: String,
+    base64: String,
+) -> Result<Option<String>, AppError> {
+    if base64.len() > MAX_EXPORT_HTML_BYTES.div_ceil(3) * 4 {
+        return Err(AppError::invalid_argument("Word 文档超过 48 MiB"));
+    }
+    let bytes = STANDARD
+        .decode(base64)
+        .map_err(|_| AppError::invalid_argument("Word 文档编码无效"))?;
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return Err(AppError::invalid_argument("Word 文档无效"));
+    }
+    save_document(app, window, title, bytes, "docx").await
+}
+
+async fn save_document(
+    app: AppHandle,
+    window: WebviewWindow,
+    title: String,
+    bytes: Vec<u8>,
+    extension: &'static str,
+) -> Result<Option<String>, AppError> {
+    let (label, test_path) = if extension == "html" {
+        ("HTML 文档", "QUICKNOTE_TEST_EXPORT_HTML")
+    } else {
+        ("Word 文档", "QUICKNOTE_TEST_EXPORT_DOCX")
+    };
+    run_blocking("document_export_save", move || {
         let target = if cfg!(debug_assertions) {
-            std::env::var_os("QUICKNOTE_TEST_EXPORT_HTML").map(PathBuf::from)
+            std::env::var_os(test_path).map(PathBuf::from)
         } else {
             None
         };
@@ -180,9 +214,9 @@ pub async fn document_export_html(
                 let Some(path) = app
                     .dialog()
                     .file()
-                    .set_title("导出 HTML")
-                    .set_file_name(export_filename(&title, "html"))
-                    .add_filter("HTML 文档", &["html"])
+                    .set_title(format!("导出{label}"))
+                    .set_file_name(export_filename(&title, extension))
+                    .add_filter(label, &[extension])
                     .set_parent(&window)
                     .blocking_save_file()
                 else {
@@ -194,8 +228,8 @@ pub async fn document_export_html(
                 })?
             }
         };
-        let output = validate_export_destination(&path, "html")?;
-        write_atomic(&output, html.as_bytes())?;
+        let output = validate_export_destination(&path, extension)?;
+        write_atomic(&output, &bytes)?;
         Ok(Some(display_path(&output)))
     })
     .await

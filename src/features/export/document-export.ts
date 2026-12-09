@@ -39,7 +39,7 @@ const htmlPrintPage = "@page { size: A4; margin: 16mm 18mm; }";
 export interface DocumentExportOptions {
   markdown: string;
   title: string;
-  format?: "html" | "pdf";
+  format?: "html" | "pdf" | "docx";
   includeHeadingNumbers?: boolean;
   includeBookmarks?: boolean;
   pageBreakBeforeHeadings?: boolean;
@@ -448,7 +448,8 @@ export async function renderDocumentBody({
     format === "reference" && externalMarkdownPath(notePath) ? pathBasename(notePath) : notePath;
   const [images, diagrams] = await Promise.all([
     embedImages(imageLinks, imageNotePath, readImage),
-    embedDiagrams(tokens, source),
+    // Word can retain the editable diagram source when this renderer produces SVG.
+    format === "docx" ? new Map<Token, string>() : embedDiagrams(tokens, source),
   ]);
   const renderEnv: ExportEnvironment = {
     ...environment,

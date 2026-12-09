@@ -2109,10 +2109,32 @@ export function createCodeMirrorAdapter({
     setValue: (value: string) => {
       if (sourceMarkdown(view.state) === value) return;
       const incoming = view.state.toText(value);
+      const changes = view.state.doc.eq(incoming)
+        ? undefined
+        : view.state.changes({ from: 0, to: view.state.doc.length, insert: incoming });
+      // In CM6, mapping both ends inside a full replacement can produce from > to.
+      // Keep the same selected text when it survives; otherwise leave a valid caret.
+      const selected = view.state.selection;
+      const selection =
+        changes &&
+        EditorSelection.create(
+          selected.ranges.map((old) => {
+            if (
+              !old.empty &&
+              old.to <= incoming.length &&
+              view.state.sliceDoc(old.from, old.to) === incoming.sliceString(old.from, old.to)
+            )
+              return old;
+            const mapped = old.map(changes);
+            return mapped.from <= mapped.to
+              ? mapped
+              : EditorSelection.cursor(Math.min(old.head, incoming.length));
+          }),
+          selected.mainIndex,
+        );
       view.dispatch({
-        changes: view.state.doc.eq(incoming)
-          ? undefined
-          : { from: 0, to: view.state.doc.length, insert: incoming },
+        changes,
+        selection,
         // A replaced document is the new authority. Undo must not recreate the obsolete buffer.
         effects: [
           replaceLineEndings(value),

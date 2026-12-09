@@ -32,6 +32,26 @@ pub async fn search_query(
 }
 
 #[tauri::command]
+pub async fn screenshot_search(
+    state: State<'_, AppState>,
+    window: tauri::WebviewWindow,
+    workspace_id: String,
+    expected_workspace_root: String,
+    query: String,
+    cursor: Option<crate::services::screenshot_search::SearchCursor>,
+) -> Result<crate::services::screenshot_search::SearchPage, AppError> {
+    if window.label() != "main" || expected_workspace_root.trim().is_empty() {
+        return Err(AppError::invalid_argument("请在工作区主窗口搜索截图"));
+    }
+    let scope = state.workspace_scope_for(Some(&workspace_id))?;
+    super::notes::ensure_expected_root(scope.root.path(), Some(&expected_workspace_root))?;
+    run_blocking("screenshot_search", move || {
+        crate::services::screenshot_search::search(&scope.root, &scope.id, &query, cursor)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn search_rebuild_index(
     state: State<'_, AppState>,
     workspace_id: Option<String>,

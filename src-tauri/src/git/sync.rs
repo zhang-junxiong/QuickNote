@@ -2599,7 +2599,21 @@ mod tests {
         );
         fs::remove_file(target.join("local.tmp")).unwrap();
 
-        write(&source.join("Inbox/电脑一.md"), "# 远端更新\n");
+        use crate::services::note_files;
+        let external = temp.path().join("附件 (1)#.pdf");
+        let sheet = temp.path().join("数据表.xlsx");
+        fs::write(&external, b"%PDF synthetic document").unwrap();
+        fs::write(&sheet, b"PK\x03\x04 synthetic workbook").unwrap();
+        let scope = crate::filesystem::paths::WorkspaceRoot::new(&source).unwrap();
+        let selected = [external, sheet];
+        let files = note_files::preview(&scope, "Inbox/电脑一.md", &selected, None).unwrap();
+        assert!(!source.join(&files.files[0].relative_path).exists());
+        note_files::apply(&scope, "Inbox/电脑一.md", &selected, None, &files).unwrap();
+        let text = format!(
+            "# 远端更新\n{}\n{}\n",
+            files.files[0].markdown, files.files[1].markdown
+        );
+        write(&source.join("Inbox/电脑一.md"), &text);
         do_sync(&source, &remote, &Resolutions::new()).unwrap();
         assert!(super::execute_confirmed(
             &target,
@@ -2635,15 +2649,23 @@ mod tests {
         )
         .unwrap();
         assert!(result.success && !result.committed && !result.pushed);
+        assert_eq!(
+            fs::read_to_string(target.join("Inbox/电脑一.md")).unwrap(),
+            text
+        );
+        assert_eq!(
+            fs::read(target.join(&files.files[0].relative_path)).unwrap(),
+            b"%PDF synthetic document"
+        );
+        assert_eq!(
+            fs::read(target.join(&files.files[1].relative_path)).unwrap(),
+            b"PK\x03\x04 synthetic workbook"
+        );
         assert_eq!(local_head(&target), pinned_head);
         assert_eq!(observed_remote_head(&target, "main"), pinned_head);
         assert_eq!(
             pinned_head.as_deref(),
             Some(run(&remote, &["rev-parse", "refs/heads/main"]).as_str())
-        );
-        assert_eq!(
-            fs::read_to_string(target.join("Inbox/电脑一.md")).unwrap(),
-            "# 远端更新\n"
         );
         assert_eq!(
             fs::read(target.join(payload::IDENTITY_PATH)).unwrap(),

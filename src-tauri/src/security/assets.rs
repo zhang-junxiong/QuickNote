@@ -213,6 +213,19 @@ pub(crate) fn guard_picked_external_image(
             "请选择 PNG、JPEG、GIF、WebP 或 BMP 图片",
         ));
     }
+    let (attachment, relative) = guard_picked_attachment(root, selected)?;
+    attachment.bounded_file(MAX_IMAGE_BYTES, "图片")?;
+    Ok((attachment, relative))
+}
+
+pub(crate) fn guard_picked_attachment(
+    root: &WorkspaceRoot,
+    selected: &Path,
+) -> Result<(WorkspaceAttachment, Option<String>), AppError> {
+    if !selected.is_absolute() || selected.to_str().is_none() {
+        return Err(invalid_attachment_entry());
+    }
+    check_attachment_extension(selected)?;
     let mut current = PathBuf::new();
     let mut guards = Vec::new();
     let mut parts = selected.components().peekable();
@@ -248,9 +261,8 @@ pub(crate) fn guard_picked_external_image(
             return Err(invalid_attachment_entry());
         }
     }
-    let attachment = WorkspaceAttachment { path, guards };
-    attachment.bounded_file(MAX_IMAGE_BYTES, "图片")?;
-    Ok((attachment, relative))
+    reject_executable_attachment(&path)?;
+    Ok((WorkspaceAttachment { path, guards }, relative))
 }
 
 pub(crate) fn read_raster(file: &File) -> Result<RasterImage, AppError> {
@@ -376,7 +388,7 @@ fn checked_picked_attachment_path(
         .ok_or_else(outside)
 }
 
-fn guard_attachment_source(
+pub(crate) fn guard_attachment_source(
     root: &WorkspaceRoot,
     source_relative: &str,
 ) -> Result<(PathBuf, Vec<File>), AppError> {

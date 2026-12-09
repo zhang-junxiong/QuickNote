@@ -250,6 +250,111 @@ pub fn create_at(
     read(root, relative_path)
 }
 
+#[derive(serde::Deserialize)]
+pub struct DailyCapture {
+    pub id: uuid::Uuid,
+    pub time: String,
+    pub text: String,
+}
+
+pub fn daily_path(folder: &str, date: &str) -> Result<String, AppError> {
+    let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .map_err(|_| AppError::invalid_argument("每日笔记日期无效"))?;
+    if day.format("%Y-%m-%d").to_string() != date {
+        return Err(AppError::invalid_argument("请使用 YYYY-MM-DD 日期"));
+    }
+    let path = relative_join(folder, &format!("{date}.md"));
+    wiki_model::check_relative(&path)?;
+    if path.split('/').any(crate::services::workspace::should_skip) {
+        return Err(AppError::invalid_argument("请选择工作区内的普通笔记文件夹"));
+    }
+    Ok(path)
+}
+
+pub fn open_daily(
+    root: &WorkspaceRoot,
+    path: &str,
+    template: &str,
+    capture: Option<&DailyCapture>,
+    history: Option<&Path>,
+) -> Result<NoteDocument, AppError> {
+    let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let (_, _directories) = hold_note_parent(root, parent).map_err(|error| {
+        let name = if parent.is_empty() {
+            "工作区根目录"
+        } else {
+            parent
+        };
+        AppError::new(
+            error.code,
+            format!("每日笔记目录「{name}」不可用，请在每日笔记设置中重新选择"),
+        )
+        .with_details(error.message)
+    })?;
+    let target = wiki_model::checked_path(root, path, true)?;
+    let block = if let Some(c) = capture {
+        let time = chrono::NaiveTime::parse_from_str(&c.time, "%H:%M")
+            .map_err(|_| AppError::invalid_argument("快速记录时间无效"))?;
+        if c.text.trim().is_empty()
+            || c.text.len() as u64 > MAX_NOTE_BYTES
+            || time.format("%H:%M").to_string() != c.time
+        {
+            return Err(AppError::invalid_argument("快速记录内容或时间无效"));
+        }
+        let marker = format!("<!-- quicknote-capture:{} -->", c.id);
+        Some((
+            format!("## {}\n\n{}\n\n{}\n", c.time, c.text.trim_end(), marker),
+            marker,
+        ))
+    } else {
+        None
+    };
+    if !target.exists() {
+        let initial = match &block {
+            Some((section, _)) => format!("{}\n\n{section}", template.trim_end()),
+            None => template.to_owned(),
+        };
+        // Exact CREATE_NEW; a simultaneous open may already have created today's file.
+        match create_at(root, path, &initial) {
+            Ok(doc) => return Ok(doc),
+            Err(error) if error.code == ErrorCode::NoteAlreadyExists => (),
+            Err(error) => return Err(error),
+        }
+    }
+    let doc = read(root, path)?;
+    if let Some((section, marker)) = block {
+        let crlf = doc.content.contains("\r\n");
+        let line_break = if crlf { "\r\n" } else { "\n" };
+        let normalized = section.replace("\r\n", "\n");
+        let section = if crlf {
+            normalized.replace('\n', "\r\n")
+        } else {
+            normalized
+        };
+        if doc.content.lines().any(|line| line == marker) {
+            if !doc.content.contains(section.trim_end()) {
+                return Err(AppError::new(
+                    ErrorCode::ExternalModificationConflict,
+                    "这条快记已写入，内容随后发生变化。请核对当日笔记后再处理草稿。",
+                ));
+            }
+            return Ok(doc);
+        }
+        let separator = if doc.content.is_empty()
+            || doc.content.ends_with(&format!("{line_break}{line_break}"))
+        {
+            String::new()
+        } else if doc.content.ends_with(line_break) {
+            line_break.to_owned()
+        } else {
+            line_break.repeat(2)
+        };
+        let new_text = format!("{}{separator}{section}", doc.content);
+        return write_with_history(root, path, &new_text, &doc.revision, history);
+    }
+    Ok(doc)
+}
+
 #[derive(Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkTargetPreview {
@@ -290,40 +395,7 @@ pub(crate) fn prepare_link_target(
         ensure_markdown(relative_path)?;
         basename.to_owned()
     };
-    let mut directory = root.path().to_path_buf();
-    let mut held = vec![hold_note_directory(&directory)?];
-    for part in parent.split('/').filter(|part| !part.is_empty()) {
-        let requested = directory.join(part);
-        let metadata = fs::symlink_metadata(&requested).map_err(|error| {
-            if error.kind() == ErrorKind::NotFound {
-                invalid_link_target_folder()
-            } else {
-                error.into()
-            }
-        })?;
-        if !metadata.is_dir() || wiki_model::wiki_link(&metadata) {
-            return Err(invalid_link_target_folder());
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
-            if metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0 {
-                return Err(invalid_link_target_folder());
-            }
-        }
-        let actual = requested.canonicalize()?;
-        let actual_name = actual.file_name().and_then(|name| name.to_str());
-        if actual.parent() != Some(directory.as_path())
-            || !actual_name.is_some_and(|name| {
-                name == part || (cfg!(windows) && name.to_lowercase() == part.to_lowercase())
-            })
-        {
-            return Err(invalid_link_target_folder());
-        }
-        held.push(hold_note_directory(&actual)?);
-        directory = actual;
-    }
+    let (directory, held) = hold_note_parent(root, parent)?;
     let path = directory.join(&name);
     ensure_link_target_absent(&path)?;
     let other_paths = infer_markdown_extension
@@ -403,6 +475,44 @@ impl MissingLinkTarget {
             .and_then(|metadata| metadata.modified().ok());
         note_document(&self.preview.relative_path, Vec::new(), modified)
     }
+}
+
+fn hold_note_parent(root: &WorkspaceRoot, parent: &str) -> Result<(PathBuf, Vec<File>), AppError> {
+    let mut directory = root.path().to_path_buf();
+    let mut held = vec![hold_note_directory(&directory)?];
+    for part in parent.split('/').filter(|part| !part.is_empty()) {
+        let requested = directory.join(part);
+        let metadata = fs::symlink_metadata(&requested).map_err(|error| {
+            if error.kind() == ErrorKind::NotFound {
+                invalid_link_target_folder()
+            } else {
+                error.into()
+            }
+        })?;
+        if !metadata.is_dir() || wiki_model::wiki_link(&metadata) {
+            return Err(invalid_link_target_folder());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0 {
+                return Err(invalid_link_target_folder());
+            }
+        }
+        let actual = requested.canonicalize()?;
+        let actual_name = actual.file_name().and_then(|name| name.to_str());
+        if actual.parent() != Some(directory.as_path())
+            || !actual_name.is_some_and(|name| {
+                name == part || (cfg!(windows) && name.to_lowercase() == part.to_lowercase())
+            })
+        {
+            return Err(invalid_link_target_folder());
+        }
+        held.push(hold_note_directory(&actual)?);
+        directory = actual;
+    }
+    Ok((directory, held))
 }
 
 fn invalid_link_target_folder() -> AppError {
@@ -1158,6 +1268,32 @@ mod tests {
         fs::write(dir.path().join(".quicknote/私有.md"), "正文").unwrap();
         assert!(preview_prefix(&root, ".quicknote/私有.md").is_err());
         assert!(preview_prefix(&root, "../无效.md").is_err());
+    }
+
+    #[test]
+    fn daily_opens_one_exact_file_and_replays_capture_without_duplicate_content() {
+        let (_dir, root) = setup();
+        let path = daily_path("", "2026-12-09").unwrap();
+        let initial = open_daily(&root, &path, "# 十二月\n", None, None).unwrap();
+        let same = open_daily(&root, &path, "changed template", None, None).unwrap();
+        assert_eq!(initial.revision, same.revision);
+        let capture = DailyCapture {
+            id: uuid::Uuid::new_v4(),
+            time: "23:59".into(),
+            text: "中文快记".into(),
+        };
+        let added = open_daily(&root, &path, "new template", Some(&capture), None).unwrap();
+        assert!(added.content.starts_with("# 十二月\n\n## 23:59"));
+        let retry = open_daily(&root, &path, "other", Some(&capture), None).unwrap();
+        assert_eq!(retry.revision, added.revision);
+        assert!(!root.path().join("2026-12-09-2.md").exists());
+        assert!(daily_path("../外部", "2026-12-09").is_err());
+        assert!(daily_path(".quicknote", "2026-12-09").is_err());
+        assert!(daily_path("日报", "2026-02-31").is_err());
+        let absent = daily_path("缺少的目录", "2026-12-10").unwrap();
+        let error = open_daily(&root, &absent, "initial", None, None).unwrap_err();
+        assert!(error.message.contains("缺少的目录"));
+        assert!(!root.path().join("2026-12-10.md").exists());
     }
 
     #[test]

@@ -9,8 +9,8 @@ use crate::domain::dto::{
 use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::paths::{display_path, validate_relative, WorkspaceRoot};
 
-const MAX_ENTRIES: usize = 20_000;
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_ENTRIES: usize = 20_000;
+pub(crate) const MAX_DEPTH: usize = 32;
 const MAX_WARNINGS: usize = 50;
 const MAX_SAMPLE_ENTRIES: usize = 20;
 
@@ -299,7 +299,7 @@ fn is_markdown_name(name: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn is_hidden(metadata: Option<&std::fs::Metadata>) -> bool {
+pub(crate) fn is_hidden(metadata: Option<&std::fs::Metadata>) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
     metadata
@@ -308,7 +308,7 @@ fn is_hidden(metadata: Option<&std::fs::Metadata>) -> bool {
 }
 
 #[cfg(not(windows))]
-fn is_hidden(_metadata: Option<&std::fs::Metadata>) -> bool {
+pub(crate) fn is_hidden(_metadata: Option<&std::fs::Metadata>) -> bool {
     false
 }
 

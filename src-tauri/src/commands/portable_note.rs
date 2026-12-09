@@ -1,0 +1,105 @@
+use crate::domain::error::AppError;
+use crate::filesystem::paths::display_path;
+use crate::security::assets::external_asset_root;
+use crate::services::{
+    background::run_blocking,
+    portable_note::{prepare, Package, Preview},
+};
+use crate::state::AppState;
+use serde::Deserialize;
+use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Source {
+    note_path: String,
+    markdown: String,
+    rebased: String,
+    workspace_id: Option<String>,
+    workspace_root: Option<String>,
+    external_document_id: Option<String>,
+}
+
+impl Source {
+    fn read(&self, state: &AppState, label: &str) -> Result<Package, AppError> {
+        if let Some(id) = &self.external_document_id {
+            let doc = state.external_doc_for_window(id, label)?;
+            let (root, _guards) = external_asset_root(&doc)?;
+            let filename = doc
+                .path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or_else(|| AppError::invalid_argument("无法读取外部笔记文件名"))?;
+            return prepare(&root, filename, &self.markdown, &self.rebased);
+        }
+        let id = self.workspace_id.as_deref().filter(|s| !s.is_empty());
+        let expected = self
+            .workspace_root
+            .as_deref()
+            .filter(|s| !s.trim().is_empty());
+        if label != "main" || id.is_none() || expected.is_none() {
+            return Err(AppError::invalid_argument("请选择工作区中的笔记"));
+        }
+        let scope = state.workspace_scope_for(id)?;
+        super::notes::ensure_expected_root(scope.root.path(), expected)?;
+        prepare(&scope.root, &self.note_path, &self.markdown, &self.rebased)
+    }
+}
+
+#[tauri::command]
+pub async fn portable_note_preview(
+    app: AppHandle,
+    window: WebviewWindow,
+    source: Source,
+) -> Result<Preview, AppError> {
+    run_blocking("portable_note_preview", move || {
+        Ok(source
+            .read(&app.state::<AppState>(), window.label())?
+            .preview)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn portable_note_save(
+    app: AppHandle,
+    window: WebviewWindow,
+    source: Source,
+    revision: String,
+) -> Result<Option<String>, AppError> {
+    run_blocking("portable_note_save", move || {
+        let stem = source
+            .note_path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("笔记")
+            .rsplit_once('.')
+            .map_or("笔记", |(stem, _)| stem);
+        let name = super::document_export::export_filename(stem, "zip");
+        let Some(chosen) = app
+            .dialog()
+            .file()
+            .set_title("保存单篇笔记便携包")
+            .set_file_name(name)
+            .add_filter("ZIP 压缩包", &["zip"])
+            .set_parent(&window)
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = chosen
+            .into_path()
+            .map_err(|_| AppError::invalid_argument("请选择本地 ZIP 保存位置"))?;
+        let output = super::document_export::validate_export_destination(&path, "zip")?;
+        let package = source.read(&app.state::<AppState>(), window.label())?;
+        if package.preview.revision != revision {
+            return Err(AppError::invalid_argument(
+                "附件或笔记与预览不同，请重新预览后导出",
+            ));
+        }
+        package.write(&output)?;
+        Ok(Some(display_path(&output)))
+    })
+    .await
+}

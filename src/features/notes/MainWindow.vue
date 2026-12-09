@@ -18,6 +18,8 @@ import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
 import type { SearchHit } from "@/types/api";
 import NoteListPane from "./NoteListPane.vue";
 import QuickOpenDialog from "./QuickOpenDialog.vue";
+import WorkspaceTasksDialog from "./WorkspaceTasksDialog.vue";
+import DailyNoteActions from "./DailyNoteActions.vue";
 import SidebarNav from "./SidebarNav.vue";
 import {
   describeDocumentHeadings,
@@ -48,6 +50,20 @@ const quickOpenTarget = ref<{ workspaceId: string; root: string } | null>(null);
 const quickHeadingNavigation =
   shallowRef<ReturnType<InstanceType<typeof EditorPane>["prepareHeadingNavigation"]>>(null);
 const quickOpening = ref(false);
+const taskTarget = ref<{ id: string; root: string } | null>(null);
+const daily = ref<InstanceType<typeof DailyNoteActions> | null>(null);
+function showTasks() {
+  if (workspace.currentWorkspaceId && workspace.root && finishTableEdit())
+    taskTarget.value = { id: workspace.currentWorkspaceId, root: workspace.root };
+}
+async function revealWorkflowNote(path: string, position?: number) {
+  const key = session.editorDocumentKey;
+  compactPane.value = "editor";
+  await nextTick();
+  if (session.path !== path || session.editorDocumentKey !== key) return;
+  if (position !== undefined) editorPane.value?.jumpToHeading(position);
+  else await editorPane.value?.focus();
+}
 const recentVisits = ref(new Map<string, string>());
 let quickOpenFocus: HTMLElement | null = null;
 const quickOpenNotes = computed(() => {
@@ -541,6 +557,26 @@ async function focusCreatedTemplate({
   if (current()) editorPane.value?.focusTemplateCursor(cursor, markdown);
 }
 
+async function focusScreenshot(
+  match: NonNullable<SearchHit["contentMatch"]>,
+  path: string,
+  id: string,
+  root: string,
+) {
+  await nextTick();
+  if (
+    id !== workspace.currentWorkspaceId ||
+    id !== session.workspaceId ||
+    root !== workspace.root ||
+    root !== session.workspaceRoot ||
+    path !== session.path ||
+    session.loading ||
+    session.exitLocked
+  )
+    return;
+  if (!editorPane.value?.revealSearchMatch(match)) toast.info("图片引用已变化，请重新搜索");
+}
+
 async function focusSearchResult(
   hit: SearchHit,
   workspaceId: string,
@@ -841,6 +877,9 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
         :outline-markdown="outline ? session.content : undefined"
         :outline-section-siblings="outlineSiblings"
         @show-folders="showFolders"
+        @show-tasks="showTasks"
+        @open-daily="daily?.openToday()"
+        @daily-settings="daily?.settings()"
         @show-note-list="showCompactNotes"
         @jump-to-heading="jumpToOutlineHeading"
         @outline-focus-origin="editorPane?.rememberOutlineOrigin($event)"
@@ -851,6 +890,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
         ref="noteList"
         @opened-note="showCompactEditor"
         @opened-from-search="focusSearchResult"
+        @opened-screenshot="focusScreenshot"
         @created-from-template="focusCreatedTemplate"
       />
       <EditorPane
@@ -890,6 +930,14 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
       <WindowZoomIndicator />
       <span class="status-item">v{{ app.version }}</span>
     </footer>
+    <WorkspaceTasksDialog
+      v-if="taskTarget"
+      :target="taskTarget"
+      :finish-editing="finishTableEdit"
+      @close="taskTarget = null"
+      @reveal="revealWorkflowNote"
+    />
+    <DailyNoteActions ref="daily" :finish-editing="finishTableEdit" @reveal="revealWorkflowNote" />
     <QuickOpenDialog
       :open="quickOpenTarget !== null"
       :busy="quickOpening"

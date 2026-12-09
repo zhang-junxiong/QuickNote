@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PortableNoteExport from "./PortableNoteExport.vue";
 import { computed, onMounted, ref } from "vue";
 import { documentHeadings } from "@/features/notes/document-outline";
 import { normalizeApiError } from "@/services/ipc";
@@ -29,6 +30,7 @@ const includeHeadingNumbers = ref(useAppStore().editorHeadingNumbering === true)
 const dialog = ref<HTMLDialogElement | null>(null);
 const working = ref<DocumentExportFormat | "print" | null>(null);
 const error = ref("");
+const portableBusy = ref(false);
 const previousSettings = computed(() => getLastExportSettings(props.note));
 const paper = ref(defaultPdfExportOptions.paper);
 const orientation = ref(defaultPdfExportOptions.orientation);
@@ -96,12 +98,12 @@ onMounted(() => {
 });
 
 function close() {
-  if (!working.value) emit("close");
+  if (!working.value && !portableBusy.value) emit("close");
 }
 
 function choose(format: DocumentExportFormat) {
   const headingNumbers = includeHeadingNumbers.value;
-  if (format === "html") {
+  if (format !== "pdf") {
     void exportWithSettings({ format, includeHeadingNumbers: headingNumbers });
   } else if (pdfOptions.value) {
     void exportWithSettings({
@@ -276,7 +278,7 @@ async function exportWithSettings(preset: DocumentExportPreset, automatic = fals
           打开打印预览
         </button>
       </div>
-      <div v-else class="export-options">
+      <div v-else class="export-options" :inert="portableBusy">
         <button
           class="btn btn-primary"
           type="button"
@@ -284,6 +286,9 @@ async function exportWithSettings(preset: DocumentExportPreset, automatic = fals
           @click="choose('html')"
         >
           导出 HTML
+        </button>
+        <button class="btn" type="button" :disabled="!!working || locked" @click="choose('docx')">
+          导出 Word (.docx)
         </button>
         <button
           class="btn"
@@ -303,6 +308,13 @@ async function exportWithSettings(preset: DocumentExportPreset, automatic = fals
           沿用上次 {{ previousSettings.format.toUpperCase() }} 设置
         </button>
       </div>
+      <PortableNoteExport
+        v-if="!print"
+        :note="note"
+        :locked="locked || !!working"
+        @busy="portableBusy = $event"
+        @done="emit('close')"
+      />
       <p v-if="working" role="status">
         {{ working === "print" ? "正在准备打印预览…" : `正在准备 ${working.toUpperCase()} 导出…` }}
       </p>

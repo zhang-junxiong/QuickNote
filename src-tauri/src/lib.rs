@@ -135,6 +135,19 @@ pub fn run() {
                     );
                     return;
                 }
+                if window.label() == "main"
+                    && paths.iter().any(|path| {
+                        let ext = path
+                            .extension()
+                            .and_then(|value| value.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        !security::assets::is_allowed_image_extension(&ext)
+                    })
+                {
+                    commands::note_files::stage(window.app_handle(), paths, position.x, position.y);
+                    return;
+                }
                 let files: Vec<String> = paths
                     .iter()
                     .map(|path| path.to_string_lossy().to_string())
@@ -161,6 +174,7 @@ pub fn run() {
             let state = state::AppState::initialize(&handle)?;
             app.manage(state);
             app.manage(commands::updater::UpdateState::default());
+            app.manage(commands::note_files::Drops::default());
             app.manage(commands::assets::ImagePickState::default());
             app.manage(commands::assets::ExternalImagePickState::default());
             app.manage(commands::open_files::WorkspaceRelativeLinkPreviews::default());
@@ -203,6 +217,9 @@ pub fn run() {
             commands::ai::ai_validate_evidence,
             commands::ai::ai_history,
             commands::ai::ai_clear_local,
+            commands::portable_note::portable_note_preview,
+            commands::portable_note::portable_note_save,
+            commands::note_files::note_attachment_drop,
             commands::assets::asset_import_file,
             commands::assets::asset_pick_images,
             commands::assets::asset_finish_image_pick,
@@ -229,6 +246,7 @@ pub fn run() {
             commands::config::config_get,
             commands::config::config_update,
             commands::document_export::document_export_html,
+            commands::document_export::document_export_docx,
             commands::document_export::document_export_image,
             commands::document_export::external_document_export_image,
             commands::pdf_export::pdf_export,
@@ -296,12 +314,15 @@ pub fn run() {
             commands::notes::note_create,
             commands::notes::note_prepare_link_target,
             commands::notes::note_create_link_target,
+            commands::notes::note_daily,
             commands::notes::note_duplicate,
             commands::notes::note_write,
             commands::notes::note_history_list,
             commands::notes::note_history_read,
             commands::notes::note_rename,
             commands::notes::note_move,
+            commands::notes::organize::note_organize_snapshot,
+            commands::notes::organize::note_organize_apply,
             commands::notes::note_trash,
             commands::notes::note_restore,
             commands::notes::trash_list,
@@ -313,6 +334,7 @@ pub fn run() {
             commands::notes::recovery_list,
             commands::notes::recovery_delete,
             commands::search::search_query,
+            commands::search::screenshot_search,
             commands::search::search_rebuild_index,
             commands::security::security_credential_status,
             commands::security::security_credential_set,

@@ -1,3 +1,10 @@
+import {
+  applyOrganization,
+  mappedPath,
+  type OrganizationScope,
+  type OrganizePlan,
+  type OrganizeSnapshot,
+} from "@/features/notes/organization";
 import { defineStore } from "pinia";
 import { computed, reactive, ref, shallowRef } from "vue";
 import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
@@ -170,6 +177,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
   const editorDocumentKey = computed(() =>
     editorKey(workspaceId.value, workspaceRoot.value, path.value),
   );
+  const organizingKeys = shallowRef<Set<string> | null>(null);
   const movingPaths = shallowRef<{ source: string; target: string } | null>(null);
   const moveLocked = computed(() =>
     Boolean(path.value && pathIsMoving(sessionKey(workspaceId.value, path.value))),
@@ -192,7 +200,11 @@ export const useNoteSessionStore = defineStore("note-session", () => {
   }
 
   function pathIsMoving(key: string): boolean {
-    return key === movingPaths.value?.source || key === movingPaths.value?.target;
+    return (
+      organizingKeys.value?.has(key) === true ||
+      key === movingPaths.value?.source ||
+      key === movingPaths.value?.target
+    );
   }
 
   function titleOf(targetPath: string): string {
@@ -585,7 +597,13 @@ export const useNoteSessionStore = defineStore("note-session", () => {
    * 每个脏标签要么写入磁盘，要么保留为恢复草稿；任一标签两者都失败时阻止退出。
    */
   async function prepareExit(): Promise<ExitPreparation> {
-    if (preparingExit.value || loading.value || movingPaths.value || closingBufferedKey) {
+    if (
+      preparingExit.value ||
+      loading.value ||
+      movingPaths.value ||
+      organizingKeys.value ||
+      closingBufferedKey
+    ) {
       return {
         ok: false,
         saved: 0,
@@ -1368,7 +1386,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     const savedSession = (key: string) => (isActive(key) ? snapshot() : buffered.get(key));
     requireWorkspace();
     requireCleanDraft(
-      !movingPaths.value && !loading.value && !closingBufferedKey,
+      !organizingKeys.value && !movingPaths.value && !loading.value && !closingBufferedKey,
       "笔记正在处理，请稍后重试",
     );
     if (sourceKey === targetKey) return noteService.read(relativePath, sourceId);
@@ -1444,6 +1462,126 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     }
   }
 
+  function previewBufferedOrganization(
+    scope: OrganizationScope,
+    disk: OrganizeSnapshot,
+  ): OrganizeSnapshot {
+    const notes = disk.notes.map((note) => {
+      const k = sessionKey(scope.workspaceId, note.relativePath);
+      const tab =
+        path.value && sessionKey(workspaceId.value, path.value) === k
+          ? snapshot()
+          : buffered.get(k);
+      if (!tab || tab.content === tab.persistedContent) return note;
+      if (
+        !rootsEqual(tab.workspaceRoot, scope.expectedWorkspaceRoot) ||
+        tab.baseRevision !== note.revision ||
+        tab.conflict
+      )
+        throw new Error("有未保存笔记与磁盘版本不一致，请先处理：" + note.relativePath);
+      return { ...note, diskContent: note.content, content: tab.content };
+    });
+    return { ...disk, notes };
+  }
+
+  async function commitOrganization(
+    scope: OrganizationScope,
+    initial: OrganizeSnapshot,
+    plan: OrganizePlan,
+  ) {
+    const workspace = useWorkspaceStore();
+    const inScope = () =>
+      workspace.currentWorkspaceId === scope.workspaceId &&
+      rootsEqual(workspace.root, scope.expectedWorkspaceRoot);
+    const remap = (p: string) => mappedPath(p, plan.moves, plan.folder);
+    const edited = new Set(plan.edits.map((edit) => edit.from));
+    const affected = initial.notes.filter(
+      (n) => edited.has(n.relativePath) || remap(n.relativePath) !== n.relativePath,
+    );
+    const key = (p: string) => sessionKey(scope.workspaceId, p);
+    if (
+      !inScope() ||
+      movingPaths.value ||
+      organizingKeys.value ||
+      loading.value ||
+      exitLocked.value ||
+      closingBufferedKey ||
+      !flushActiveTableEdit()
+    )
+      throw new Error("工作区或编辑状态已改变，请重新预览");
+    const keys = new Set(
+      affected.flatMap((n) => [key(n.relativePath), key(remap(n.relativePath))]),
+    );
+    organizingKeys.value = new Set([...initial.notes.map((n) => key(n.relativePath)), ...keys]);
+    try {
+      await queue.flush();
+      await Promise.allSettled(recoveryWrites);
+      if (!inScope() || exitLocked.value) throw new Error("工作区或编辑状态已改变，请重新预览");
+      for (const note of initial.notes) {
+        const k = key(note.relativePath);
+        const tab =
+          path.value && sessionKey(workspaceId.value, path.value) === k
+            ? snapshot()
+            : buffered.get(k);
+        const latest =
+          tab && tab.content !== tab.persistedContent
+            ? tab.content
+            : (note.diskContent ?? note.content);
+        if (latest !== note.content)
+          throw new Error("预览后编辑内容已变化，请重新预览：" + note.relativePath);
+        if (
+          keys.has(k) &&
+          tab &&
+          (!rootsEqual(tab.workspaceRoot, scope.expectedWorkspaceRoot) ||
+            tab.conflict ||
+            (tab.recoveryDraft && tab.recoveryDraft.content !== note.content))
+        )
+          throw new Error("请先处理冲突或恢复草稿：" + note.relativePath);
+      }
+      for (const note of affected) {
+        const to = remap(note.relativePath);
+        if (to !== note.relativePath && openSessions.value.some((tab) => tab.key === key(to)))
+          throw new Error("目标位置已有打开的标签，请先关闭：" + to);
+      }
+      const documents = await applyOrganization(scope, plan);
+      const byPath = new Map(documents.map((d) => [d.relativePath, d]));
+      for (const note of affected) {
+        const document = byPath.get(remap(note.relativePath));
+        if (!document) continue;
+        const sourceKey = key(note.relativePath);
+        const active =
+          path.value !== null && sessionKey(workspaceId.value, path.value) === sourceKey;
+        remapMovedNote(
+          {
+            relativePath: note.relativePath,
+            workspaceId: scope.workspaceId,
+            workspaceRoot: scope.expectedWorkspaceRoot,
+          },
+          sourceKey,
+          document,
+          active && inScope(),
+        );
+      }
+      if (inScope()) {
+        if (plan.folder && workspace.selectedFolder)
+          workspace.selectedFolder = remap(workspace.selectedFolder);
+        const selected = workspace.selectedPath ?? "";
+        await workspace.refreshMovedNote(
+          scope.workspaceId,
+          scope.expectedWorkspaceRoot,
+          selected,
+          remap(selected),
+        );
+      }
+    } finally {
+      organizingKeys.value = null;
+      if (dirty.value && !conflict.value && !exitLocked.value) {
+        scheduleSave();
+        scheduleRecovery();
+      }
+    }
+  }
+
   function remapMovedNote(
     source: MoveNoteSource,
     sourceKey: string,
@@ -1470,7 +1608,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     tabViews.delete(sourceKey);
     tabViews.delete(targetKey);
     openSessions.value = openSessions.value
-      .filter((tab) => tab.key !== targetKey)
+      .filter((tab) => sourceKey === targetKey || tab.key !== targetKey)
       .map((tab) =>
         tab.key === sourceKey
           ? {
@@ -1490,7 +1628,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       });
     }
     closedTabs.value = closedTabs.value
-      .filter((tab) => tab.key !== targetKey)
+      .filter((tab) => sourceKey === targetKey || tab.key !== targetKey)
       .map((tab) =>
         tab.key === sourceKey && rootsEqual(tab.root, sourceRoot)
           ? {
@@ -1584,6 +1722,8 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     duplicateSource,
     duplicateNote,
     moveNote,
+    commitOrganization,
+    previewBufferedOrganization,
     restoreRecoveryDraft,
     discardRecoveryDraft,
   };

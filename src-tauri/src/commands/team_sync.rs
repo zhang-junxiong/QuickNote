@@ -9,7 +9,7 @@ use crate::state::{AppState, WorkspaceScope};
 
 use super::sync::SyncMainWindow;
 
-const TEAM_SYNC_DIR: &str = "team-sync";
+pub(super) const TEAM_SYNC_DIR: &str = "team-sync";
 
 fn binding_changed() -> AppError {
     AppError::new(

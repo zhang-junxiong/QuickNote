@@ -23,6 +23,9 @@ defineProps<{
 }>();
 const emit = defineEmits<{
   "show-folders": [];
+  "show-tasks": [];
+  "open-daily": [];
+  "daily-settings": [];
   "show-note-list": [];
   "jump-to-heading": [index: number];
   "outline-focus-origin": [previous: EventTarget | null];
@@ -169,6 +172,35 @@ defineExpose({ focusFileTree, focusOutline });
         <span class="nav-count">{{ workspace.recoveryDrafts.length }}</span>
       </button>
       <button
+        class="nav-item"
+        type="button"
+        title="工作区待办"
+        :disabled="!workspace.configured"
+        @click="emit('show-tasks')"
+      >
+        <AppIcon name="check" /><span class="nav-label">待办事项</span>
+      </button>
+      <div class="daily-link">
+        <button
+          class="nav-item"
+          type="button"
+          title="打开今日笔记"
+          :disabled="!workspace.configured"
+          @click="emit('open-daily')"
+        >
+          <AppIcon name="edit" /><span class="nav-label">今日笔记</span>
+        </button>
+        <button
+          v-if="!collapsed && workspace.configured"
+          class="icon-btn"
+          title="每日笔记设置"
+          aria-label="每日笔记设置"
+          @click="emit('daily-settings')"
+        >
+          <AppIcon name="settings" :size="14" />
+        </button>
+      </div>
+      <button
         v-if="collapsed"
         class="nav-item"
         type="button"
@@ -258,6 +290,13 @@ defineExpose({ focusFileTree, focusOutline });
 </template>
 
 <style scoped>
+.daily-link {
+  display: flex;
+  align-items: center;
+}
+.daily-link .nav-item {
+  flex: 1;
+}
 .sidebar {
   display: flex;
   min-height: 0;

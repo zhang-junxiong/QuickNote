@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import { redoDepth, undoDepth } from "@codemirror/commands";
-import { Transaction } from "@codemirror/state";
+import { EditorSelection, Transaction } from "@codemirror/state";
+import { currentParagraphStyle } from "@/features/editor/markdown/paragraph-style";
 import { EditorView } from "@codemirror/view";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
@@ -63,6 +64,26 @@ function open(
     },
   };
 }
+
+it("reopens a note with a valid backward image selection after its task is checked", () => {
+  const image = "![示意](a.png)";
+  const prefix = "说明\n\n";
+  const original = prefix + image + "\n- [ ] 检查设备";
+  const changed = original.replace("[ ]", "[x]");
+  const first = open(original);
+  first.view.dispatch({
+    selection: EditorSelection.single(prefix.length + image.length, prefix.length),
+  });
+  first.editor.setValue(changed);
+  const reopened = open(changed, first.close());
+  const range = reopened.view.state.selection.main;
+  expect([range.anchor, range.head]).toEqual([prefix.length + image.length, prefix.length]);
+  expect(() => currentParagraphStyle(reopened.view.state)).not.toThrow();
+  expect(reopened.editor.captureMarkdown()).toBe(changed);
+  reopened.editor.setValue("短");
+  expect(reopened.view.state.selection.main.empty).toBe(true);
+  expect(reopened.view.state.selection.main.head).toBe(1);
+});
 
 it("restores independent undo and redo stacks when rebuilding tabs", () => {
   const left = open("甲");

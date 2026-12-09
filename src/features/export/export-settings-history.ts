@@ -1,7 +1,7 @@
 import type { ExportNoteSnapshot, PdfExportOptions } from "./export-note";
 
 export type DocumentExportPreset =
-  | { format: "html"; includeHeadingNumbers: boolean }
+  | { format: "html" | "docx"; includeHeadingNumbers: boolean }
   | { format: "pdf"; includeHeadingNumbers: boolean; pdfOptions: PdfExportOptions };
 
 const presets = new Map<string, DocumentExportPreset>();
@@ -14,7 +14,7 @@ function keyFor(note: ExportNoteSnapshot): string {
 
 function copyPreset(preset: DocumentExportPreset): DocumentExportPreset {
   const { format, includeHeadingNumbers } = preset;
-  if (format === "html") return { format, includeHeadingNumbers };
+  if (format !== "pdf") return { format, includeHeadingNumbers };
 
   const {
     paper,

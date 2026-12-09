@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import OrganizeDialog from "./OrganizeDialog.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import { useWorkspaceStore, type FolderNode } from "@/stores/workspace";
 
@@ -12,6 +13,7 @@ const props = withDefaults(
 const emit = defineEmits<{ "create-child": [parent: string]; "select-folder": [] }>();
 
 const workspace = useWorkspaceStore();
+const renaming = ref(false);
 const expanded = ref(props.depth < 1);
 
 const active = computed(
@@ -63,6 +65,15 @@ function select() {
       <button
         class="folder-add"
         type="button"
+        :title="'重命名文件夹 ' + node.path"
+        :aria-label="'重命名文件夹 ' + node.path"
+        @click="renaming = true"
+      >
+        <AppIcon name="edit" :size="13" />
+      </button>
+      <button
+        class="folder-add"
+        type="button"
         title="新建子文件夹"
         :aria-label="`在 ${node.path} 下新建子文件夹`"
         @click="emit('create-child', node.path)"
@@ -70,6 +81,11 @@ function select() {
         <AppIcon name="plus" :size="13" />
       </button>
     </div>
+    <OrganizeDialog
+      v-if="renaming"
+      :request="{ mode: 'folder', paths: [node.path] }"
+      @close="renaming = false"
+    />
     <div v-if="hasChildren && expanded" class="folder-children">
       <FolderTreeItem
         v-for="child in node.children"

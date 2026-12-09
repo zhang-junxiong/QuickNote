@@ -2,7 +2,7 @@ import { invokeCommand } from "@/services/ipc";
 import { renderExportDocument, type DocumentExportOptions } from "./document-export";
 import type { PdfRunningText } from "./pdf-running-text";
 
-export type DocumentExportFormat = "html" | "pdf";
+export type DocumentExportFormat = "html" | "pdf" | "docx";
 
 export interface PdfExportOptions {
   paper: "a4" | "a5" | "letter";
@@ -114,6 +114,15 @@ export async function exportNote(
     pdfOptions ?? defaultPdfExportOptions,
     presentation,
   );
+  if (format === "docx") {
+    const { createWordDocument } = await import("./docx-export");
+    const { base64, skippedImages } = await createWordDocument(document.html, note.title);
+    const path = await invokeCommand<string | null>("document_export_docx", {
+      title: note.title,
+      base64,
+    });
+    return { path, skippedAttachments: skippedAttachments || skippedImages };
+  }
   const path =
     format === "html"
       ? await invokeCommand<string | null>("document_export_html", document)

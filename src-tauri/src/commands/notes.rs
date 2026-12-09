@@ -1,3 +1,4 @@
+pub mod organize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -265,6 +266,63 @@ pub async fn note_create(
         meta_service::mark_opened(&mut meta, &document.relative_path);
         save_meta_best_effort(&meta_file, &meta);
         search_service::invalidate(&partition);
+        Ok(document)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyRequest {
+    workspace_id: String,
+    expected_workspace_root: String,
+    folder: String,
+    date: String,
+    template: String,
+    capture: Option<note_service::DailyCapture>,
+}
+
+#[tauri::command]
+pub async fn note_daily(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: DailyRequest,
+) -> Result<NoteDocument, AppError> {
+    if input.workspace_id.trim().is_empty() || input.expected_workspace_root.trim().is_empty() {
+        return Err(AppError::invalid_argument("缺少每日笔记的工作区"));
+    }
+    let scope = state.workspace_scope_for(Some(&input.workspace_id))?;
+    let lock = workspace_lock(&state, &scope.root);
+    let repo = state.repo_locks.clone();
+    let data_dir = state.data_dir.clone();
+    run_blocking("note_daily", move || {
+        let _repo = repo.try_acquire(scope.root.path())?;
+        let _guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        ensure_current_create_root(
+            &app.state::<AppState>(),
+            &input.workspace_id,
+            &scope.root,
+            Some(&input.expected_workspace_root),
+        )?;
+        let path = note_service::daily_path(&input.folder, &input.date)?;
+        if input.capture.is_some()
+            && recovery_service::get(&data_dir, &scope.partition, &path)?.is_some()
+        {
+            return Err(AppError::new(
+                ErrorCode::ExternalModificationConflict,
+                "每日笔记有待处理的草稿，请先在主窗口保存或恢复",
+            ));
+        }
+        let history =
+            note_history::directory(&history_partition(&data_dir, &scope.partition), &path);
+        let document = note_service::open_daily(
+            &scope.root,
+            &path,
+            &input.template,
+            input.capture.as_ref(),
+            Some(&history),
+        )?;
+        search_service::invalidate(&scope.partition);
         Ok(document)
     })
     .await

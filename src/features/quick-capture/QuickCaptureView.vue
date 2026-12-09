@@ -8,7 +8,8 @@ import MarkdownEditor from "@/features/editor/MarkdownEditor.vue";
 import { normalizeApiError } from "@/services/ipc";
 import { noteService } from "@/services/note.service";
 import { systemService } from "@/services/system.service";
-import { listenForWindowQuit } from "@/services/window-quit";
+import { listenForWindowQuit, windowQuitGeneration } from "@/services/window-quit";
+import { useDailyCapture } from "./daily-capture";
 import { useNoteSessionStore } from "@/stores/note-session";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -26,6 +27,33 @@ const toast = useToastStore();
 
 const editor = ref<InstanceType<typeof MarkdownEditor> | null>(null);
 const busy = ref(false);
+const daily = useDailyCapture();
+const dailyInput = ref<HTMLTextAreaElement | null>(null);
+const dailyMode = daily.enabled;
+function onDailyInput(event: Event) {
+  if (
+    busy.value ||
+    daily.running.value ||
+    session.exitLocked ||
+    windowQuitGeneration.value !== null
+  )
+    return;
+  try {
+    daily.update((event.target as HTMLTextAreaElement).value);
+  } catch (error) {
+    toast.error("无法保存本地草稿：" + normalizeApiError(error).message);
+  }
+}
+async function saveDaily() {
+  try {
+    await daily.save();
+    await emitWorkspaceChanged();
+    return true;
+  } catch (error) {
+    toast.error(normalizeApiError(error).message);
+    return false;
+  }
+}
 const initializing = ref(true);
 const workspaceMissing = ref(false);
 
@@ -34,7 +62,13 @@ let unlistenQuit: (() => void) | null = null;
 let unlistenSync: (() => void) | null = null;
 let unlistenClose: (() => void) | null = null;
 
-const canEdit = computed(() => session.path !== null && !busy.value);
+const canEdit = computed(
+  () =>
+    (dailyMode.value || session.path !== null) &&
+    !busy.value &&
+    !session.exitLocked &&
+    windowQuitGeneration.value === null,
+);
 
 const saveLabel = computed(() => {
   switch (session.saveState) {
@@ -86,6 +120,18 @@ async function emitWorkspaceChanged() {
 }
 
 async function createNoteInternal() {
+  const id = targetWorkspaceId.value ?? workspace.currentWorkspaceId;
+  const root =
+    id === workspace.currentWorkspaceId
+      ? workspace.root
+      : workspace.workspaces.find((w) => w.id === id)?.root;
+  if (id && root && daily.enable(id, root)) {
+    targetWorkspaceId.value = id;
+    workspaceMissing.value = false;
+    await nextTick();
+    focusEditorSoon();
+    return;
+  }
   const document = await noteService.create(
     {
       parentRelativePath: null,
@@ -124,6 +170,7 @@ async function createNote() {
 
 /** 关闭/退出前统一提交表格防抖输入与会话防抖保存。失败时绝不丢弃内容。 */
 async function prepareClose(): Promise<boolean> {
+  if (dailyMode.value) return saveDaily();
   if (!commitTableInput()) return false;
   // “保存并关闭/保存并继续”是用户显式保存动作：失败必须阻止关闭，
   // 不能静默降级为恢复草稿；退出协调仍使用 prepareExit 覆盖所有脏标签。
@@ -142,7 +189,8 @@ async function saveAndContinue() {
   busy.value = true;
   try {
     if (!(await prepareClose())) return;
-    await createNoteInternal();
+    if (dailyMode.value) focusEditorSoon();
+    else await createNoteInternal();
   } catch (error) {
     toast.error(`创建下一条快速记录失败：${normalizeApiError(error).message}`);
   } finally {
@@ -167,6 +215,10 @@ async function openMainWindow() {
 }
 
 async function retrySave() {
+  if (dailyMode.value) {
+    if (canEdit.value && (await saveDaily())) toast.success("已保存");
+    return;
+  }
   if (busy.value || session.exitLocked || !commitTableInput()) return;
   const saved = await session.flush();
   if (saved) toast.success("已保存");
@@ -195,6 +247,10 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 function focusEditor() {
+  if (dailyMode.value) {
+    dailyInput.value?.focus();
+    return;
+  }
   if (session.path) editor.value?.focus();
 }
 
@@ -212,6 +268,10 @@ onMounted(async () => {
       if (initializing.value || busy.value) {
         return { ok: false, message: "快速记录正在处理，请稍后退出" };
       }
+      if (dailyMode.value) {
+        const ok = await saveDaily();
+        return { ok, message: ok ? undefined : "每日快记保存失败" };
+      }
       const result = await session.prepareExit();
       return {
         ok: result.ok,
@@ -225,7 +285,7 @@ onMounted(async () => {
   try {
     const { listen } = await import("@tauri-apps/api/event");
     unlistenFocus = await listen("quicknote-quick-focus", () => {
-      if (!session.path) {
+      if (!session.path && !dailyMode.value && !initializing.value && !busy.value) {
         void createNote();
       } else {
         focusEditorSoon();
@@ -233,7 +293,7 @@ onMounted(async () => {
     });
     unlistenSync = await listen<number>("quicknote-request-sync-flush", async (event) => {
       const committed = flushActiveTableEdit() !== false;
-      const saved = committed && (await session.flush());
+      const saved = committed && (dailyMode.value ? await saveDaily() : await session.flush());
       await systemService.syncFlushReady(
         event.payload,
         saved,
@@ -262,6 +322,8 @@ onMounted(async () => {
   }
 
   await workspace.refreshStatus();
+  if (targetWorkspaceId.value && targetWorkspaceId.value !== workspace.currentWorkspaceId)
+    await workspace.refreshWorkspaces();
   if (!workspace.configured) {
     workspaceMissing.value = true;
     initializing.value = false;
@@ -313,6 +375,17 @@ onBeforeUnmount(() => {
       <p class="muted">正在准备快速记录…</p>
     </div>
 
+    <div v-else-if="dailyMode" class="quick-editor-wrap daily-capture">
+      <label for="daily-capture-input">追加到 {{ daily.day.value }} 的每日笔记</label>
+      <textarea
+        id="daily-capture-input"
+        ref="dailyInput"
+        :value="daily.text.value"
+        :readonly="!canEdit || daily.running.value"
+        placeholder="记录此刻的想法…"
+        @input="onDailyInput"
+      />
+    </div>
     <div v-else class="quick-editor-wrap">
       <div v-if="session.conflict" class="quick-banner danger">
         <AppIcon name="alert" />
@@ -354,7 +427,13 @@ onBeforeUnmount(() => {
     </div>
 
     <footer class="quick-footer">
-      <button class="btn" type="button" title="插入剪贴板图片" @click="insertClipboardImage">
+      <button
+        v-if="!dailyMode"
+        class="btn"
+        type="button"
+        title="插入剪贴板图片"
+        @click="insertClipboardImage"
+      >
         粘贴图片
       </button>
       <div class="quick-actions">
@@ -383,6 +462,23 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.daily-capture {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+.daily-capture textarea {
+  flex: 1;
+  min-height: 80px;
+  resize: none;
+  color: inherit;
+  background: var(--color-bg);
+  padding: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  font: inherit;
+}
 .quick-capture {
   display: flex;
   height: 100vh;

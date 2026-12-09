@@ -1,3 +1,4 @@
+import * as organize from "@/features/notes/organization";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useNoteSessionStore, type MoveNoteSource } from "@/stores/note-session";
@@ -281,4 +282,70 @@ it("reopens a previously closed tab at its new path", async () => {
   await expect(session.reopenClosedTab()).resolves.toEqual({ path: movedPath, view });
   expect(mocks.read).toHaveBeenLastCalledWith(movedPath, source.workspaceId);
   expect(session.path).toBe(movedPath);
+});
+
+it("organizes a buffered dirty note and an active backlink without dropping either tab", async () => {
+  const session = await openDirty();
+  const incoming = document(secondPath, "[link](说明.markdown)", "incoming");
+  mocks.read.mockResolvedValueOnce(incoming);
+  expect(await session.open(secondPath)).toBe(true);
+  const scope = { workspaceId: source.workspaceId, expectedWorkspaceRoot: source.workspaceRoot };
+  const initial = session.previewBufferedOrganization(scope, {
+    token: "token",
+    notes: [saved, incoming],
+    files: [originalPath, secondPath],
+    folders: [targetParent],
+  });
+  const plan = organize.planOrganization(
+    initial,
+    { mode: "move", paths: [originalPath] },
+    targetParent,
+  );
+  expect(plan.buffers).toEqual([{ from: originalPath, content: buffer }]);
+  const rewritten = document(
+    secondPath,
+    plan.edits.find((e) => e.from === secondPath)!.content,
+    "new-reference",
+  );
+  const native = vi.spyOn(organize, "applyOrganization").mockResolvedValue([moved, rewritten]);
+  try {
+    await session.commitOrganization(scope, initial, plan);
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(session.openSessions.map((t) => t.path)).toEqual([movedPath, secondPath]);
+    expect(session.path).toBe(secondPath);
+    expect(session.content).toBe(rewritten.content);
+    expect(await session.open(movedPath)).toBe(true);
+    expect(session.content).toBe(moved.content);
+  } finally {
+    native.mockRestore();
+  }
+});
+
+it("refuses a stale organization preview and preserves the newer dirty buffer", async () => {
+  const session = await openDirty();
+  const scope = { workspaceId: source.workspaceId, expectedWorkspaceRoot: source.workspaceRoot };
+  const initial = session.previewBufferedOrganization(scope, {
+    token: "token",
+    notes: [saved],
+    files: [originalPath],
+    folders: [targetParent],
+  });
+  const plan = organize.planOrganization(
+    initial,
+    { mode: "move", paths: [originalPath] },
+    targetParent,
+  );
+  session.updateContent(buffer + "newer");
+  const native = vi.spyOn(organize, "applyOrganization");
+  try {
+    await expect(session.commitOrganization(scope, initial, plan)).rejects.toThrow(
+      "编辑内容已变化",
+    );
+    expect(native).not.toHaveBeenCalled();
+    expect(session.path).toBe(originalPath);
+    expect(session.content).toBe(buffer + "newer");
+    expect(session.dirty).toBe(true);
+  } finally {
+    native.mockRestore();
+  }
 });

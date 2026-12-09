@@ -6,14 +6,15 @@ const props = withDefaults(
     open: boolean;
     title: string;
     width?: string;
+    dismissible?: boolean;
   }>(),
-  { width: "440px" },
+  { width: "440px", dismissible: true },
 );
 
 const emit = defineEmits<{ (event: "close"): void }>();
 
 function onKeydown(event: KeyboardEvent) {
-  if (event.key === "Escape" && props.open) emit("close");
+  if (event.key === "Escape" && props.open && props.dismissible) emit("close");
 }
 
 onMounted(() => window.addEventListener("keydown", onKeydown));
@@ -23,7 +24,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 <template>
   <Teleport to="body">
     <Transition name="dialog">
-      <div v-if="open" class="dialog-overlay" @mousedown.self="emit('close')">
+      <div v-if="open" class="dialog-overlay" @mousedown.self="dismissible && emit('close')">
         <section
           class="dialog"
           role="dialog"
@@ -34,7 +35,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
         >
           <header class="dialog-header">
             <h2>{{ title }}</h2>
-            <button class="icon-btn" type="button" aria-label="关闭" @click="emit('close')">
+            <button
+              class="icon-btn"
+              type="button"
+              aria-label="关闭"
+              :disabled="!dismissible"
+              @click="emit('close')"
+            >
               ×
             </button>
           </header>

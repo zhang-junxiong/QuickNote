@@ -1,20 +1,23 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, shallowRef, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
-import PromptDialog from "@/components/ui/PromptDialog.vue";
+import OrganizeDialog from "./OrganizeDialog.vue";
+import type { OrganizeRequest } from "./organization";
 import { markdownToClipboardHtml } from "@/features/editor/markdown/rich-clipboard";
 import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
 import { normalizeApiError } from "@/services/ipc";
+import ScreenshotSearch from "./ScreenshotSearch.vue";
 import { searchKeyword } from "@/services/search.service";
-import { useNoteSessionStore, type MoveNoteSource } from "@/stores/note-session";
+import { useNoteSessionStore } from "@/stores/note-session";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore, type FolderNode } from "@/stores/workspace";
 import type {
   NoteSummary,
   RecoveryDraft,
   SearchHit,
+  SearchContentMatch,
   SearchOptions,
   SearchTextRange,
   TrashItem,
@@ -36,11 +39,22 @@ const session = useNoteSessionStore();
 const toast = useToastStore();
 
 const emit = defineEmits<{
+  "opened-screenshot": [match: SearchContentMatch, path: string, id: string, root: string];
   "opened-from-search": [hit: SearchHit, workspaceId: string, root: string, generation: number];
   "opened-note": [];
   "created-from-template": [document: CreatedFromTemplate];
 }>();
 const searchInput = ref("");
+const screenshotOpen = ref(false);
+async function openScreenshot(hit: { relativePath: string; contentMatch: SearchContentMatch }) {
+  const id = workspace.currentWorkspaceId;
+  const root = workspace.root;
+  if (!id || !root || session.exitLocked) return;
+  if (await openNote(hit.relativePath)) {
+    screenshotOpen.value = false;
+    emit("opened-screenshot", hit.contentMatch, hit.relativePath, id, root);
+  }
+}
 const searchBox = ref<HTMLInputElement | null>(null);
 const searchFocused = ref(false);
 const searchTimer = ref<number | null>(null);
@@ -70,11 +84,17 @@ const localTemplate = ref<{ id: string; path: string; markdown: string } | null>
 const templatePreview = ref<HTMLElement | null>(null);
 let templateListRequest = 0;
 let templateReadRequest = 0;
-const renameTarget = ref<NoteSummary | null>(null);
-const moveTarget = ref<(MoveNoteSource & { parent: string }) | null>(null);
-const moveFolder = ref("");
-const moveError = ref("");
-const moving = ref(false);
+const organization = shallowRef<OrganizeRequest | null>(null);
+const selectingNotes = ref(false);
+const batchPaths = ref<string[]>([]);
+function stopSelecting() {
+  selectingNotes.value = false;
+  batchPaths.value = [];
+}
+function organize(mode: OrganizeRequest["mode"], paths: string[]) {
+  menu.value = null;
+  organization.value = { mode, paths: [...paths] };
+}
 const deleteTarget = ref<NoteSummary | null>(null);
 const menu = ref<{ x: number; y: number; note: NoteSummary } | null>(null);
 const rebuilding = ref(false);
@@ -276,7 +296,8 @@ watch(
 watch([() => workspace.currentWorkspaceId, () => workspace.root], () => {
   searchInput.value = "";
   if (!creating.value) createTarget.value = null;
-  if (!moving.value) moveTarget.value = null;
+  organization.value = null;
+  stopSelecting();
   menu.value = null;
 });
 
@@ -628,71 +649,6 @@ async function togglePin(note: NoteSummary) {
   }
 }
 
-function startRename(note: NoteSummary) {
-  menu.value = null;
-  renameTarget.value = note;
-}
-
-async function submitRename(newName: string) {
-  const note = renameTarget.value;
-  renameTarget.value = null;
-  if (!note) return;
-  const selected = workspace.selectedPath === note.relativePath;
-  if (selected) {
-    if (!finishTableEdit()) return;
-    const flushed = await session.flush();
-    if (!flushed) {
-      toast.error("当前笔记尚未保存，已取消重命名");
-      return;
-    }
-  }
-  try {
-    const document = await workspace.renameNote(note.relativePath, newName);
-    if (selected) await session.open(document.relativePath);
-    toast.success("已重命名");
-  } catch (error) {
-    toast.error(`重命名失败：${errorMessage(error)}`);
-  }
-}
-
-function startMove(note: NoteSummary) {
-  menu.value = null;
-  const { currentWorkspaceId, root } = workspace;
-  if (moving.value || !currentWorkspaceId || !root) return;
-  const parent = note.relativePath.includes("/")
-    ? note.relativePath.slice(0, note.relativePath.lastIndexOf("/"))
-    : "";
-  moveTarget.value = {
-    relativePath: note.relativePath,
-    workspaceId: currentWorkspaceId,
-    workspaceRoot: root,
-    parent,
-  };
-  moveFolder.value = parent;
-  moveError.value = "";
-}
-
-function cancelMove() {
-  if (!moving.value) moveTarget.value = null;
-}
-
-async function submitMove() {
-  const note = moveTarget.value;
-  const parent = moveFolder.value;
-  if (!note || moving.value || parent === note.parent) return;
-  moving.value = true;
-  moveError.value = "";
-  try {
-    await session.moveNote(note, parent);
-    moveTarget.value = null;
-    toast.success("已移动笔记");
-  } catch (error) {
-    moveError.value = `移动失败：${errorMessage(error)}`;
-  } finally {
-    moving.value = false;
-  }
-}
-
 function startDelete(note: NoteSummary) {
   menu.value = null;
   deleteTarget.value = note;
@@ -826,6 +782,19 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
       </div>
       <div class="pane-actions">
         <button
+          v-if="
+            workspace.configured && !['trash', 'recovery', 'search'].includes(workspace.viewMode)
+          "
+          type="button"
+          class="icon-btn"
+          title="批量移动笔记"
+          aria-label="批量移动笔记"
+          :aria-pressed="selectingNotes"
+          @click="selectingNotes ? stopSelecting() : (selectingNotes = true)"
+        >
+          <AppIcon name="check" />
+        </button>
+        <button
           class="icon-btn"
           :disabled="!workspace.configured || workspace.notesLoading"
           title="刷新工作区"
@@ -894,6 +863,24 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
       </div>
     </div>
 
+    <div v-if="workspace.configured" class="index-row">
+      <button
+        class="link-btn"
+        type="button"
+        :disabled="session.exitLocked"
+        @click="screenshotOpen = true"
+      >
+        搜索截图文字
+      </button>
+      <ScreenshotSearch
+        v-if="screenshotOpen && workspace.currentWorkspaceId && workspace.root"
+        :workspace-id="workspace.currentWorkspaceId"
+        :root="workspace.root"
+        :initial-query="searchInput"
+        @open="openScreenshot"
+        @close="screenshotOpen = false"
+      />
+    </div>
     <div v-if="workspace.viewMode === 'search' && !invalidSearch" class="index-row">
       <button class="link-btn" type="button" :disabled="rebuilding" @click="rebuildIndex">
         {{ rebuilding ? "重建中…" : "重建搜索索引" }}
@@ -1032,8 +1019,30 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
     </div>
 
     <div v-else class="pane-scroll">
+      <div v-if="selectingNotes" class="batch-actions">
+        <button type="button" class="btn" @click="stopSelecting">取消</button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="!batchPaths.length"
+          @click="organize('move', batchPaths)"
+        >
+          移动所选（{{ batchPaths.length }}）
+        </button>
+      </div>
       <ul class="note-list">
-        <li v-for="note in workspace.visibleNotes" :key="note.relativePath">
+        <li
+          v-for="note in workspace.visibleNotes"
+          :key="note.relativePath"
+          :class="{ 'batch-row': selectingNotes }"
+        >
+          <input
+            v-if="selectingNotes"
+            v-model="batchPaths"
+            type="checkbox"
+            :value="note.relativePath"
+            :aria-label="'选择 ' + note.relativePath"
+          />
           <button
             class="note-item"
             :class="{ active: note.relativePath === workspace.selectedPath }"
@@ -1057,8 +1066,12 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
       <button type="button" role="menuitem" @click="togglePin(menu.note)">
         {{ menu.note.pinned ? "取消置顶" : "置顶笔记" }}
       </button>
-      <button type="button" role="menuitem" @click="startRename(menu.note)">重命名</button>
-      <button type="button" role="menuitem" @click="startMove(menu.note)">移动到…</button>
+      <button type="button" role="menuitem" @click="organize('rename', [menu.note.relativePath])">
+        重命名
+      </button>
+      <button type="button" role="menuitem" @click="organize('move', [menu.note.relativePath])">
+        移动到…
+      </button>
       <button class="danger" type="button" role="menuitem" @click="startDelete(menu.note)">
         删除到回收站
       </button>
@@ -1162,41 +1175,12 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
       </template>
     </BaseDialog>
 
-    <PromptDialog
-      :open="renameTarget !== null"
-      title="重命名笔记"
-      label="新标题"
-      :initial="renameTarget?.title ?? ''"
-      confirm-text="重命名"
-      @confirm="submitRename"
-      @cancel="renameTarget = null"
+    <OrganizeDialog
+      v-if="organization"
+      :request="organization"
+      @close="organization = null"
+      @completed="stopSelecting"
     />
-
-    <BaseDialog :open="moveTarget !== null" title="移动笔记" width="420px" @close="cancelMove">
-      <label class="field">
-        <span>目标文件夹</span>
-        <select v-model="moveFolder" :disabled="moving">
-          <option v-for="folder in workspaceFolders" :key="folder.path" :value="folder.path">
-            {{ folder.label }}
-          </option>
-        </select>
-      </label>
-      <p v-if="moveError" class="field-error" role="alert">{{ moveError }}</p>
-      <p v-else class="field-hint">
-        自动调整本文的相对链接，图片文件留在原位置。目标有同名笔记时会停止移动。
-      </p>
-      <template #footer>
-        <button class="btn" type="button" :disabled="moving" @click="cancelMove">取消</button>
-        <button
-          class="btn btn-primary"
-          type="button"
-          :disabled="moving || moveFolder === moveTarget?.parent"
-          @click="submitMove"
-        >
-          {{ moving ? "正在移动…" : "移动" }}
-        </button>
-      </template>
-    </BaseDialog>
 
     <ConfirmDialog
       :open="deleteTarget !== null"
@@ -1211,6 +1195,19 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
 </template>
 
 <style scoped>
+.batch-actions,
+.batch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.batch-actions {
+  padding: 6px;
+}
+.batch-row .note-item {
+  min-width: 0;
+  flex: 1;
+}
 .note-list-pane {
   display: flex;
   min-width: 0;

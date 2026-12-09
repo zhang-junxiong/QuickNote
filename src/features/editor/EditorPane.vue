@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import BacklinksButton from "@/features/notes/BacklinksButton.vue";
+import DropAttachments from "./DropAttachments.vue";
 import ParagraphStyleSelect from "./ParagraphStyleSelect.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
@@ -233,7 +235,11 @@ const {
   // 附件写入必须跟随会话所属工作区与会话根，重定位后旧窗口不得写到新根。
   workspaceId: computed(() => session.workspaceId),
   workspaceRoot: computed(() => session.workspaceRoot),
-  canPickImages: () =>
+  canPickImages: canInsertFile,
+});
+
+function canInsertFile() {
+  return (
     Boolean(session.path && session.workspaceRoot && session.workspaceId) &&
     session.workspaceId === workspace.currentWorkspaceId &&
     session.workspaceRoot === workspace.root &&
@@ -244,8 +250,9 @@ const {
     !exportSnapshot.value &&
     !pendingLinkTarget.value &&
     !pendingOutboundLink.value &&
-    !saveAsSnapshot.value,
-});
+    !saveAsSnapshot.value
+  );
+}
 
 const title = computed(() => {
   if (!session.path) return "未选择笔记";
@@ -1700,6 +1707,16 @@ onBeforeUnmount(() => {
         <p v-else class="muted">从中间列表选择一篇笔记开始编辑</p>
       </div>
       <div class="editor-header-actions">
+        <BacklinksButton
+          v-if="
+            session.path &&
+            session.workspaceId === workspace.currentWorkspaceId &&
+            session.workspaceRoot === workspace.root &&
+            !session.loading
+          "
+          :key="'backlinks:' + editorDocumentKey"
+          :path="session.path"
+        />
         <NoteHistory
           v-if="
             session.path &&
@@ -2077,6 +2094,13 @@ onBeforeUnmount(() => {
       :error="saveAsError"
       @save="confirmSaveAs"
       @close="closeSaveAs"
+    />
+    <DropAttachments
+      :note-path="session.path"
+      :workspace-id="session.workspaceId"
+      :workspace-root="session.workspaceRoot"
+      :available="canInsertFile"
+      :capture="(point) => editor?.prepareInsertion(point) ?? null"
     />
     <DocumentExportDialog
       v-if="exportSnapshot"

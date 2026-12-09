@@ -154,7 +154,7 @@ fn copy_image(
     Ok((info_for(root, &target)?, owned))
 }
 
-fn persist_image_copy(
+pub(crate) fn persist_image_copy(
     dir: &Path,
     target: &Path,
     mut source: impl Read,
@@ -194,7 +194,7 @@ struct ImageStamp {
     digest: [u8; 32],
 }
 
-struct OwnedImage {
+pub(crate) struct OwnedImage {
     name: std::ffi::OsString,
     stamp: ImageStamp,
 }
@@ -203,6 +203,12 @@ pub struct ImageImportBatch {
     pub assets: Vec<AssetInfo>,
     directory: String,
     owned: Vec<OwnedImage>,
+}
+
+impl OwnedImage {
+    pub(crate) fn discard(self, directory: &Path) -> std::io::Result<()> {
+        discard_image(&directory.join(self.name), &self.stamp)
+    }
 }
 
 impl ImageImportBatch {

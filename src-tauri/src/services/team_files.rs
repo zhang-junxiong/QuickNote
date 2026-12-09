@@ -259,7 +259,7 @@ fn limit_error() -> AppError {
     AppError::invalid_argument("团队同步的文件、目录或内容超出上限")
 }
 
-fn attachment_path(note: &str, target: &str) -> Option<String> {
+pub(super) fn attachment_path(note: &str, target: &str) -> Option<String> {
     // A literal fragment follows the path, while an encoded percent-23
     // remains part of the actual filename.
     let encoded = target.split_once('#').map_or(target, |(path, _)| path);
@@ -288,7 +288,7 @@ fn attachment_path(note: &str, target: &str) -> Option<String> {
 }
 
 /// Collect parsed Markdown links and supported image tags, skipping literal code and other HTML.
-fn visit_links(
+pub(super) fn visit_links(
     source: &str,
     mut visit: impl FnMut(&str) -> Result<(), AppError>,
 ) -> Result<(), AppError> {
@@ -319,6 +319,34 @@ mod tests {
             .join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
         fs::create_dir_all(destination.parent().unwrap()).unwrap();
         fs::write(destination, bytes).unwrap();
+    }
+
+    #[test]
+    fn dropped_attachments_and_portable_export_keep_team_scope() {
+        let (_workspace, root) = workspace();
+        let external = tempfile::tempdir().unwrap();
+        put(&root, "驱动/会议.md", b"draft");
+        put(&root, "驱动/同名.xlsx", b"unrelated existing sheet");
+        put(&root, "其他/无关.pdf", b"do not sync");
+        let outside = external.path().join("同名.xlsx");
+        fs::write(&outside, b"shared sheet").unwrap();
+        let picked = [outside];
+        let note = "驱动/会议.md";
+        let plan = super::super::note_files::preview(&root, note, &picked, None).unwrap();
+        let relative = &plan.files[0].relative_path;
+        super::super::note_files::apply(&root, note, &picked, None, &plan).unwrap();
+        let md = &plan.files[0].markdown;
+        fs::write(root.path().join(note), md).unwrap();
+        let pack = super::super::portable_note::prepare(&root, note, md, md).unwrap();
+        assert_eq!(pack.preview.attachments, std::slice::from_ref(relative));
+        pack.write(&root.path().join("单篇导出.zip")).unwrap();
+        let mine = collect_local(&root, &BTreeMap::new()).unwrap();
+        assert_eq!(mine.len(), 2);
+        assert_eq!(&mine[note], md.as_bytes());
+        assert_eq!(&mine[relative], b"shared sheet");
+        assert!(!mine.contains_key("其他/无关.pdf"));
+        assert!(!mine.contains_key("单篇导出.zip"));
+        assert!(!mine.contains_key("驱动/同名.xlsx"));
     }
 
     #[test]

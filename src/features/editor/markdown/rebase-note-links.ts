@@ -48,7 +48,11 @@ function relativeFrom(parent: string[], target: string[]) {
 }
 
 /** Rebase links and images when saving a copy in a different directory. */
-export function rebaseNoteLinks(markdown: string, sourceNote: string, targetParent: string): string {
+export function rebaseNoteLinks(
+  markdown: string,
+  sourceNote: string,
+  targetParent: string,
+): string {
   return rebaseLinks(markdown, sourceNote, targetParent, false).content;
 }
 
@@ -57,22 +61,39 @@ export function rebaseMovedNoteLinks(markdown: string, sourceNote: string, targe
   return rebaseLinks(markdown, sourceNote, targetParent, true);
 }
 
+export interface OrganizationLinks {
+  resolveNote(path: string, infer: boolean): string | undefined;
+  remap(path: string): string;
+  reference?(path: string): void;
+}
+
+export function organizeLinks(
+  markdown: string,
+  source: string,
+  destination: string,
+  links: OrganizationLinks,
+) {
+  return rebaseLinks(markdown, source, directory(destination).join("/"), true, links).content;
+}
+
 function rebaseLinks(
   markdown: string,
   sourceNote: string,
   targetParent: string,
   moving: boolean,
+  links?: OrganizationLinks,
 ) {
   const sourceParent = directory(sourceNote);
   const dest = targetParent ? targetParent.split("/") : [];
   let rewriteExtensionlessSelfLinks = false;
-  if (sourceParent.join("/").toLowerCase() === targetParent.toLowerCase()) {
+  const sameParent = sourceParent.join("/").toLowerCase() === targetParent.toLowerCase();
+  if (!links && sameParent) {
     return { content: markdown, rewriteExtensionlessSelfLinks };
   }
   const sourcePath = sourceNote.toLowerCase();
   const sourceStem = sourcePath.replace(/\.(?:md|markdown)$/, "");
 
-  function rebaseDestination(url: string, inferSelf = false) {
+  function rebaseDestination(url: string, inferSelf = false, referenced = inferSelf) {
     const boundary = url.search(/[?#]/);
     const path = boundary < 0 ? url : url.slice(0, boundary);
     if (!path || isAbsoluteDestination(path)) return null;
@@ -80,6 +101,21 @@ function rebaseLinks(
     const trailingSlash = path.endsWith("/");
     const resolved = resolveWorkspaceRelativePath(sourceNote, path.replace(/\/$/, ""));
     if (resolved) {
+      if (links) {
+        const inferred =
+          !trailingSlash &&
+          inferSelf &&
+          resolveWorkspaceDocumentLink(sourceNote, url)?.inferMarkdownExtension;
+        const known = trailingSlash ? undefined : links.resolveNote(resolved, !!inferred);
+        if (known && referenced) links.reference?.(known);
+        const oldTarget = known ?? resolved;
+        const newTarget = links.remap(oldTarget);
+        if (sameParent && newTarget === oldTarget) return null;
+        const oldRelative = relativeFrom(sourceParent, oldTarget.split("/"));
+        const newRelative = relativeFrom(dest, newTarget.split("/"));
+        if (oldRelative === newRelative && !(inferred && known && !sameParent)) return null;
+        return (newRelative || ".") + (trailingSlash ? "/" : "") + suffix;
+      }
       if (moving && !trailingSlash) {
         const resolvedPath = resolved.toLowerCase();
         const inferredSelf =
@@ -96,18 +132,21 @@ function rebaseLinks(
     }
     // Keep an unresolved relative target anchored to the original directory, too.
     // In particular, a path escaping the source must not become local at another depth.
+    if (sameParent) return null;
     const sourcePrefix = relativeFrom(dest, sourceParent);
     return [sourcePrefix, path].filter(Boolean).join("/") + suffix;
   }
 
   const tree = quicknoteMarkdownParser.parse(markdown);
   const imageReferences = new Set<string>();
+  const textReferences = new Set<string>();
+  const seenDefinitions = new Set<string>();
   if (moving) {
     tree.iterate({
       enter({ name, node }) {
-        if (name !== "Image" || node.getChild("URL")) return;
+        if ((name !== "Image" && !(links && name === "Link")) || node.getChild("URL")) return;
         const key = linkReferenceKey(node, (from, to) => markdown.slice(from, to));
-        if (key) imageReferences.add(key);
+        if (key) (name === "Image" ? imageReferences : textReferences).add(key);
       },
     });
   }
@@ -132,16 +171,17 @@ function rebaseLinks(
       const parent = node.parent;
       if (name !== "URL" || !parent || !destinations.has(parent.name)) return;
       const label = parent.name === "LinkReference" ? parent.getChild("LinkLabel") : null;
+      const key = label && referenceKey(markdown.slice(label.from + 1, label.to - 1));
+      const textDefinition = !!key && textReferences.has(key) && !seenDefinitions.has(key);
+      if (key) seenDefinitions.add(key);
       const inferSelf =
-        parent.name === "Link" ||
-        (label !== null &&
-          !imageReferences.has(referenceKey(markdown.slice(label.from + 1, label.to - 1))));
+        parent.name === "Link" || (!!key && (!imageReferences.has(key) || textDefinition));
       const raw = markdown.slice(node.from, node.to);
       const brackets = raw.startsWith("<") && raw.endsWith(">");
       // Markdown entity and backslash decoding precede URL parsing. Keep percent
       // escapes intact so %23 is still a path character, separate from a fragment.
       const url = unescape(brackets ? raw.slice(1, -1) : raw);
-      const rebased = rebaseDestination(url, inferSelf);
+      const rebased = rebaseDestination(url, inferSelf, parent.name === "Link" || textDefinition);
       if (rebased === null) return;
       const insert = encodeDestinationSyntax(rebased);
       replacements.push({

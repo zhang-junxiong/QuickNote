@@ -189,7 +189,7 @@ pub(crate) fn visit_asset_links<E>(
     options: Options,
     mut visit: impl FnMut(AssetLink<'_>) -> Result<(), E>,
 ) -> Result<(), E> {
-    visit_links(content, options, false, |link, _| visit(link))
+    visit_links(content, options, false, |link, _, _| visit(link))
 }
 
 /// Image path replacements and ranges of actual inline links for external import.
@@ -200,7 +200,7 @@ pub(crate) fn import_sources(
     let mut images = Vec::new();
     let mut inline_links = Vec::new();
     let Ok::<(), std::convert::Infallible>(()) =
-        visit_links(content, options, true, |link, inline| {
+        visit_links(content, options, true, |link, inline, _| {
             match link {
                 AssetLink::Image(image) => images.push(image),
                 AssetLink::Markdown(_) => inline_links.extend(inline),
@@ -210,11 +210,32 @@ pub(crate) fn import_sources(
     (images, inline_links)
 }
 
+/// All rendered image occurrences, including references and validated HTML images.
+pub(crate) fn image_occurrences(content: &str) -> Vec<ImageSource> {
+    let mut images = Vec::new();
+    let Ok::<(), std::convert::Infallible>(()) = visit_links(
+        content,
+        Options::ENABLE_GFM | Options::ENABLE_TABLES,
+        false,
+        |link, _, occurrence| {
+            if let Some(range) = occurrence {
+                let url = match link {
+                    AssetLink::Markdown(url) => url.to_owned(),
+                    AssetLink::Image(source) => source.url,
+                };
+                images.push(ImageSource { range, url });
+            }
+            Ok(())
+        },
+    );
+    images
+}
+
 fn visit_links<E>(
     content: &str,
     options: Options,
     for_import: bool,
-    mut visit: impl FnMut(AssetLink<'_>, Option<Range<usize>>) -> Result<(), E>,
+    mut visit: impl FnMut(AssetLink<'_>, Option<Range<usize>>, Option<Range<usize>>) -> Result<(), E>,
 ) -> Result<(), E> {
     let mut masked = None;
     let mut standalone = Vec::new();
@@ -265,15 +286,20 @@ fn visit_links<E>(
                                 definition.span.clone(),
                                 &definition.dest,
                             ) {
-                                visit(AssetLink::Image(image), None)?;
+                                visit(AssetLink::Image(image), None, None)?;
                             }
                         }
                     }
                 }
                 // A masked tag is never a genuine Markdown destination, even after `](`.
                 if !dest_url.contains(IMAGE_MARKER) {
-                    let inline = (importable && link_type == LinkType::Inline).then_some(range);
-                    visit(AssetLink::Markdown(dest_url.as_ref()), inline)?;
+                    let inline =
+                        (importable && link_type == LinkType::Inline).then(|| range.clone());
+                    visit(
+                        AssetLink::Markdown(dest_url.as_ref()),
+                        inline,
+                        (is_image && image_depth == 0).then_some(range),
+                    )?;
                 }
                 literal_depth += 1;
                 image_depth += usize::from(is_image);
@@ -288,7 +314,7 @@ fn visit_links<E>(
             }
             Event::InlineHtml(_) if literal_depth == 0 => {
                 if let Some(image) = parse_tag(&content[range.clone()], range.start) {
-                    visit(AssetLink::Image(image), None)?;
+                    visit(AssetLink::Image(image), None, Some(range))?;
                 }
             }
             Event::Text(_) if literal_depth == 0 => {
@@ -298,7 +324,7 @@ fn visit_links<E>(
                 {
                     let (tag, image) = standalone.next().expect("checked candidate");
                     if tag.start >= range.start {
-                        visit(AssetLink::Image(image), None)?;
+                        visit(AssetLink::Image(image), None, Some(tag))?;
                     }
                 }
             }
