@@ -35,7 +35,7 @@
 - 侧栏的「待办事项」汇总工作区未完成的任务。可以按文件夹或关键词筛选、保存筛选，点击结果回到原文，勾选后写回对应的 Markdown 行。
 - 点击「今日笔记」打开当天的工作计划。每日笔记设置可选择保存目录，也可让快记按时间追加到当天的笔记。
 - 在「导出」中选择「预览 Markdown 便携包（ZIP）」可查看本篇用到的本地附件和缺失链接。需要同事在 Word 中继续编辑时，选择「导出 Word (.docx)」。
-- 笔记列表中的「搜索截图文字」可在本机查找笔记引用的 PNG/JPEG，点击结果会定位到原笔记中的图片。需要在 Windows 的 Program Files 中安装 Tesseract OCR 以及简体中文、繁体中文或英语语言包。识别结果在当前进程中按工作区缓存。
+- 笔记列表中的「搜索截图文字」可在本机查找笔记引用的 PNG/JPEG，点击结果会定位到原笔记中的图片。此版本的 Windows 安装包内置 Tesseract OCR 和简体中文、英文模型。图片识别在本机完成，可断网使用。识别结果在当前进程中按工作区缓存。
 
 **快速记录**
 
@@ -74,6 +74,7 @@
 - Rust 稳定版，使用 Windows x64 MSVC 工具链（`x86_64-pc-windows-msvc`）。
 - Visual Studio 2022 Build Tools，在安装器中选择「使用 C++ 的桌面开发」，包含 MSVC x64/x86 编译工具及 Windows 10 或 11 SDK。
 - Microsoft Edge WebView2 Runtime 和 Git for Windows。
+- 制作 Windows 安装包还需要 Python 3，用于离线校验随源码提供的 OCR 引擎、语言模型和许可文件。安装 QuickNote 的用户无需安装 Python。第三方许可在安装目录的 `ocr/licenses/` 中。
 
 ```powershell
 npm.cmd ci

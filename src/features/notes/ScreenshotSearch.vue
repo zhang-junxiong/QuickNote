@@ -19,6 +19,7 @@ type Page = {
   skipped: number;
   scanIncomplete: boolean;
   languages: string;
+  bundled: boolean;
 };
 const emit = defineEmits<{ close: []; open: [hit: Hit] }>();
 const query = ref(props.initialQuery);
@@ -70,7 +71,18 @@ async function search() {
       checked.value += page.checked;
       skipped.value += page.skipped;
       partial.value ||= page.scanIncomplete;
-      languages.value = page.languages;
+      const names: Record<string, string> = {
+        chi_sim: "简体中文",
+        chi_tra: "繁体中文",
+        eng: "英文",
+      };
+      languages.value = [
+        page.bundled ? "内置 OCR" : "系统 OCR",
+        page.languages
+          .split("+")
+          .map((id) => names[id] ?? id)
+          .join("、"),
+      ].join(" · ");
       cursor = page.next;
     } while (cursor);
   } catch (cause) {
@@ -94,7 +106,7 @@ async function search() {
       <button class="btn btn-primary" type="submit" :disabled="busy || !query.trim()">搜索</button>
       <button v-if="busy" class="btn" type="button" @click="stop">停止</button>
     </form>
-    <p class="muted">在本机识别当前工作区笔记引用的 PNG 和 JPEG。识别需要 Tesseract OCR。</p>
+    <p class="muted">在本机离线识别笔记引用的 PNG 和 JPEG。安装版已内置简体中文、英文识别。</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="searched && !error" aria-live="polite">
       {{ busy ? "正在识别…" : partial ? "部分结果" : "搜索完成" }} · 已检查

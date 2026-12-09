@@ -1,0 +1,7 @@
+QuickNote offline optical character recognition
+Tesseract 5.5.5 and English/Simplified Chinese tessdata_fast 4.1.0: Apache-2.0.
+Leptonica 1.87.0, libpng 1.6.59, zlib 1.4 and libjpeg-turbo 3.2.1 are
+statically linked into the Windows x64 executable. This software is based
+in part on the work of the Independent JPEG Group.
+The bundled engine is compiled from unmodified upstream source with the
+Microsoft Visual C++ compiler. See the accompanying component licenses.

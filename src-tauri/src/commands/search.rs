@@ -1,4 +1,4 @@
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::domain::dto::{SearchHit, SearchOptions};
 use crate::domain::error::AppError;
@@ -45,8 +45,17 @@ pub async fn screenshot_search(
     }
     let scope = state.workspace_scope_for(Some(&workspace_id))?;
     super::notes::ensure_expected_root(scope.root.path(), Some(&expected_workspace_root))?;
+    let resources = window.path().resource_dir().map_err(|cause| {
+        AppError::internal("无法定位 QuickNote 的安装目录").with_details(cause.to_string())
+    })?;
     run_blocking("screenshot_search", move || {
-        crate::services::screenshot_search::search(&scope.root, &scope.id, &query, cursor)
+        crate::services::screenshot_search::search(
+            &resources,
+            &scope.root,
+            &scope.id,
+            &query,
+            cursor,
+        )
     })
     .await
 }

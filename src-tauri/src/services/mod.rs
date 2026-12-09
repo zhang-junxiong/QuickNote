@@ -15,6 +15,7 @@ pub mod note_history;
 pub(crate) mod note_images;
 pub(crate) mod note_templates;
 pub mod notes;
+mod ocr_engine;
 pub mod open_files;
 pub(crate) mod portable_note;
 pub mod recovery;

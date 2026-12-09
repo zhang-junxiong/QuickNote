@@ -1,23 +1,19 @@
 use std::collections::VecDeque;
-use std::fs;
-use std::io::Cursor;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::ocr_engine::Engine;
 use crate::domain::dto::SearchContentMatch;
-use crate::domain::error::AppError;
+use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::paths::WorkspaceRoot;
 use crate::security::assets::{prepare_workspace_attachment, read_raster, MAX_IMAGE_BYTES};
 use crate::services::{note_images, notes, wiki_model, workspace};
 
 const BATCH_NOTES: usize = 20;
 const BATCH_IMAGES: usize = 5;
-const MAX_TEXT: usize = 128 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,94 +40,7 @@ pub struct SearchPage {
     skipped: usize,
     scan_incomplete: bool,
     languages: String,
-}
-
-struct Engine {
-    exe: PathBuf,
-    languages: String,
-}
-
-impl Engine {
-    fn find() -> Result<Self, AppError> {
-        for directory in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
-            .iter()
-            .filter_map(std::env::var_os)
-        {
-            let home = PathBuf::from(directory).join("Tesseract-OCR");
-            let exe = home.join("tesseract.exe");
-            if !exe.is_absolute() || !exe.is_file() {
-                continue;
-            }
-            let languages = ["chi_sim", "chi_tra", "eng"]
-                .into_iter()
-                .filter(|lang| {
-                    home.join("tessdata")
-                        .join(format!("{lang}.traineddata"))
-                        .is_file()
-                })
-                .collect::<Vec<_>>()
-                .join("+");
-            if !languages.is_empty() {
-                return Ok(Self { exe, languages });
-            }
-        }
-        Err(AppError::invalid_argument(
-            "请先在 Windows 的 Program Files 中安装 Tesseract OCR 和中文或英文语言包，然后重试。",
-        ))
-    }
-
-    fn read(&self, bytes: &[u8]) -> Result<String, AppError> {
-        let reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-        let (w, h) = reader
-            .into_dimensions()
-            .map_err(|_| AppError::invalid_argument("无法读取截图尺寸"))?;
-        if u64::from(w) * u64::from(h) > 25_000_000 {
-            return Err(AppError::invalid_argument("截图超过 2500 万像素"));
-        }
-        let dir = tempfile::tempdir()?;
-        let input = dir.path().join("image");
-        let output = dir.path().join("result");
-        fs::write(&input, bytes)?;
-        let mut command = Command::new(&self.exe);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let mut child = command
-            .arg(input)
-            .arg(&output)
-            .arg("--tessdata-dir")
-            .arg(self.exe.with_file_name("tessdata"))
-            .args(["-l", &self.languages, "--psm", "11"])
-            .env("OMP_THREAD_LIMIT", "2")
-            .current_dir(dir.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let start = Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => break,
-                Ok(Some(_)) => return Err(AppError::invalid_argument("本地 OCR 引擎未能读取截图")),
-                Ok(None) if start.elapsed() < Duration::from_secs(15) => {
-                    std::thread::sleep(Duration::from_millis(35))
-                }
-                result => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    result?;
-                    return Err(AppError::invalid_argument("截图识别超时"));
-                }
-            }
-        }
-        let path = output.with_extension("txt");
-        if fs::metadata(&path)?.len() > MAX_TEXT as u64 {
-            return Err(AppError::invalid_argument("截图识别文字过多"));
-        }
-        Ok(fs::read_to_string(path)?)
-    }
+    bundled: bool,
 }
 
 struct CachedText {
@@ -218,15 +127,18 @@ fn screenshot_path(note: &str, href: &str) -> Option<String> {
 }
 
 pub fn search(
+    resource_dir: &Path,
     root: &WorkspaceRoot,
     id: &str,
     query: &str,
     cursor: Option<SearchCursor>,
 ) -> Result<SearchPage, AppError> {
-    let engine = Engine::find()?;
-    search_with(root, query, cursor, &engine.languages, |note, image| {
+    let engine = Engine::find(resource_dir, root.path())?;
+    let mut page = search_with(root, query, cursor, &engine.languages, |note, image| {
         recognize(root, id, note, image, &engine)
-    })
+    })?;
+    page.bundled = engine.bundled;
+    Ok(page)
 }
 
 fn search_with(
@@ -289,9 +201,13 @@ fn search_with(
                 return Ok(page);
             }
             attempts += 1;
-            let Ok(text) = recognize(&path, &relative) else {
-                page.skipped += 1;
-                continue;
+            let text = match recognize(&path, &relative) {
+                Ok(text) => text,
+                Err(error) if error.code == ErrorCode::OcrEngineUnavailable => return Err(error),
+                Err(_) => {
+                    page.skipped += 1;
+                    continue;
+                }
             };
             page.checked += 1;
             if let Some(line) = text
@@ -319,6 +235,7 @@ fn search_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     #[test]
     fn original_image_ranges_utf16_and_safe_paths() {
         let dir = tempfile::tempdir().unwrap();
@@ -335,6 +252,20 @@ mod tests {
         assert_eq!(page.hits[0].content_match.from, 3);
         assert_eq!(page.hits[0].content_match.text, "![结果][ref]");
         assert!(page.hits[1].content_match.text.starts_with("<img"));
+    }
+
+    #[test]
+    fn an_unusable_engine_reaches_the_search_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = WorkspaceRoot::new(dir.path()).unwrap();
+        fs::write(dir.path().join("note.md"), "![image](screenshot.png)").unwrap();
+        let result = search_with(&root, "test", None, "eng", |_, _| {
+            Err(AppError::new(
+                ErrorCode::OcrEngineUnavailable,
+                "请修复 OCR 安装",
+            ))
+        });
+        assert!(matches!(result, Err(error) if error.code == ErrorCode::OcrEngineUnavailable));
     }
 
     #[test]
