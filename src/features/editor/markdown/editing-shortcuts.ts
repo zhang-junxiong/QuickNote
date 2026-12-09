@@ -329,6 +329,35 @@ function getListLine(state: EditorState, number: number, tree = syntaxTree(state
   return { line, indent, range, item, marker, bodyStart };
 }
 
+function removeListMarkers(state: EditorState, entries: ReturnType<typeof getListLine>[]) {
+  const selected = new Set(entries.map(({ line }) => line.number));
+  const changes: ChangeSpec[] = [];
+  const separators = new Set<number>();
+  for (const { line, range, bodyStart, item } of entries) {
+    changes.push({ from: range.from, to: bodyStart });
+    if (!item) continue;
+    // Without a blank line, the new paragraph can become the preceding item's
+    // lazy continuation, or swallow a following item whose number is not 1.
+    if (
+      line.number > 1 &&
+      !selected.has(line.number - 1) &&
+      state.doc.line(line.number - 1).text.trim()
+    ) {
+      separators.add(line.number);
+    }
+    const following = item.nextSibling ?? item.parent?.nextSibling;
+    if (following) {
+      const next = state.doc.lineAt(following.from).number;
+      if (!selected.has(next) && state.doc.line(next - 1).text.trim()) separators.add(next);
+    }
+  }
+  // Insert the leading separator before an edit at the same position.
+  return [
+    ...Array.from(separators, (n) => ({ from: state.doc.line(n).from, insert: "\n" })),
+    ...changes,
+  ];
+}
+
 function toggleList(ordered: boolean): Command {
   return (view) => {
     const { state } = view;
@@ -348,15 +377,15 @@ function toggleList(ordered: boolean): Command {
       );
     const isOrdered = (marker: string) => /^[0-9]/.test(marker);
     const remove = entries.every(({ marker }) => Boolean(marker) && isOrdered(marker) === ordered);
+    if (remove) {
+      dispatchLineChanges(view, removeListMarkers(state, entries));
+      return true;
+    }
     const changes: ChangeSpec[] = [];
     const indentShifts = new Map<number, number>();
     const numbering = new Map<number, { next: number; delimiter: string }>();
     let previous = 0;
     for (const { line, indent, range, item, marker, bodyStart } of entries) {
-      if (remove) {
-        changes.push({ from: range.from, to: bodyStart });
-        continue;
-      }
       if (marker && isOrdered(marker) === ordered) {
         if (ordered) {
           numbering.set(indent.length, {

@@ -72,30 +72,53 @@ const completeTableHeader: Command = (view) => {
   return true;
 };
 
-function breakProse(separator: string): Command {
+function breakProse(separator: string, listParagraphsOnly = false): Command {
   return (view) => {
     const { state } = view;
     if (state.readOnly || view.compositionStarted) return false;
     const tree = syntaxTree(state);
-    const inParagraph = state.selection.ranges.every((range) =>
-      ([1, -1] as const).some((side) => {
+    const breaks = new Map<number, string>();
+    for (const range of state.selection.ranges) {
+      for (const side of [1, -1] as const) {
         let node = tree.resolveInner(range.from, side);
         while (node.parent && node.name !== "Paragraph") node = node.parent;
-        return node.name === "Paragraph" && range.to <= node.to && node.parent?.name === "Document";
-      }),
-    );
-    if (!inParagraph) return false;
+        if (node.name !== "Paragraph" || range.to > node.to) continue;
+        if (!listParagraphsOnly && node.parent?.name === "Document") {
+          breaks.set(range.from, separator);
+          break;
+        }
+        // Enter in a separate paragraph within an item must keep its content
+        // column. Continuing a list marker here would renumber later siblings.
+        const first = state.doc.lineAt(node.from);
+        if (
+          node.parent?.name === "ListItem" &&
+          state.doc.lineAt(node.parent.from).number < first.number
+        ) {
+          const indent = state.sliceDoc(first.from, node.from);
+          if (/^[ \t]+$/.test(indent)) {
+            breaks.set(range.from, separator + indent);
+            break;
+          }
+        }
+      }
+      if (!breaks.has(range.from)) return false;
+    }
     view.dispatch({
-      ...state.changeByRange((range) => ({
-        changes: { from: range.from, to: range.to, insert: separator },
-        range: EditorSelection.cursor(range.from + separator.length),
-      })),
+      ...state.changeByRange((range) => {
+        const insert = breaks.get(range.from)!;
+        return {
+          changes: { from: range.from, to: range.to, insert },
+          range: EditorSelection.cursor(range.from + insert.length),
+        };
+      }),
       scrollIntoView: true,
       userEvent: "input",
     });
     return true;
   };
 }
+
+export const sourceListParagraphBreak: KeyBinding = { key: "Enter", run: breakProse("\n", true) };
 
 export const inlineParagraphKeys: readonly KeyBinding[] = [
   { key: "Enter", run: completeCodeFence },

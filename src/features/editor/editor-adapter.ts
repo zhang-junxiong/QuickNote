@@ -144,8 +144,9 @@ import { selectionShortcuts } from "./markdown/selection-commands";
 import { deleteCurrentLine } from "./markdown/delete-current-line";
 import { structuralEditorShortcut } from "./markdown/structural-shortcuts";
 import { styleDeletionChanges, styleDeletionScopeAt, styleScopeAt } from "./markdown/style-scope";
-import { inlineParagraphKeys } from "./markdown/paragraph-break";
+import { inlineParagraphKeys, sourceListParagraphBreak } from "./markdown/paragraph-break";
 import { continueOrderedTask } from "./markdown/ordered-task-enter";
+import { exitEmptyListOnEnter } from "./markdown/empty-list-enter";
 import { markdownBlockDrag } from "./markdown/block-drag";
 import {
   deleteMarkdownBlocks,
@@ -596,7 +597,9 @@ export function createEditorExtensions(options: EditorStateOptions = {}): Extens
         },
       }),
     ),
-    Prec.highest(keymap.of([{ key: "Enter", run: continueOrderedTask }])),
+    Prec.highest(
+      keymap.of([{ key: "Enter", run: continueOrderedTask }, { any: exitEmptyListOnEnter }]),
+    ),
     keymap.of([
       ...markdownEditingShortcuts,
       { key: "Mod-Shift-m", run: insertFormulaBlock },
@@ -1282,7 +1285,7 @@ export function createCodeMirrorAdapter({
           inlineBlockKeys,
           markdownBlockDrag,
         ]
-      : [placeholder("开始记录…")];
+      : [placeholder("开始记录…"), Prec.highest(keymap.of([sourceListParagraphBreak]))];
 
   const pairExtensions = () =>
     editorAutoPair({

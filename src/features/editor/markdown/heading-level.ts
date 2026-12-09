@@ -166,14 +166,34 @@ function adjustSetext(state: EditorState, node: SyntaxNode, level: number): Chan
   return [erase];
 }
 
-function paragraphStart(tree: Tree, line: Line, caret: boolean) {
+function paragraphStart(state: EditorState, tree: Tree, line: Line, caret: boolean) {
   const indent = /^[ \t]*/.exec(line.text)![0];
-  if (!/^ {0,3}$/.test(indent)) return null;
   const from = line.from + indent.length;
   let node: SyntaxNode | null = tree.resolveInner(from, 1);
-  if (from === line.to) return caret && node.name === "Document" ? from : null;
+  if (from === line.to) {
+    if (!caret) return null;
+    if (node.name === "Document" && /^ {0,3}$/.test(indent)) return from;
+    // A blank line has no paragraph node yet. Check where an ATX marker
+    // would actually land, including at the content column of a nested item.
+    const probe = quicknoteMarkdownParser.parse(
+      state.sliceDoc(0, from) + "# " + state.sliceDoc(from),
+    );
+    const mark = probe.resolveInner(from, 1);
+    return mark.name === "HeaderMark" &&
+      mark.parent?.name === "ATXHeading1" &&
+      ["Document", "ListItem"].includes(mark.parent.parent?.name ?? "")
+      ? from
+      : null;
+  }
   while (node && node.name !== "Paragraph") node = node.parent;
-  if (node?.parent?.name !== "Document") return null;
+  if (!node) return null;
+  if (node.parent?.name === "Document") {
+    if (!/^ {0,3}$/.test(indent)) return null;
+  } else if (
+    node.parent?.name !== "ListItem" ||
+    state.doc.lineAt(node.parent.from).number === line.number
+  )
+    return null;
   if (line.from <= node.from && node.to <= line.to) return from;
   // ATX headings end at the physical newline. Both ends of the line must
   // therefore fall outside any inline construct shared with another line.
@@ -234,7 +254,7 @@ export function adjustHeadingLevels(
         if (edit.body.trim()) demoted.set(edit.node.from, edit);
       }
     } else if (paragraphLevel > 0 && !protectedMarker.test(line.text)) {
-      const from = paragraphStart(tree, line, carets.has(number));
+      const from = paragraphStart(state, tree, line, carets.has(number));
       if (from !== null) changes.push(...createAtx(state, from, paragraphLevel));
     }
   }

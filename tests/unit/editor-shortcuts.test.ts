@@ -1433,6 +1433,110 @@ describe("Markdown 编辑快捷键", () => {
     expect(adapter.getValue()).toBe("- 甲\n- 乙");
   });
 
+  it.each(["inline", "source"] as const)(
+    "%s 取消末项编号后，新段可以先输入再设 H1 至 H6",
+    (mode) => {
+      const source = "1. 保留条目\n2. 取消编号";
+      const { adapter, view } = open(source, mode);
+      adapter.setSelection(source.length);
+      expect(adapter.runCommand("orderedList")).toBe(true);
+      expect(adapter.getValue()).toBe("1. 保留条目\n\n取消编号");
+      press(view, "Enter", false, false);
+      adapter.insertText("新标题");
+      const paragraph = adapter.getValue();
+      for (let level = 1; level <= 6; level++) {
+        expect(press(view, String(level))).toBe(true);
+        expect(adapter.getValue()).toBe(paragraph.replace("新标题", "#".repeat(level) + " 新标题"));
+        const heading = ensureSyntaxTree(view.state, view.state.doc.length, 100)?.topNode.lastChild;
+        expect(heading?.name).toBe("ATXHeading" + level);
+        adapter.undo();
+        expect(adapter.getValue()).toBe(paragraph);
+      }
+    },
+  );
+
+  it("取消中间的有序条目时保留两端列表与选区", () => {
+    const source = "1. 甲\n2. 乙\n3. 丙\n4. 丁";
+    const { adapter, view } = open(source);
+    adapter.setSelection(source.indexOf("丙") + 1, source.indexOf("乙"));
+    press(view, "{", true);
+    expect(adapter.getValue()).toBe("1. 甲\n\n乙\n丙\n\n4. 丁");
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
+      "乙\n丙",
+    );
+    adapter.undo();
+    expect(adapter.getValue()).toBe(source);
+  });
+
+  it("取消嵌套条目后可将同级续段设为标题，保留父项和后续编号", () => {
+    const source = "10. 父项\n    1. 子项\n    2. 后项";
+    const { adapter, view } = open(source);
+    adapter.setSelection(source.indexOf("子项") + 2);
+    press(view, "{", true);
+    press(view, "Enter", false, false);
+    adapter.insertText("小节");
+    press(view, "2");
+    expect(adapter.getValue()).toContain("    ## 小节");
+    const tree = ensureSyntaxTree(view.state, view.state.doc.length, 100)!;
+    expect(tree.toString()).toContain("ATXHeading2(HeaderMark)");
+    expect(adapter.getValue().endsWith("\n    2. 后项")).toBe(true);
+  });
+
+  it("已有笔记中未留空行的列表续段可单独设为标题", () => {
+    const source = "1. 原条目\n已取消的编号\n下一节";
+    const { adapter, view } = open(source);
+    adapter.setSelection(source.length);
+    press(view, "1");
+    expect(adapter.getValue()).toBe("1. 原条目\n已取消的编号\n# 下一节");
+    adapter.undo();
+    expect(adapter.getValue()).toBe(source);
+  });
+
+  it.each(["inline", "source"] as const)("%s 嵌套正文换段不重编父级的后续编号", (mode) => {
+    const source = "1. 父项\n   5. 前项\n   6. 取消编号\n   7. 后项\n2. 下一父项";
+    const { adapter, view } = open(source, mode);
+    adapter.setSelection(source.indexOf("取消编号") + 4);
+    press(view, "{", true);
+    press(view, "Enter", false, false);
+    adapter.insertText("章节");
+    press(view, "1");
+    const separator = mode === "inline" ? "\n\n" : "\n";
+    expect(adapter.getValue()).toBe(
+      "1. 父项\n   5. 前项\n\n   取消编号" + separator + "   # 章节\n\n   7. 后项\n2. 下一父项",
+    );
+  });
+
+  it("取消夹在无序列表和分隔线之间的编号后保持三个独立块", () => {
+    const source = "- 其他清单\n1. 正文\n---";
+    const { adapter, view } = open(source);
+    adapter.setSelection(source.indexOf("正文") + 2);
+    press(view, "{", true);
+    expect(adapter.getValue()).toBe("- 其他清单\n\n正文\n\n---");
+    expect(ensureSyntaxTree(view.state, view.state.doc.length, 100)?.toString()).toBe(
+      "Document(BulletList(ListItem(ListMark,Paragraph)),Paragraph,HorizontalRule)",
+    );
+  });
+
+  it.each(["inline", "source"] as const)("%s 可在退出的三层列表先设级别再输入标题", (mode) => {
+    const source = "1. 甲\n   1. 乙\n      1. 丙";
+    const { adapter, view } = open(source, mode);
+    adapter.setSelection(source.length);
+    press(view, "{", true);
+    press(view, "Enter", false, false);
+    press(view, "2");
+    adapter.insertText("后续");
+    const tree = ensureSyntaxTree(view.state, view.state.doc.length, 100)!;
+    expect(adapter.getValue().endsWith("\n      ## 后续")).toBe(true);
+    expect(tree.toString()).toContain("ATXHeading2(HeaderMark)");
+  });
+
+  it.each(["    代码\n    ", "```md\n\n```"])("代码中的空行仍保留原文 %j", (source) => {
+    const { adapter, view } = open(source);
+    adapter.setSelection(source.startsWith(" ") ? source.length : source.indexOf("\n") + 1);
+    press(view, "2");
+    expect(adapter.getValue()).toBe(source);
+  });
+
   it("创建列表不会改写代码块和表格源码", () => {
     const source = "```ts\nitem\n```\n\n| A | B |\n| --- | --- |\n| x | y |";
     const { adapter, view } = open(source, "source");
