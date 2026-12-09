@@ -1,143 +1,93 @@
-# QuickNote — Codex 开发文档包
+# QuickNote
 
-**项目名称：** QuickNote  
-**目标平台：** Windows 10 / Windows 11 x64  
-**产品定位：** 本地优先、Typora 式编辑、Gitee / GitHub 手动双向同步的轻量 Markdown 笔记软件  
-**文档版本：** 1.0  
-**状态：** 开发基线 / 待技术验证
+本地优先的 Windows Markdown 笔记应用：Typora 式所见即所得编辑，笔记就是普通的 `.md` 文件，存在你自己选的文件夹里；需要多设备时，用 Gitee / GitHub 私有仓库手动双向同步。
 
-## 1. 已确定的产品决策
+> **QuickNote** is a local-first Markdown notes app for Windows. WYSIWYG editing in the style of Typora, notes stored as plain `.md` files in a folder you choose, and optional manual two-way sync through a private Gitee / GitHub repository. Your files are the source of truth — sync never deletes local content on failure.
 
-| 项目 | 决策 |
+📥 **下载 Windows 版**：[QuickNote-Releases](https://github.com/zhang-junxiong/QuickNote-Releases/releases/latest)（安装包与应用内更新）
+
+![主界面](.screenshots/m2-main.png)
+
+## 截图
+
+| 所见即所得编辑 | 表格编辑 |
 |---|---|
-| 产品名称 | QuickNote |
-| 平台 | Windows 桌面 EXE |
-| 桌面框架 | Tauri 2 |
-| 前端 | Vue 3 + TypeScript + Vite |
-| 后端 | Rust |
-| 编辑体验 | 默认 Typora 式所见即所得；提供源码模式切换 |
-| 本地存储 | 用户自行选择笔记根目录 |
-| 笔记格式 | 普通 `.md` 文件；图片作为独立附件 |
-| 快速记录 | 主窗口内新建 + 全局快捷键独立小窗口 |
-| 快捷键 | 默认 `Ctrl + Shift + N`，允许修改 |
-| 云端 | Gitee / GitHub 私有 Git 仓库 |
-| 同步 | 手动触发；同步前预览；双向同步 |
-| 数据原则 | 本地文件为正文权威来源；同步失败绝不删除本地内容 |
+| ![行内编辑](.screenshots/m3-inline.png) | ![表格](.screenshots/m3-table.png) |
 
-## 2. 文档导航
+| 快速记录小窗 | 同步前预览 |
+|---|---|
+| ![快速记录](.screenshots/m4-quick-capture.png) | ![同步预览](.screenshots/m5-sync-preview.png) |
 
-- `docs/PRD.md`：产品需求与范围
-- `docs/ARCHITECTURE.md`：技术架构与模块边界
-- `docs/DEVELOPMENT_RULES.md`：开发规范与 Codex 行为约束
-- [应用内更新与签名发行包](docs/UPDATES.md)
-- [Windows 常用快捷键](docs/SHORTCUTS.md)
-- `docs/UI_SPEC.md`：界面与交互规范
-- `docs/DATA_MODEL.md`：本地目录、数据模型和文件约定
-- `docs/GIT_SYNC_SPEC.md`：Gitee/Git 同步协议与安全策略
-- [Gitee 团队子目录同步](docs/TEAM_DIRECTORY_SYNC.md)：绑定、预览、换绑与回退
-- `docs/TECH_SPIKE_PLAN.md`：必须先完成的技术验证
-- `docs/TEST_PLAN.md`：测试策略与验收标准
-- `docs/TASKS.md`：阶段任务清单
-- `docs/SECURITY.md`：安全与隐私要求
-- `CODEX_PROMPTS.md`：可直接复制给 Codex 的分阶段提示词
-- `.ai/PROJECT_STATE.md`：项目状态记录模板
+## 功能
 
-## 3. 给 Codex 的总要求
+**编辑体验**
 
-1. 先阅读全部文档，再检查当前仓库状态。
-2. 不要直接一次性生成完整产品。
-3. 第一阶段只做技术验证，不进入完整业务开发。
-4. 先验证 Tauri 2、Vditor 或备选编辑器、中文输入法、Markdown 序列化、图片粘贴、全局快捷键、托盘和 Git CLI。
-5. 每个阶段必须可运行、可测试、可回滚。
-6. 不得执行破坏性文件操作；删除、覆盖、重置、清理前必须说明影响并获得明确批准。
-7. 不得使用 `git push --force`、`git reset --hard` 或自动覆盖冲突文件。
-8. 不得将 Gitee Token 写入源码、配置文件、日志或 Git 仓库。
-9. 不得将笔记正文存入 SQLite；正文必须是普通 Markdown 文件。
-10. 如果技术验证发现选型不合适，先提交证据和替代方案，不得擅自大规模换栈。
+- Typora 式所见即所得（CodeMirror 6 行内渲染），随时可切换 Markdown 源码模式，源码是唯一权威
+- 深度表格编辑：多格选取、按行列粘贴、拖动重排、跨页选区，全部支持单步撤销
+- 离线公式（KaTeX）与 Mermaid 图表、脚注、GitHub 提示块、YAML 文档头
+- 跨笔记章节链接与跳转、文档大纲、专注模式与打字机模式、写作统计
+- 导出自包含 HTML 或原生 A4 PDF（离线可用，保留目录、表格与公式）
 
-## 4. 推荐启动顺序
+**快速记录**
 
-1. 将本目录内容复制到 QuickNote 项目根目录。
-2. 确认 `AGENTS.md` 已放在项目根目录。
-3. 把 `CODEX_PROMPTS.md` 中的“任务 0”发给 Codex。
-4. 审阅技术验证报告。
-5. 验证通过后，再执行“任务 1：项目初始化”。
-6. 后续按 `TASKS.md` 的里程碑推进。
+- 全局快捷键 `Ctrl + Shift + N`（可修改）唤出独立小窗，想到就记
+- 系统托盘常驻，主窗口标签页管理，独立 Markdown 文档窗口
 
-## 5. 正式工程（M1）
+**Wiki 与可选 AI**
 
-技术验证已冻结 CodeMirror 6。正式代码位于仓库根目录，`spike/` 中的 Phase 0 / 0.5 / 0.6 PoC 与报告保留不动。
+- 点击主窗口顶部的「Wiki → 新建 Wiki」，选择笔记目录并保存范围。基础模式可离线生成 Markdown 文档候选，审阅后可逐篇或批量发布。
+- 在「AI → 设置」保存 OpenAI API Key，按工作区启用 AI，并设置允许的任务、目录和预算。问答会引用笔记或 Wiki 的来源，AI 整理的修改可先查看差异，确认后才写回笔记。
 
-### 环境要求
+**同步与数据安全**
 
-- Windows 10/11 x64
-- Node.js ≥ 20.19（已验证 24.14）
-- npm（已验证 11.9）
-- Rust stable-msvc（已验证 1.100）
-- WebView2 Runtime
-- Git for Windows（M1 只读状态检测需要）
+- Gitee / GitHub 私有仓库手动双向同步，同步前先预览，冲突时保留双方、由你决定，绝不自动覆盖
+- 每个工作区可独立绑定仓库，也可单独绑定一个 Gitee 远端子目录。[团队子目录同步指南](docs/TEAM_DIRECTORY_SYNC.md)
+- 在「设置 → 备份与恢复」把工作区的笔记、Wiki 和附件备份为 ZIP，可选包含 Git 历史。恢复时先核对清单，再将文件还原到新目录。
+- 本地文件为正文权威来源：原子写入、草稿保护、同步失败绝不删除本地内容
+- Token 不写入源码、配置、日志或仓库；应用内更新带签名与版本校验，篡改包会被拒绝
 
-### 安装与启动
+## 快速开始
+
+普通用户直接去 [Releases 仓库](https://github.com/zhang-junxiong/QuickNote-Releases/releases/latest) 下载最新版安装包即可。安装后在应用内选择你的笔记文件夹就能开始写；需要同步时，在「云同步」里绑定 Gitee 或 GitHub 私有仓库。
+
+## 开发
+
+在 Windows 10/11 x64 上开发，请准备以下工具。
+
+- Node.js 推荐 24.x（含 npm），可运行项目锁定的 Vite、ESLint 和 Vitest。
+- Rust 稳定版，使用 Windows x64 MSVC 工具链（`x86_64-pc-windows-msvc`）。
+- Visual Studio 2022 Build Tools，在安装器中选择「使用 C++ 的桌面开发」，包含 MSVC x64/x86 编译工具及 Windows 10 或 11 SDK。
+- Microsoft Edge WebView2 Runtime 和 Git for Windows。
 
 ```powershell
-npm install
-npm run tauri dev
+npm.cmd ci
+npm.cmd run tauri dev        # 开发运行
+npm.cmd run check        # 类型检查 + Lint + 单元测试
+npm.cmd run tauri build  # 构建安装包（输出到 src-tauri/target/release/bundle/nsis/）
 ```
 
-- 前端开发端口：`1420`
-- Tauri 标识符：`com.quicknote.app`
-- 应用配置与日志：`%APPDATA%\QuickNote\`（可用 `QUICKNOTE_CONFIG_DIR` 覆盖，测试用）
-- 笔记根目录由用户在应用内选择；M1 不创建、不移动、不删除笔记文件
-
-### 质量检查
+Rust 侧检查：
 
 ```powershell
-npm run typecheck
-npm run lint
-npm run test
-npm run build
-
 cd src-tauri
 cargo fmt --check
 cargo clippy -- -D warnings
 cargo test
 ```
 
-### 构建安装包
+技术栈：Tauri 2 + Vue 3 + TypeScript（strict）+ Vite，Rust 后端，Pinia 状态管理，Vitest 测试。
 
-```powershell
-npm run tauri build
-```
+## 文档
 
-输出目录：`src-tauri/target/release/bundle/nsis/`，安装界面为简体中文。
+- [产品需求（PRD）](docs/PRD.md) · [技术架构](docs/ARCHITECTURE.md) · [数据模型](docs/DATA_MODEL.md)
+- [Git 同步协议](docs/GIT_SYNC_SPEC.md) · [Gitee 使用指南](docs/GITEE_USER_GUIDE.md) · [GitHub 使用指南](docs/GITHUB_APP_USER_GUIDE.md)
+- [安全与隐私](docs/SECURITY.md) · [快捷键一览](docs/SHORTCUTS.md) · [更新与发行](docs/UPDATES.md)
+- [更新日志](CHANGELOG.md)
 
-可选 Inno Setup 本地构建（不纳入发布，需安装 Inno Setup 6）：
+## 参与贡献
 
-```powershell
-npm run tauri build -- --no-bundle
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" src-tauri\installer\QuickNote.iss
-```
+欢迎提 Issue 和 Pull Request。提交代码前请先跑通 `npm run check` 与 `cargo test`，并遵守仓库的 [开发约束](AGENTS.md)——尤其是数据安全部分：不自动覆盖冲突、不把凭据写进仓库、删除必须可恢复。
 
-输出目录：`src-tauri/target/release/bundle/inno/`，安装界面为简体中文。
+## 许可证
 
-### 前后端通信冒烟测试
-
-先以 CDP 模式启动应用，再运行脚本：
-
-```powershell
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9226"
-$env:QUICKNOTE_CONFIG_DIR = "$env:TEMP\QuickNoteM1Config"
-npm run tauri dev
-
-# 另开终端
-npm run test:ipc
-```
-
-脚本会验证：Rust 健康信息、统一错误 DTO、工作区扫描/笔记读取、路径穿越拒绝、未实现命令的 `NOT_IMPLEMENTED` 错误，以及编辑器挂载。
-
-### M1 范围
-
-已完成：正式工程骨架、TypeScript strict、ESLint/Prettier、Vitest、Rust 模块结构、统一错误 DTO、日志脱敏、原子写入、路径校验、CodeMirror 6 适配器与只读挂载、UI 骨架、构建与测试。
-
-未实现（返回明确的 `NOT_IMPLEMENTED`）：笔记新建/保存/重命名/移动/回收站、搜索、Gitee 同步、快速记录窗口与全局快捷键。这些分别属于 M2–M5。
-
+[MIT](LICENSE) © 2026 张俊雄（zhang-junxiong）
