@@ -10,6 +10,7 @@ pub mod config;
 #[cfg(test)]
 pub mod installer_hooks;
 pub mod meta;
+pub mod note_history;
 pub(crate) mod note_images;
 pub(crate) mod note_templates;
 pub mod notes;

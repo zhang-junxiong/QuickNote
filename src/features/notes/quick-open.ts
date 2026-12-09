@@ -1,11 +1,27 @@
 import type { NoteSummary } from "@/types/api";
 import type { QuickOpenHeading } from "./document-outline";
+import { scanFrontMatter } from "@/features/editor/markdown/front-matter-syntax";
 
 const resultLimit = 50;
 const fileNameOrder = new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" });
 
 export function quickOpenFileName(path: string): string {
   return path.split(/[\\/]/).at(-1) ?? path;
+}
+
+export function quickOpenExcerpt(content: string): string {
+  const prefix = content.slice(0, 8192);
+  const body = prefix.slice(scanFrontMatter(prefix)?.nextLineFrom ?? 0);
+  const lines = body
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  // A repeated file title rarely helps distinguish two weekly reports.
+  if (lines.length > 1 && /^#{1,6}\s/.test(lines[0]!)) lines.shift();
+  const snippet = lines.slice(0, 2).join(" ");
+  const characters = Array.from(snippet);
+  return characters.length > 150 ? characters.slice(0, 150).join("") + "…" : snippet;
 }
 
 function searchable(value: string): string {

@@ -136,23 +136,37 @@ impl CredentialService {
                 "团队同步使用已经授权的 Gitee 账号",
             ));
         }
-        let provider = self.registry.get(ProviderId::Gitee)?;
+        self.selected_repository_auth(account_id, owner, name, expected_repository_id)
+            .await
+    }
+
+    pub(crate) async fn selected_repository_auth(
+        &self,
+        account_id: &str,
+        owner: &str,
+        name: &str,
+        expected_repository_id: Option<&str>,
+    ) -> Result<(String, RepositoryInfo, GitAuth), AppError> {
+        let account = self.accounts.find_account(account_id)?;
+        let id = ProviderId::parse(&account.provider).ok_or_else(invalid_binding)?;
+        let provider = self.registry.get(id)?;
         let access = self.accounts.ensure_access_token(account_id).await?;
         let result = provider.repository.get(&access, owner, name).await;
         let repository = self
             .accounts
             .observe_provider_result(&account, &access, result)?;
-        validate_binding_remote(ProviderId::Gitee, &repository.clone_url_https)?;
-        if repository.provider != ProviderId::Gitee.as_str()
+        validate_binding_remote(id, &repository.clone_url_https)?;
+        if repository.provider != id.as_str()
             || repository.provider_repo_id.is_empty()
             || expected_repository_id.is_some_and(|id| id != repository.provider_repo_id)
             || !repository.owner.eq_ignore_ascii_case(owner)
             || !repository.name.eq_ignore_ascii_case(name)
-            || repository.writable() != Some(true)
+            || repository.writable() == Some(false)
+            || (id == ProviderId::Gitee && repository.writable().is_none())
         {
             return Err(AppError::new(
                 ErrorCode::CloudRepoPermissionDenied,
-                "无法确认团队绑定的 Gitee 仓库及写权限，请重新检查绑定",
+                "无法确认所选仓库的身份或写权限，请重新选择仓库",
             ));
         }
         let credential = provider.git.credential(&account, &repository, &access)?;

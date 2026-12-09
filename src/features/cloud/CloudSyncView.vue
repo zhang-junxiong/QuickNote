@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import CloudAccounts from "@/features/cloud/CloudAccounts.vue";
+import ExistingLibrary from "@/features/sync/ExistingLibrary.vue";
 import SyncCenter from "@/features/sync/SyncCenter.vue";
 import TeamDirectorySync from "@/features/sync/TeamDirectorySync.vue";
 import { normalizeApiError } from "@/services/ipc";
@@ -9,7 +10,7 @@ import { teamSyncService } from "@/services/team-sync.service";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { TeamBinding } from "@/types/api";
 
-type CloudSyncTab = "sync" | "accounts" | "team-directory";
+type CloudSyncTab = "sync" | "accounts" | "team-directory" | "open";
 
 const route = useRoute();
 const router = useRouter();
@@ -20,7 +21,11 @@ const teamBindingError = ref("");
 const teamBusy = ref(false);
 const retry = ref(0);
 const tab = computed<CloudSyncTab>(() =>
-  route.query.tab === "accounts" || route.query.tab === "team-directory" ? route.query.tab : "sync",
+  route.query.tab === "accounts" ||
+  route.query.tab === "team-directory" ||
+  route.query.tab === "open"
+    ? route.query.tab
+    : "sync",
 );
 
 watch(
@@ -64,8 +69,13 @@ function setTab(next: CloudSyncTab) {
   <div class="cloud-sync-page">
     <header class="cloud-sync-header">
       <h1>云同步</h1>
-      <RouterLink v-if="!teamBusy" class="btn" to="/">返回笔记</RouterLink>
-      <button v-else type="button" class="btn" disabled>返回笔记</button>
+      <div class="cloud-sync-actions">
+        <button v-if="tab !== 'open'" class="btn" :disabled="teamBusy" @click="setTab('open')">
+          在这台电脑打开已有笔记库
+        </button>
+        <RouterLink v-if="!teamBusy" class="btn" to="/">返回笔记</RouterLink>
+        <button v-else type="button" class="btn" disabled>返回笔记</button>
+      </div>
     </header>
 
     <nav class="cloud-sync-tabs" role="tablist" aria-label="云同步分区">
@@ -102,8 +112,9 @@ function setTab(next: CloudSyncTab) {
     </nav>
 
     <div class="cloud-sync-body">
+      <ExistingLibrary v-if="tab === 'open'" @busy-change="teamBusy = $event" />
       <CloudAccounts
-        v-if="tab === 'accounts'"
+        v-else-if="tab === 'accounts'"
         embedded
         :legacy-controls="!loadingTeamBinding && !teamBinding && !teamBindingError"
       />
@@ -150,6 +161,11 @@ function setTab(next: CloudSyncTab) {
 .cloud-sync-header h1 {
   margin: 0 0 4px;
   font-size: 22px;
+}
+.cloud-sync-actions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
 }
 
 .cloud-sync-header p {

@@ -34,9 +34,17 @@ pub(crate) struct TeamTransport {
 
 impl TeamTransport {
     pub(crate) fn new(remote: &str, auth: &GitAuth) -> Result<Self, AppError> {
-        sync::validate_remote_url(remote)?;
+        Self::for_host(remote, auth, "gitee.com")
+    }
+
+    /// Browse tree metadata with an authenticated, provider-selected HTTPS host.
+    pub(crate) fn for_host(remote: &str, auth: &GitAuth, host: &str) -> Result<Self, AppError> {
+        sync::validate_sync_remote_url(remote)?;
         let base = Url::parse(remote).map_err(|_| invalid_remote())?;
-        if base.scheme() != "https" || base.host_str() != Some("gitee.com") {
+        if !matches!(host, "github.com" | "gitee.com")
+            || base.scheme() != "https"
+            || base.host_str() != Some(host)
+        {
             return Err(invalid_remote());
         }
         // Reject implicit normalization, including dot segments, a blank
@@ -45,7 +53,7 @@ impl TeamTransport {
         let [owner, repository] = segments.as_slice() else {
             return Err(invalid_remote());
         };
-        if *repository == ".git" || remote != format!("https://gitee.com/{owner}/{repository}") {
+        if *repository == ".git" || remote != format!("https://{host}/{owner}/{repository}") {
             return Err(invalid_remote());
         }
         let mut base = base;
@@ -191,7 +199,7 @@ impl TeamTransport {
 }
 
 fn invalid_remote() -> AppError {
-    AppError::invalid_argument("团队目录同步需要规范的 Gitee HTTPS 仓库地址")
+    AppError::invalid_argument("读取远端目录需要该平台规范的 HTTPS 仓库地址")
 }
 
 fn invalid_oid() -> AppError {
@@ -237,25 +245,25 @@ async fn read_response(
         StatusCode::UNAUTHORIZED => {
             return Err(AppError::new(
                 ErrorCode::GitAuthenticationFailed,
-                "团队目录同步的 Gitee 凭据无效，请重新授权",
+                "读取远端目录的凭据无效，请重新授权",
             ));
         }
         StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
             return Err(AppError::new(
                 ErrorCode::GitPermissionDenied,
-                "当前 Gitee 账号无法读取团队目录仓库",
+                "当前账号无权读取该仓库的目录",
             ));
         }
         StatusCode::TOO_MANY_REQUESTS => {
             return Err(AppError::new(
                 ErrorCode::CloudRateLimited,
-                "Gitee 请求过于频繁",
+                "远端仓库请求过于频繁",
             ));
         }
         status => {
             return Err(AppError::new(
                 ErrorCode::GitNetworkError,
-                format!("Gitee 团队目录请求失败（HTTP {}）", status.as_u16()),
+                format!("远端仓库目录请求失败（HTTP {}）", status.as_u16()),
             ));
         }
     }

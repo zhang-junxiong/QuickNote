@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ParagraphStyleSelect from "./ParagraphStyleSelect.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import DocumentExportDialog from "@/features/export/DocumentExportDialog.vue";
@@ -35,6 +36,7 @@ import { getEditorFormatShortcut } from "./format-shortcuts";
 import CreateLinkedNoteDialog from "./CreateLinkedNoteDialog.vue";
 import MarkdownEditor from "./MarkdownEditor.vue";
 import NoteSaveAsDialog from "./NoteSaveAsDialog.vue";
+import NoteHistory from "./NoteHistory.vue";
 import ReferenceSplit from "./ReferenceSplit.vue";
 import { isReferenceSplitShortcut, referenceSplitShortcut } from "./reference-split-shortcut";
 import { useWorkspaceReference } from "./use-workspace-reference";
@@ -1698,6 +1700,25 @@ onBeforeUnmount(() => {
         <p v-else class="muted">从中间列表选择一篇笔记开始编辑</p>
       </div>
       <div class="editor-header-actions">
+        <NoteHistory
+          v-if="
+            session.path &&
+            session.workspaceId &&
+            session.workspaceRoot &&
+            session.workspaceId === workspace.currentWorkspaceId &&
+            session.workspaceRoot === workspace.root &&
+            !session.loading &&
+            !session.exitLocked &&
+            !session.moveLocked
+          "
+          :key="editorDocumentKey"
+          :path="session.path"
+          :workspace-id="session.workspaceId"
+          :workspace-root="session.workspaceRoot"
+          :current="session.content"
+          :prepare="commitTableInput"
+          @restored="workspace.refreshNotes()"
+        />
         <span v-if="workspace.selectedPath" class="save-badge" :class="saveTone">
           <span class="save-dot" />
           {{ saveLabel }}
@@ -1774,6 +1795,17 @@ onBeforeUnmount(() => {
           源码
         </button>
       </div>
+      <ParagraphStyleSelect
+        :current="editor?.paragraphStyle"
+        :disabled="
+          !session.path ||
+          session.loading ||
+          session.exitLocked ||
+          session.moveLocked ||
+          tabEditingLocked
+        "
+        @choose="editor?.setParagraphStyle($event)"
+      />
       <button
         class="btn btn-ghost toolbar-action"
         type="button"
@@ -1990,6 +2022,7 @@ onBeforeUnmount(() => {
           :workspace-id="session.workspaceId"
           :document-key="editorDocumentKey"
           :track-outline="trackOutline"
+          track-paragraph-style
           track-statistics
           track-navigation
           :mode="mode"

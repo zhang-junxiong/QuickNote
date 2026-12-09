@@ -61,6 +61,12 @@ const quickOpenHeadings = computed(() => {
   const navigation = quickHeadingNavigation.value;
   return navigation ? describeDocumentHeadings(documentHeadings(navigation.markdown)) : undefined;
 });
+function quickOpenDraft(path: string, id: string, root: string) {
+  const dirtyTab = session.openSessions.some(
+    (tab) => tab.dirty && tab.workspaceId === id && tab.path === path,
+  );
+  return dirtyTab ? session.bufferedMarkdownFor(path, id, root) : null;
+}
 const outlineOpen = ref(false);
 const revealOutline = computed(() => outlineOpen.value && !!session.path);
 const compactMedia =
@@ -888,6 +894,8 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
       :open="quickOpenTarget !== null"
       :busy="quickOpening"
       :notes="quickOpenNotes"
+      :preview-target="quickOpenTarget"
+      :read-draft="quickOpenDraft"
       :headings="quickOpenHeadings"
       @select="openQuickNote"
       @select-heading="jumpToQuickHeading"

@@ -90,6 +90,7 @@ pub async fn team_sync_bind(
     branch: String,
     remote_directory: String,
     expected_binding_id: Option<String>,
+    expected_repository_id: Option<String>,
 ) -> Result<TeamBinding, AppError> {
     let scope = workspace_at_root(&state, &workspace_id, &expected_workspace_root)?;
     let _permit = state.sync_policy.begin_exclusive(&scope.partition, false)?;
@@ -97,6 +98,19 @@ pub async fn team_sync_bind(
     workspace_at_root(&state, &workspace_id, &expected_workspace_root)?;
     let data = state.workspace_dir(TEAM_SYNC_DIR, &scope.partition);
     let previous = team_sync::load_binding(&data)?;
+    if expected_repository_id.is_some()
+        && (previous.is_some()
+            || state.cloud.get_binding(&scope.partition).is_some()
+            || state
+                .effective_config_for(Some(&scope.id))
+                .gitee_remote_url
+                .is_some()
+            || git_sync::is_repository(scope.root.path()))
+    {
+        return Err(AppError::invalid_argument(
+            "本地目录已有绑定或 Git 仓库，请重新选择",
+        ));
+    }
     if previous.as_ref().map(|binding| binding.id.as_str()) != expected_binding_id.as_deref() {
         return Err(binding_changed());
     }
@@ -105,7 +119,12 @@ pub async fn team_sync_bind(
     validate_scope(&remote_directory)?;
     let (account_login, repository, auth) = state
         .cloud
-        .resolve_gitee_team_context(&account_id, owner.trim(), repository.trim(), None)
+        .resolve_gitee_team_context(
+            &account_id,
+            owner.trim(),
+            repository.trim(),
+            expected_repository_id.as_deref(),
+        )
         .await?;
     let binding = TeamBinding {
         id: uuid::Uuid::new_v4().to_string(),

@@ -159,6 +159,7 @@ impl RepositoryService {
         repo: &str,
         branch: &str,
         overwrite: bool,
+        expected_repository_id: Option<&str>,
     ) -> Result<CloudBindingResult, AppError> {
         git_sync::validate_branch(branch)?;
         let existing = self.store.load_binding(partition);
@@ -176,6 +177,16 @@ impl RepositoryService {
         let repository = self
             .accounts
             .observe_provider_result(&account, &token, result)?;
+        if expected_repository_id.is_some_and(|id| {
+            id != repository.provider_repo_id
+                || !repository.owner.eq_ignore_ascii_case(owner)
+                || !repository.name.eq_ignore_ascii_case(repo)
+        }) {
+            return Err(AppError::new(
+                ErrorCode::ExternalModificationConflict,
+                "所选仓库已变更，请重新选择并预览",
+            ));
+        }
         if repository.writable() == Some(false)
             || (provider == ProviderId::Gitee && repository.writable() != Some(true))
         {

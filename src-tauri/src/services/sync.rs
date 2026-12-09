@@ -21,6 +21,36 @@ fn folder_scope_path(data_dir: &Path, partition: &str) -> PathBuf {
     sync_dir(data_dir).join(format!("{partition}-folders.json"))
 }
 
+// The caller holds the workspace's repository lock and has verified it is
+// unbound. Persist the selected scope before making the binding visible.
+pub(crate) async fn bind_with_initial_scope<T>(
+    root: &Path,
+    data_dir: &Path,
+    partition: &str,
+    folder: Option<String>,
+    bind: impl std::future::Future<Output = Result<T, AppError>>,
+) -> Result<T, AppError> {
+    let previous = load_folder_scope(data_dir, partition)?;
+    let next = folder.map(|folder| vec![folder]);
+    if previous == next {
+        return bind.await;
+    }
+    set_folder_scope(root, data_dir, partition, next)?;
+    match bind.await {
+        Ok(binding) => Ok(binding),
+        Err(reason) => {
+            set_folder_scope(root, data_dir, partition, previous).map_err(|error| {
+                AppError::new(
+                    ErrorCode::IoError,
+                    "绑定失败，未能恢复原本机同步范围，请重新选择目录",
+                )
+                .with_details(format!("{} · {}", reason.message, error.message))
+            })?;
+            Err(reason)
+        }
+    }
+}
+
 pub(crate) fn load_folder_scope(
     data_dir: &Path,
     partition: &str,
@@ -381,6 +411,33 @@ pub fn backup_local_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onboarding_restores_device_scope_if_binding_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("notes");
+        std::fs::create_dir(&root).unwrap();
+        let original = Some(vec!["原目录".to_owned()]);
+        set_folder_scope(&root, temp.path(), "ws-a", original.clone()).unwrap();
+        let bind = async {
+            assert_eq!(
+                load_folder_scope(temp.path(), "ws-a").unwrap(),
+                Some(vec!["工作".into()])
+            );
+            Err::<(), _>(AppError::invalid_argument("凭据失效"))
+        };
+        let failure = tauri::async_runtime::block_on(bind_with_initial_scope(
+            &root,
+            temp.path(),
+            "ws-a",
+            Some("工作".into()),
+            bind,
+        ))
+        .unwrap_err();
+        assert_eq!(failure.message, "凭据失效");
+        assert_eq!(load_folder_scope(temp.path(), "ws-a").unwrap(), original);
+        assert!(!root.join(".git").exists());
+    }
 
     #[test]
     fn folders_are_local_to_device_and_workspace() {

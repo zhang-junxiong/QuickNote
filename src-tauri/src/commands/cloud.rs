@@ -106,6 +106,52 @@ pub async fn cloud_list_organizations(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn cloud_repository_choices(
+    _caller: SyncMainWindow,
+    state: State<'_, AppState>,
+    workspace_id: String,
+    expected_workspace_root: String,
+    account_id: String,
+    owner: String,
+    repo: String,
+    repository_id: String,
+    branch: Option<String>,
+) -> Result<Vec<String>, AppError> {
+    let (scope, _permit) = state.begin_remote_workspace(Some(&workspace_id), false)?;
+    super::notes::ensure_expected_root(scope.root.path(), Some(&expected_workspace_root))?;
+    let (_, repository, auth) = state
+        .cloud
+        .selected_repository_auth(&account_id, &owner, &repo, &repository_id)
+        .await?;
+    let url = repository.clone_url_https;
+    match branch {
+        None => {
+            crate::services::background::run_blocking("list_remote_branches", move || {
+                Ok(crate::git::sync::remote_info(&url, Some(&auth))?.branches)
+            })
+            .await
+        }
+        Some(branch) => {
+            let host = if repository.provider == "github" {
+                "github.com"
+            } else {
+                "gitee.com"
+            };
+            let transport = crate::git::team_transport::TeamTransport::for_host(&url, &auth, host)?;
+            let pack = transport.fetch_branch(&branch, None).await?;
+            let parent = state.data_dir.clone();
+            crate::services::background::run_blocking("list_remote_folders", move || {
+                let objects = crate::git::team_objects::TeamObjectRepo::new(&parent)?;
+                objects.accept_metadata_pack(pack.bytes, &pack.head)?;
+                objects.directory_choices(&pack.head)
+            })
+            .await
+        }
+    }
+}
+
+#[tauri::command]
 pub async fn cloud_create_repository(
     _caller: SyncMainWindow,
     state: State<'_, AppState>,
@@ -128,8 +174,14 @@ pub async fn cloud_bind_workspace(
     branch: String,
     overwrite: Option<bool>,
     workspace_id: Option<String>,
+    expected_workspace_root: Option<String>,
+    expected_repository_id: Option<String>,
+    initial_folder: Option<String>,
 ) -> Result<CloudBindingResult, AppError> {
     let (scope, _permit) = state.begin_remote_workspace(workspace_id.as_deref(), false)?;
+    if let Some(root) = expected_workspace_root.as_deref() {
+        super::notes::ensure_expected_root(scope.root.path(), Some(root))?;
+    }
     require_whole_mode(&state, &scope.partition)?;
     if state
         .effective_config_for(Some(&scope.id))
@@ -141,18 +193,40 @@ pub async fn cloud_bind_workspace(
         ));
     }
     let _guard = state.repo_locks.try_acquire(scope.root.path())?;
-    state
-        .cloud
-        .bind_workspace(
-            &scope.root,
-            &scope.partition,
-            &account_id,
-            &owner,
-            &repo,
-            &branch,
-            overwrite.unwrap_or(false),
-        )
-        .await
+    let bind = state.cloud.bind_workspace(
+        &scope.root,
+        &scope.partition,
+        &account_id,
+        &owner,
+        &repo,
+        &branch,
+        overwrite.unwrap_or(false),
+        expected_repository_id.as_deref(),
+    );
+    if expected_repository_id.is_none() {
+        if initial_folder.is_some() {
+            return Err(AppError::invalid_argument("请先选择要接入的仓库"));
+        }
+        return bind.await;
+    }
+    if overwrite == Some(true)
+        || expected_workspace_root.is_none()
+        || state.cloud.get_binding(&scope.partition).is_some()
+        || crate::git::sync::is_repository(scope.root.path())
+    {
+        return Err(AppError::invalid_argument(
+            "本地目录已有绑定或 Git 仓库，请重新选择",
+        ));
+    }
+    super::wiki::require_complete_publications(&state.workspace_dir("wiki", &scope.partition))?;
+    crate::services::sync::bind_with_initial_scope(
+        scope.root.path(),
+        &state.data_dir,
+        &scope.partition,
+        initial_folder,
+        bind,
+    )
+    .await
 }
 
 #[tauri::command]

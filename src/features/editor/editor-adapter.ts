@@ -219,6 +219,11 @@ import {
   restoreEditorNavigationPosition,
   type EditorNavigationPosition,
 } from "./navigation-position";
+import {
+  currentParagraphStyle,
+  applyParagraphStyle,
+  type ParagraphStyle,
+} from "./markdown/paragraph-style";
 import { outlinePositionTracking } from "./outline-position";
 import type { EditorHelpTopic } from "./editor-help-topics";
 import type { WritingStatisticsSnapshot } from "./writing-statistics";
@@ -712,6 +717,7 @@ export interface EditorAdapter {
   rememberToolbarOrigin(previous: EventTarget | null): void;
   insertLinkFromToolbar(): void;
   insertTableFromToolbar(): boolean;
+  setParagraphStyle(style: string): boolean;
   resizeImage(target: ImageResizeTarget): boolean;
   openImageViewer(target: ImageViewTarget): boolean;
   editImageMetadata(target: ImageViewTarget): boolean;
@@ -737,6 +743,7 @@ export interface CreateEditorAdapterOptions extends EditorStateOptions, InlineIn
   displaySettings?: EditorDisplaySettings;
   writingView?: EditorWritingView;
   trackOutline?: boolean;
+  onParagraphStyle?: (value: ParagraphStyle) => void;
   onOutlinePosition?: (position: number) => void;
   trackStatistics?: boolean;
   onStatistics?: (statistics: WritingStatisticsSnapshot) => void;
@@ -1330,6 +1337,16 @@ export function createCodeMirrorAdapter({
       ),
       readOnlyCompartment.of(readOnlyExtensions(options.readOnly ?? false)),
       interactionHandlers(options),
+      options.onParagraphStyle
+        ? EditorView.updateListener.of((update) => {
+            if (
+              update.selectionSet ||
+              update.docChanged ||
+              syntaxTree(update.startState) !== syntaxTree(update.state)
+            )
+              reportParagraphStyle(update.view);
+          })
+        : [],
       options.onAnchorNavigated ? editorNavigationObserver.of(options.onAnchorNavigated) : [],
       renderCompartment.of(inlineExtensions(mode)),
       options.workspaceId && !options.externalDocumentId
@@ -1353,6 +1370,19 @@ export function createCodeMirrorAdapter({
       annotations: isolateHistory.of("full"),
     }).state;
   }
+  let lastStyle: ParagraphStyle | undefined;
+  function reportParagraphStyle(current: EditorView) {
+    if (!options.onParagraphStyle) return;
+    const cell = tableCellAt(current.root.activeElement);
+    const style =
+      cell && current.contentDOM.contains(cell)
+        ? { id: "protected", label: "表格" }
+        : currentParagraphStyle(current.state);
+    if (style.id !== lastStyle?.id || style.label !== lastStyle.label) {
+      lastStyle = style;
+      options.onParagraphStyle(style);
+    }
+  }
   const view = new EditorView({
     state,
     parent: options.parent,
@@ -1363,7 +1393,9 @@ export function createCodeMirrorAdapter({
   }
   const handleBodyFocus = (event: Event) => {
     if (event.target === view.contentDOM) clearTableTabCell(view);
+    reportParagraphStyle(view);
   };
+  reportParagraphStyle(view);
   view.contentDOM.addEventListener("focusin", handleBodyFocus);
   view.contentDOM.addEventListener("click", handleBodyFocus);
   type ToolbarCommand = "link" | "table";
@@ -2288,6 +2320,11 @@ export function createCodeMirrorAdapter({
       }
     },
     insertTableFromToolbar: () => runToolbarCommand("table"),
+    setParagraphStyle(style) {
+      if (!view.dom.isConnected || tableCellAt(view.root.activeElement) || toolbarReadingOrigin?.())
+        return false;
+      return applyParagraphStyle(view, style);
+    },
     jumpToAnchor,
     navigateToPosition: (position) =>
       finishNavigationInput() && jumpEditorToPosition(view, position, true),

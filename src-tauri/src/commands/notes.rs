@@ -10,6 +10,7 @@ use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::paths::{display_path, WorkspaceRoot};
 use crate::services::background::run_blocking;
 use crate::services::meta as meta_service;
+use crate::services::note_history::{self, partition as history_partition};
 use crate::services::notes::{self as note_service, LinkTargetPreview, MissingLinkTarget};
 use crate::services::recovery as recovery_service;
 use crate::services::search as search_service;
@@ -21,6 +22,70 @@ fn meta_path(state: &AppState, partition: &str) -> PathBuf {
     state
         .workspace_dir("workspaces", partition)
         .join("meta.json")
+}
+
+fn transfer_history(partition: &Path, from: &str, to: &str) {
+    if let Err(error) = note_history::relocate(
+        &note_history::directory(partition, from),
+        &note_history::directory(partition, to),
+    ) {
+        log::warn!("笔记已移动，但历史位置更新失败：{error}");
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistorySource {
+    relative_path: String,
+    workspace_id: String,
+    expected_workspace_root: String,
+}
+
+impl HistorySource {
+    fn location(&self, state: &AppState) -> Result<(PathBuf, Arc<Mutex<()>>), AppError> {
+        if self.expected_workspace_root.trim().is_empty()
+            || !note_service::is_markdown(&self.relative_path)
+        {
+            return Err(AppError::invalid_argument("无法确认历史记录所属笔记"));
+        }
+        let scope = state.workspace_scope_for(Some(&self.workspace_id))?;
+        ensure_expected_root(scope.root.path(), Some(&self.expected_workspace_root))?;
+        note_service::resolve_note(&scope.root, &self.relative_path)?;
+        Ok((
+            note_history::directory(
+                &history_partition(&state.data_dir, &scope.partition),
+                &self.relative_path,
+            ),
+            workspace_lock(state, &scope.root),
+        ))
+    }
+}
+
+#[tauri::command]
+pub async fn note_history_list(
+    state: State<'_, AppState>,
+    input: HistorySource,
+) -> Result<Vec<note_history::Version>, AppError> {
+    let (dir, lock) = input.location(&state)?;
+    run_blocking("note_history_list", move || {
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        note_history::list(&dir)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn note_history_read(
+    state: State<'_, AppState>,
+    input: HistorySource,
+    id: String,
+) -> Result<note_history::Snapshot, AppError> {
+    let (dir, lock) = input.location(&state)?;
+    run_blocking("note_history_read", move || {
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        note_history::read(&dir, &id)
+    })
+    .await
 }
 
 fn workspace_lock(state: &AppState, root: &WorkspaceRoot) -> Arc<Mutex<()>> {
@@ -110,6 +175,29 @@ pub async fn note_read(
         } else {
             note_service::read(&root, &relative_path)
         }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn note_preview_prefix(
+    state: State<'_, AppState>,
+    relative_path: String,
+    workspace_id: String,
+    expected_workspace_root: String,
+) -> Result<String, AppError> {
+    if workspace_id.trim().is_empty() || expected_workspace_root.trim().is_empty() {
+        return Err(AppError::invalid_argument("请选择要预览的工作区"));
+    }
+    let root = state.workspace_root_by_id(&workspace_id)?;
+    if normalize_root(&expected_workspace_root) != normalize_root(&display_path(root.path())) {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceInvalid,
+            "工作区已变化，请重新打开预览",
+        ));
+    }
+    run_blocking("note_preview_prefix", move || {
+        note_service::preview_prefix(&root, &relative_path)
     })
     .await
 }
@@ -398,7 +486,15 @@ pub async fn note_write(
         let _file_guard = file_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let document = note_service::write(&root, &relative_path, &content, &expected_revision)?;
+        let history =
+            note_history::directory(&history_partition(&data_dir, &partition), &relative_path);
+        let document = note_service::write_with_history(
+            &root,
+            &relative_path,
+            &content,
+            &expected_revision,
+            Some(&history),
+        )?;
         if let Err(error) = recovery_service::delete(&data_dir, &partition, &relative_path) {
             log::warn!("恢复草稿清理失败：{error}");
         }
@@ -418,11 +514,13 @@ pub async fn note_rename(
     let scope = state.workspace_scope_for(workspace_id.as_deref())?;
     let root = scope.root;
     let partition = scope.partition;
+    let history = history_partition(&state.data_dir, &partition);
     let meta_file = meta_path(&state, &partition);
     let lock = workspace_lock(&state, &root);
     run_blocking("note_rename", move || {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let document = note_service::rename(&root, &relative_path, &new_name)?;
+        transfer_history(&history, &relative_path, &document.relative_path);
         let mut meta = meta_service::load(&meta_file);
         meta_service::remap(&mut meta, &relative_path, &document.relative_path);
         save_meta_best_effort(&meta_file, &meta);
@@ -534,6 +632,11 @@ pub async fn note_move(
         } else {
             note_service::move_note(&root, &relative_path, &new_parent_relative_path)?
         };
+        transfer_history(
+            &history_partition(&data_dir, &partition),
+            &relative_path,
+            &document.relative_path,
+        );
         let mut meta = meta_service::load(&meta_file);
         meta_service::remap(&mut meta, &relative_path, &document.relative_path);
         save_meta_best_effort(&meta_file, &meta);
@@ -558,6 +661,11 @@ pub async fn note_trash(
     run_blocking("note_trash", move || {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let item = trash_service::trash(&data_dir, &root, &partition, &relative_path)?;
+        transfer_history(
+            &history_partition(&data_dir, &partition),
+            &relative_path,
+            &format!("trash:{}", item.trash_id),
+        );
         let mut meta = meta_service::load(&meta_file);
         meta_service::remove(&mut meta, &relative_path);
         save_meta_best_effort(&meta_file, &meta);
@@ -585,6 +693,11 @@ pub async fn note_restore(
     run_blocking("note_restore", move || {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let document = trash_service::restore(&data_dir, &root, &partition, &trash_id)?;
+        transfer_history(
+            &history_partition(&data_dir, &partition),
+            &format!("trash:{trash_id}"),
+            &document.relative_path,
+        );
         let mut meta = meta_service::load(&meta_file);
         meta_service::mark_opened(&mut meta, &document.relative_path);
         save_meta_best_effort(&meta_file, &meta);

@@ -16,7 +16,7 @@ import type {
   TeamResult,
 } from "@/types/api";
 
-const props = defineProps<{ binding: TeamBinding | null }>();
+const props = defineProps<{ binding: TeamBinding | null; previewOnOpen?: boolean }>();
 const emit = defineEmits<{
   "binding-change": [binding: TeamBinding | null];
   "busy-change": [busy: boolean];
@@ -245,7 +245,10 @@ async function unbind() {
   });
 }
 
-onMounted(loadAccounts);
+onMounted(() => {
+  void loadAccounts();
+  if (props.previewOnOpen) void previewSync();
+});
 onBeforeUnmount(() => {
   mounted = false;
   emit("busy-change", false);
@@ -355,6 +358,11 @@ onBeforeUnmount(() => {
 
     <section v-if="review" class="panel team-panel">
       <h2>团队同步预览</h2>
+      <p>
+        将从远端获取 {{ review.remoteChanges.length }} 项到
+        <code>{{ workspace.root }}</code>，向远端提交 {{ review.localChanges.length }} 项。涉及删除
+        {{ removals }} 项。
+      </p>
       <div class="team-change-groups">
         <div v-for="group in changeGroups" :key="group.label">
           <h3>{{ group.label }}（{{ group.changes.length }}）</h3>

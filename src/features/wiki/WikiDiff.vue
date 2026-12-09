@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-const props = defineProps<{ before: string | null; after: string | null }>();
+const props = withDefaults(
+  defineProps<{
+    before: string | null;
+    after: string | null;
+    beforeLabel?: string;
+    afterLabel?: string;
+  }>(),
+  { beforeLabel: "磁盘原文", afterLabel: "候选内容" },
+);
 
 const lines = computed(() => {
   const before = props.before?.split(/\r?\n/) ?? [];
@@ -41,19 +49,25 @@ const lines = computed(() => {
 <template>
   <p v-if="!lines.highlighted" class="muted">文档较长，显示并排全文。</p>
   <div class="diff-panes">
-    <section aria-label="磁盘原文">
-      <h3>磁盘原文</h3>
+    <section :aria-label="beforeLabel">
+      <h3>{{ beforeLabel }}</h3>
       <div v-if="before === null" class="blank muted">无现有文件</div>
-      <pre v-else tabindex="0" aria-label="磁盘原文内容"><span
+      <pre v-else-if="!lines.highlighted" tabindex="0" :aria-label="beforeLabel">{{ before }}</pre>
+      <pre v-else tabindex="0" :aria-label="beforeLabel + '内容'"><span
         v-for="(line, index) in lines.before"
         :key="index"
         :class="{ removed: lines.highlighted && !lines.unchangedBefore.has(index) }"
       ><span aria-hidden="true" class="line-no">{{ index + 1 }}</span>{{ line || " " }}</span></pre>
     </section>
-    <section aria-label="候选内容">
-      <h3>候选内容</h3>
+    <section :aria-label="afterLabel">
+      <h3>{{ afterLabel }}</h3>
       <div v-if="after === null" class="blank muted">确认将移除这篇发布文档</div>
-      <pre v-else tabindex="0" aria-label="候选文档内容"><span
+      <pre v-else-if="!lines.highlighted" tabindex="0" :aria-label="afterLabel">{{ after }}</pre>
+      <pre
+        v-else
+        tabindex="0"
+        :aria-label="afterLabel === '候选内容' ? '候选文档内容' : afterLabel + '内容'"
+      ><span
         v-for="(line, index) in lines.after"
         :key="index"
         :class="{ added: lines.highlighted && !lines.unchangedAfter.has(index) }"

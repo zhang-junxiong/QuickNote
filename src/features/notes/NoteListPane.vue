@@ -904,6 +904,7 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
       <AppIcon name="folder" class="empty-icon" />
       <h3>选择笔记根目录</h3>
       <button class="btn btn-primary" @click="chooseRoot">选择本地文件夹</button>
+      <RouterLink class="btn" to="/sync?tab=open">从另一台电脑接入笔记库</RouterLink>
     </div>
 
     <div v-else-if="workspace.viewMode === 'trash'" class="pane-scroll">

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
+import QuickOpenNotePreview from "./QuickOpenNotePreview.vue";
 import type { NoteSummary } from "@/types/api";
 import type { QuickOpenHeading } from "./document-outline";
 import { quickOpenFileName, rankQuickOpenHeadings, rankQuickOpenNotes } from "./quick-open";
@@ -8,6 +9,8 @@ import { quickOpenFileName, rankQuickOpenHeadings, rankQuickOpenNotes } from "./
 const props = defineProps<{
   open: boolean;
   notes?: readonly NoteSummary[];
+  previewTarget?: { workspaceId: string; root: string } | null;
+  readDraft?: (path: string, workspaceId: string, root: string) => string | null;
   busy: boolean;
   headings?: readonly QuickOpenHeading[];
 }>();
@@ -19,7 +22,7 @@ const emit = defineEmits<{
 
 type Scope = "notes" | "headings";
 type Result = { key: string; label: string; context?: string } & (
-  { path: string } | { heading: QuickOpenHeading }
+  { note: NoteSummary } | { heading: QuickOpenHeading }
 );
 
 const query = ref("");
@@ -51,8 +54,12 @@ const results = computed<Result[]>(() => {
     key: `note-${note.relativePath}`,
     label: quickOpenFileName(note.relativePath),
     context: note.relativePath,
-    path: note.relativePath,
+    note,
   }));
+});
+const highlightedNote = computed(() => {
+  const result = results.value[active.value];
+  return result && "note" in result ? result.note : null;
 });
 
 const emptyMessage = computed(() => {
@@ -89,7 +96,7 @@ function resultId(index: number) {
 function select(result: Result) {
   if (props.busy || composing.value) return;
   if ("heading" in result) emit("selectHeading", result.heading);
-  else emit("select", result.path);
+  else emit("select", result.note.relativePath);
 }
 
 function setScope(scope: Scope) {
@@ -181,6 +188,7 @@ async function onKeydown(event: KeyboardEvent) {
         aria-controls="quick-open-results"
         :aria-expanded="open"
         :aria-activedescendant="results.length ? resultId(active) : undefined"
+        :aria-describedby="highlightedNote && previewTarget ? 'quick-open-preview' : undefined"
         :placeholder="
           searchingHeadings
             ? '搜索标题或上级标题…'
@@ -211,12 +219,25 @@ async function onKeydown(event: KeyboardEvent) {
           :aria-disabled="busy"
           :title="result.context ?? result.label"
           @mousedown.prevent
+          @pointermove="!busy && (active = index)"
           @click="select(result)"
         >
           <strong>{{ result.label }}</strong>
           <span v-if="result.context" class="muted">{{ result.context }}</span>
         </li>
       </ul>
+      <QuickOpenNotePreview
+        v-if="highlightedNote && previewTarget"
+        :note="highlightedNote"
+        :target="previewTarget"
+        :draft="
+          readDraft?.(
+            highlightedNote.relativePath,
+            previewTarget.workspaceId,
+            previewTarget.root,
+          ) ?? null
+        "
+      />
       <p v-if="!results.length" class="quick-open-message muted" role="status">
         {{ emptyMessage }}
       </p>

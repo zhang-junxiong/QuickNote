@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ParagraphStyleSelect from "@/features/editor/ParagraphStyleSelect.vue";
 import {
   computed,
   nextTick,
@@ -1158,6 +1159,11 @@ onBeforeUnmount(() => {
       >
         <AppIcon name="chevron" :size="15" />
       </button>
+      <ParagraphStyleSelect
+        :current="editor?.paragraphStyle"
+        :disabled="!canUseEditorActions"
+        @choose="editor?.setParagraphStyle($event)"
+      />
       <button
         class="btn btn-ghost"
         type="button"
@@ -1281,6 +1287,7 @@ onBeforeUnmount(() => {
             enable-link-picker
             track-navigation
             :track-outline="outlineOpen"
+            track-paragraph-style
             :mode="mode"
             :read-only="quitLocked || movingReading"
             :pick-local-images="pickLocalImages"

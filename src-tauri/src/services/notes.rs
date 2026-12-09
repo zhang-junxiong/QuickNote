@@ -59,6 +59,34 @@ pub fn read(root: &WorkspaceRoot, relative_path: &str) -> Result<NoteDocument, A
     note_document(relative_path, bytes, metadata.modified().ok())
 }
 
+pub fn preview_prefix(root: &WorkspaceRoot, relative_path: &str) -> Result<String, AppError> {
+    const LIMIT: usize = 8192;
+    ensure_markdown(relative_path)?;
+    if relative_path.split('/').any(super::workspace::should_skip) {
+        return Err(AppError::new(
+            ErrorCode::InvalidPath,
+            "无法预览隐藏或保留目录中的笔记",
+        ));
+    }
+    let path = wiki_model::checked_path(root, relative_path, false)?;
+    let file = wiki_model::open_bounded_regular_file(&path, MAX_NOTE_BYTES as usize, "笔记")?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    let truncated = bytes.len() > LIMIT;
+    bytes.truncate(LIMIT);
+    match std::str::from_utf8(&bytes) {
+        Ok(text) => Ok(text.to_owned()),
+        Err(error) if truncated && error.error_len().is_none() => Ok(String::from_utf8(
+            bytes[..error.valid_up_to()].to_vec(),
+        )
+        .expect("已验证 UTF-8 前缀")),
+        Err(_) => Err(AppError::new(
+            ErrorCode::IoError,
+            "笔记不是 UTF-8 编码，无法预览",
+        )),
+    }
+}
+
 fn missing_markdown_target() -> AppError {
     AppError::new(
         ErrorCode::WorkspaceNotFound,
@@ -496,6 +524,16 @@ pub fn write(
     content: &str,
     expected_revision: &str,
 ) -> Result<NoteDocument, AppError> {
+    write_with_history(root, relative_path, content, expected_revision, None)
+}
+
+pub(crate) fn write_with_history(
+    root: &WorkspaceRoot,
+    relative_path: &str,
+    content: &str,
+    expected_revision: &str,
+    history_dir: Option<&Path>,
+) -> Result<NoteDocument, AppError> {
     ensure_markdown(relative_path)?;
     validate_revision(expected_revision)?;
     if content.len() as u64 > MAX_NOTE_BYTES {
@@ -518,6 +556,15 @@ pub fn write(
             expected_revision.to_lowercase(),
             current_revision
         )));
+    }
+    if let Some(dir) = history_dir.filter(|_| current_bytes != content.as_bytes()) {
+        super::note_history::record(dir, relative_path, &current_bytes).map_err(|error| {
+            AppError::new(
+                ErrorCode::IoError,
+                "保存历史版本失败，原笔记已保留，可重试或另存为",
+            )
+            .with_details(error.to_string())
+        })?;
     }
     atomic::write_atomic(&full, content.as_bytes())?;
     log::info!("笔记已保存：{relative_path}");
@@ -1094,6 +1141,23 @@ mod tests {
         let document = read(&root, "Inbox/hello.md").expect("读取笔记");
         assert_eq!(document.content, "# 你好\n\n正文");
         assert_eq!(document.revision.len(), 64);
+    }
+
+    #[test]
+    fn quick_open_preview_reads_only_a_bounded_valid_text_prefix() {
+        let (dir, root) = setup();
+        let text = format!("{}预览", "a".repeat(8191));
+        fs::write(dir.path().join("长笔记.md"), &text).unwrap();
+        assert_eq!(
+            preview_prefix(&root, "长笔记.md").unwrap(),
+            "a".repeat(8191)
+        );
+        fs::write(dir.path().join("无效.md"), [0xf0, 0x9f]).unwrap();
+        assert!(preview_prefix(&root, "无效.md").is_err());
+        fs::create_dir(dir.path().join(".quicknote")).unwrap();
+        fs::write(dir.path().join(".quicknote/私有.md"), "正文").unwrap();
+        assert!(preview_prefix(&root, ".quicknote/私有.md").is_err());
+        assert!(preview_prefix(&root, "../无效.md").is_err());
     }
 
     #[test]

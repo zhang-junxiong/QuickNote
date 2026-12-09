@@ -37,6 +37,15 @@ export const cloudService = {
     }),
   organizations: (accountId: string, workspaceId: string) =>
     invokeCommand<CloudOrganization[]>("cloud_list_organizations", { accountId, workspaceId }),
+  repositoryChoices: (input: {
+    workspaceId: string;
+    expectedWorkspaceRoot: string;
+    accountId: string;
+    owner: string;
+    repo: string;
+    repositoryId: string;
+    branch?: string;
+  }) => invokeCommand<string[]>("cloud_repository_choices", input),
   createRepository: (
     accountId: string,
     workspaceId: string,
@@ -50,6 +59,9 @@ export const cloudService = {
     repo: string;
     branch: string;
     overwrite?: boolean;
+    expectedWorkspaceRoot?: string;
+    expectedRepositoryId?: string;
+    initialFolder?: string;
   }) =>
     invokeCommand<CloudBindingResult>("cloud_bind_workspace", {
       workspaceId: input.workspaceId,
@@ -58,6 +70,11 @@ export const cloudService = {
       repo: input.repo,
       branch: input.branch,
       overwrite: input.overwrite ?? false,
+      ...(input.expectedWorkspaceRoot
+        ? { expectedWorkspaceRoot: input.expectedWorkspaceRoot }
+        : {}),
+      ...(input.expectedRepositoryId ? { expectedRepositoryId: input.expectedRepositoryId } : {}),
+      ...(input.initialFolder ? { initialFolder: input.initialFolder } : {}),
     }),
   binding: (workspaceId: string) =>
     invokeCommand<CloudBinding | null>("cloud_get_binding", { workspaceId }),

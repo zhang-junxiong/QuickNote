@@ -201,6 +201,29 @@ impl TeamObjectRepo {
         Ok(files)
     }
 
+    pub(crate) fn directory_choices(&self, head: &str) -> Result<Vec<String>, AppError> {
+        require_oid(head)?;
+        let entries = run_bytes(
+            self.path(),
+            &["ls-tree", "-rdz", "--name-only", head],
+            None,
+            MAX_TREE_BYTES,
+            None,
+        )?;
+        let mut seen = BTreeSet::new();
+        let mut paths = Vec::new();
+        for path in nul_rows(&entries)? {
+            if validate_scope(path).is_err() {
+                continue;
+            }
+            if !seen.insert(path.to_uppercase()) {
+                return Err(scope_error("仓库目录存在仅大小写不同的名称，无法安全选择"));
+            }
+            paths.push(path.to_owned());
+        }
+        Ok(paths)
+    }
+
     fn tree_entries(&self, treeish: &str, recursive: bool) -> Result<Vec<TreeEntry>, AppError> {
         let flags = if recursive { "-rz" } else { "-z" };
         let output = run_bytes(
@@ -632,6 +655,11 @@ mod tests {
                 &head,
             )
             .unwrap();
+        assert!(target.blob_ids().unwrap().is_empty());
+        assert_eq!(
+            target.directory_choices(&head).unwrap(),
+            ["teams", "teams/alice", "teams/alice2"]
+        );
         assert!(target.blob_ids().unwrap().is_empty());
         assert_eq!(
             target.scoped_files(&head, "teams/alice").unwrap(),

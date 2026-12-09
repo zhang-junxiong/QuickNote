@@ -19,10 +19,14 @@ import type {
 
 type RemoteSelection = { accountId: string; workspaceId: string };
 
-const props = withDefaults(defineProps<{ embedded?: boolean; legacyControls?: boolean }>(), {
-  embedded: false,
-  legacyControls: true,
-});
+const props = withDefaults(
+  defineProps<{ embedded?: boolean; legacyControls?: boolean; pickExisting?: boolean }>(),
+  {
+    embedded: false,
+    legacyControls: true,
+  },
+);
+const emit = defineEmits<{ choose: [repository: CloudRepository, accountId: string] }>();
 const toast = useToastStore();
 const workspace = useWorkspaceStore();
 
@@ -38,6 +42,8 @@ const repositories = ref<CloudRepository[]>([]);
 const repoWarnings = ref<string[]>([]);
 const repoSearch = ref("");
 const loadingRepos = ref(false);
+const nextPage = ref<number | null>(null);
+let lastSearch = "";
 const binding = ref<CloudBinding | null>(null);
 const workspaceSyncMode = ref<SyncMode>("disabled");
 const changingMode = ref(false);
@@ -110,6 +116,7 @@ function isSelected(selection: RemoteSelection): boolean {
 function clearRepositories() {
   repositoryRequest += 1;
   repositories.value = [];
+  nextPage.value = null;
   organizations.value = [];
   loadingRepos.value = false;
   repoWarnings.value = [];
@@ -201,24 +208,40 @@ async function changeSyncMode(mode: SyncMode) {
   }
 }
 
-async function loadRepositories() {
+async function loadRepositories(append = false) {
   const selection = remoteSelection();
   if (!selection) return;
   const { accountId, workspaceId } = selection;
+  const search = repoSearch.value.trim();
+  append = append && lastSearch === search;
+  const pageNumber = append ? nextPage.value : 1;
+  if (!pageNumber) return;
   const request = ++repositoryRequest;
   loadingRepos.value = true;
   try {
     const page = await cloudService.repositories(accountId, {
       workspaceId,
-      search: repoSearch.value.trim() || undefined,
+      ...(pageNumber > 1 ? { page: pageNumber } : {}),
+      search: search || undefined,
     });
     if (!isSelected(selection) || request !== repositoryRequest) return;
-    repositories.value = page.items;
+    const previous = append ? repositories.value : [];
+    repositories.value = [
+      ...previous,
+      ...page.items.filter(
+        (item) => !previous.some((old) => old.providerRepoId === item.providerRepoId),
+      ),
+    ];
+    nextPage.value = page.hasMore ? pageNumber + 1 : null;
+    lastSearch = search;
     repoWarnings.value = page.warnings;
   } catch (error) {
     if (isSelected(selection) && request === repositoryRequest) {
       fail("读取仓库失败", error);
-      repositories.value = [];
+      if (!append) {
+        repositories.value = [];
+        nextPage.value = null;
+      }
       await loadAccounts();
     }
   } finally {
@@ -378,6 +401,10 @@ function startBind(repo: CloudRepository) {
     toast.error("该仓库为只读，不能绑定为双向同步仓库");
     return;
   }
+  if (props.pickExisting) {
+    emit("choose", repo, selection.accountId);
+    return;
+  }
   bindTarget.value = { repo, selection };
   bindBranch.value = repo.defaultBranch || "main";
   bindWarnings.value = [];
@@ -486,6 +513,7 @@ onMounted(async () => {
   await loadProvider();
   await loadWorkspace();
   await loadAccounts();
+  if (props.pickExisting) await loadRepositories();
 });
 
 watch([() => workspace.currentWorkspaceId, () => props.legacyControls], loadWorkspace);
@@ -516,7 +544,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div class="cloud-grid" :class="{ 'accounts-only': !props.legacyControls }">
+    <div class="cloud-grid" :class="{ 'accounts-only': !props.legacyControls || pickExisting }">
       <section class="panel">
         <div class="panel-title-row">
           <h2>账号</h2>
@@ -578,7 +606,7 @@ onUnmounted(() => {
         </div>
       </section>
 
-      <section v-if="props.legacyControls" class="panel">
+      <section v-if="props.legacyControls && !pickExisting" class="panel">
         <h2>当前笔记库绑定</h2>
         <div v-if="workspace.configured" class="row">
           <span class="pill" :class="{ ok: workspaceSyncMode === 'enabled' }">
@@ -638,16 +666,17 @@ onUnmounted(() => {
             type="search"
             placeholder="搜索仓库名称或描述"
             :disabled="!canRequestRepositories"
-            @keyup.enter="loadRepositories"
+            @keyup.enter="loadRepositories()"
           />
           <button
             class="btn"
             :disabled="!canRequestRepositories || loadingRepos"
-            @click="loadRepositories"
+            @click="loadRepositories()"
           >
             {{ loadingRepos ? "加载中…" : "刷新" }}
           </button>
           <button
+            v-if="!pickExisting"
             class="btn btn-primary"
             :disabled="!canRequestRepositories || createBusy"
             @click="openCreateDialog"
@@ -699,11 +728,19 @@ onUnmounted(() => {
             :disabled="!canRequestRepositories || repoReadOnly(repo) || bindingBusy"
             @click="startBind(repo)"
           >
-            选择绑定
+            {{ pickExisting ? "选择此仓库" : "选择绑定" }}
           </button>
         </div>
       </div>
 
+      <button
+        v-if="nextPage"
+        class="btn"
+        :disabled="loadingRepos || !canRequestRepositories"
+        @click="loadRepositories(true)"
+      >
+        更多仓库
+      </button>
       <div v-if="bindTarget" class="bind-box">
         <h3>绑定到当前笔记库</h3>
         <p class="mono">{{ bindTarget.repo.fullName }}</p>

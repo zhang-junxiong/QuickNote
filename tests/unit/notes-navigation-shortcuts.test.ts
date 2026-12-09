@@ -162,6 +162,8 @@ describe("工作区导航快捷键", () => {
             revision: "rev1",
             modifiedAt: null,
           };
+        case "note_preview_prefix":
+          return "# 同名标题\n\n磁盘预览正文";
         default:
           return undefined;
       }
@@ -226,6 +228,34 @@ describe("工作区导航快捷键", () => {
     expect(workspace.selectedFolder).toBe("项目");
     expect(invoke).not.toHaveBeenCalledWith("search_query", expect.anything());
     expect(editor.focus).toHaveBeenCalledOnce();
+  });
+
+  it("Ctrl+P 就地预览草稿，箭头仅向当前工作区请求高亮笔记，Esc 保留编辑会话", async () => {
+    expect(await session.open(first.relativePath)).toBe(true);
+    session.updateContent("# 标题\n\n尚未保存的会议内容");
+    key(window, "p", { ctrlKey: true });
+    await vi.waitFor(() => expect(document.activeElement).toBe(quickOpenInput()));
+    const preview = () => document.querySelector("#quick-open-preview")?.textContent;
+    expect(preview()).toContain("尚未保存的会议内容");
+    expect(preview()).toContain("含未保存编辑");
+    expect(invoke).not.toHaveBeenCalledWith("note_preview_prefix", expect.anything());
+    key(quickOpenInput(), "ArrowDown");
+    await vi.waitFor(() => expect(preview()).toContain("磁盘预览正文"));
+    expect(preview()).toContain("资料");
+    expect(preview()).not.toContain("尚未保存");
+    expect(invoke).toHaveBeenCalledWith("note_preview_prefix", {
+      relativePath: second.relativePath,
+      workspaceId: "ws-a",
+      expectedWorkspaceRoot: "C:/notes",
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "note_read",
+      expect.objectContaining({ relativePath: second.relativePath }),
+    );
+    key(quickOpenInput(), "Escape");
+    await vi.waitFor(() => expect(preview()).toBeUndefined());
+    expect(session.path).toBe(first.relativePath);
+    expect(session.content).toContain("尚未保存的会议内容");
   });
 
   it("输入法组合期间 Esc 和 Enter 由输入法处理，结束后 Esc 恢复焦点", async () => {

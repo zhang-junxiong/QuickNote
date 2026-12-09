@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import {
   runFrozenClone,
@@ -36,11 +36,14 @@ import type {
 
 const TOKEN_ACCOUNT = "gitee:default";
 
-const props = withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
+const props = withDefaults(defineProps<{ embedded?: boolean; previewOnOpen?: boolean }>(), {
+  embedded: false,
+});
 const app = useAppStore();
 const session = useNoteSessionStore();
 const workspace = useWorkspaceStore();
 const toast = useToastStore();
+const emit = defineEmits<{ "busy-change": [busy: boolean] }>();
 
 const status = ref<SyncStatus | null>(null);
 const cloudBinding = ref<CloudBinding | null>(null);
@@ -54,6 +57,12 @@ const busy = ref<"save" | "test" | "preview" | "sync" | "clone" | "conflict" | "
   null,
 );
 const confirmingSync = ref(false);
+watch(busy, (value) => emit("busy-change", value !== null), { flush: "sync" });
+let mounted = true;
+onBeforeUnmount(() => {
+  mounted = false;
+  emit("busy-change", false);
+});
 const previewWorkspaceId = ref<string | null>(null);
 const executingWorkspaceId = ref<string | null>(null);
 const changingMode = ref(false);
@@ -173,6 +182,7 @@ function scopeTarget() {
 
 function isCurrentTarget(target: ReturnType<typeof scopeTarget>) {
   return (
+    mounted &&
     target.generation === workspacePanelGeneration &&
     target.id === workspace.currentWorkspaceId &&
     target.root === workspace.root
@@ -515,8 +525,8 @@ async function executeSync() {
     return;
   }
   confirmingSync.value = false;
-  if (!(await flushAllWindows(id)) || workspace.currentWorkspaceId !== id || !syncEnabled.value)
-    return;
+  const target = scopeTarget();
+  if (!(await flushAllWindows(id)) || !isCurrentTarget(target) || !syncEnabled.value) return;
   lastResult.value = null;
   initialPullRecovery.value = null;
   busy.value = "sync";
@@ -751,8 +761,16 @@ watch([() => status.value?.remoteUrl, () => status.value?.branch], () => {
   remoteFolders.value = [];
 });
 onMounted(async () => {
+  const target = { id: workspace.currentWorkspaceId, root: workspace.root };
   await workspace.refreshStatus();
   await loadWorkspacePanel();
+  if (
+    props.previewOnOpen &&
+    mounted &&
+    target.id === workspace.currentWorkspaceId &&
+    target.root === workspace.root
+  )
+    await previewSync();
 });
 </script>
 
@@ -765,8 +783,8 @@ onMounted(async () => {
       </div>
     </header>
 
-    <div class="sync-grid">
-      <section class="panel sync-config">
+    <div class="sync-grid" :class="{ guided: previewOnOpen }">
+      <section v-if="!previewOnOpen" class="panel sync-config">
         <h2>{{ cloudBound ? "云端仓库" : "手动配置 Gitee 仓库" }}</h2>
         <template v-if="!cloudBound">
           <div class="form-grid">
@@ -995,7 +1013,7 @@ onMounted(async () => {
       </section>
 
       <section
-        v-if="workspace.configured"
+        v-if="workspace.configured && !previewOnOpen"
         class="panel sync-scope"
         aria-labelledby="sync-scope-title"
       >
@@ -1086,6 +1104,17 @@ onMounted(async () => {
         </div>
         <div v-if="!preview" class="empty-box" />
         <template v-else>
+          <p v-if="previewOnOpen">
+            将从远端获取 {{ preview.remoteChanges.length }} 项到
+            <code>{{ workspace.root }}</code>，向远端提交
+            {{ preview.localChanges.length }} 项。涉及删除
+            {{
+              [...preview.localChanges, ...preview.remoteChanges].filter(
+                (item) => item.kind === "deleted",
+              ).length
+            }}
+            项。
+          </p>
           <div class="preview-meta">
             <span>分支 {{ preview.branch }}</span>
             <span v-if="preview.initialPull" class="pill">首次从远端拉取</span>
@@ -1166,7 +1195,7 @@ onMounted(async () => {
         </template>
       </section>
 
-      <section class="panel sync-history">
+      <section v-if="!previewOnOpen" class="panel sync-history">
         <h2>最近同步记录</h2>
         <div v-if="!history.length" class="empty-box">
           <p class="muted">还没有同步记录。</p>
@@ -1276,6 +1305,13 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.sync-grid.guided {
+  display: flex;
+  flex-direction: column;
+}
+.guided .sync-preview {
+  order: -1;
+}
 .sync-page {
   display: flex;
   min-height: 100vh;

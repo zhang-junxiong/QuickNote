@@ -45,6 +45,12 @@ export interface LinkTargetPreview {
 export const noteService = {
   list: (workspaceId?: string | null) =>
     invokeCommand<NoteSummary[]>("note_list", { workspaceId: workspaceId ?? null }),
+  previewPrefix: (relativePath: string, workspaceId: string, expectedWorkspaceRoot: string) =>
+    invokeCommand<string>("note_preview_prefix", {
+      relativePath,
+      workspaceId,
+      expectedWorkspaceRoot,
+    }),
   read: (relativePath: string, workspaceId?: string | null, options?: { viaWiki: true }) =>
     invokeCommand<NoteDocument>("note_read", {
       relativePath,

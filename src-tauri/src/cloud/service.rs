@@ -252,10 +252,18 @@ impl CloudService {
         repo: &str,
         branch: &str,
         overwrite: bool,
+        expected_repository_id: Option<&str>,
     ) -> Result<CloudBindingResult, AppError> {
         self.repositories
             .bind_workspace(
-                workspace, partition, account_id, owner, repo, branch, overwrite,
+                workspace,
+                partition,
+                account_id,
+                owner,
+                repo,
+                branch,
+                overwrite,
+                expected_repository_id,
             )
             .await
     }
@@ -301,6 +309,18 @@ impl CloudService {
     ) -> Result<(String, super::model::RepositoryInfo, GitAuth), AppError> {
         self.credentials
             .resolve_gitee_team_context(account_id, owner, name, expected_repository_id)
+            .await
+    }
+
+    pub(crate) async fn selected_repository_auth(
+        &self,
+        account_id: &str,
+        owner: &str,
+        name: &str,
+        expected_id: &str,
+    ) -> Result<(String, super::model::RepositoryInfo, GitAuth), AppError> {
+        self.credentials
+            .selected_repository_auth(account_id, owner, name, Some(expected_id))
             .await
     }
 

@@ -18,11 +18,13 @@ export const teamSyncService = {
       "accountId" | "owner" | "repository" | "branch" | "remoteDirectory"
     >,
     expectedBindingId: string | null,
+    expectedRepositoryId?: string,
   ) =>
     invokeCommand<TeamBinding>("team_sync_bind", {
       ...target,
       ...selection,
       expectedBindingId,
+      ...(expectedRepositoryId ? { expectedRepositoryId } : {}),
     }),
   unbind: (target: BoundTeamWorkspace) => invokeCommand<void>("team_sync_unbind", { ...target }),
   preview: (target: BoundTeamWorkspace) =>

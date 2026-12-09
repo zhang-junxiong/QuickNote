@@ -256,7 +256,7 @@ function selectedLines(state: EditorState, range: SelectionRange) {
   return { first, last };
 }
 
-function selectedLineNumbers(state: EditorState) {
+export function selectedLineNumbers(state: EditorState) {
   const lines = new Set<number>();
   for (const range of state.selection.ranges) {
     const { first, last } = selectedLines(state, range);
@@ -358,87 +358,84 @@ function removeListMarkers(state: EditorState, entries: ReturnType<typeof getLis
   ];
 }
 
-function toggleList(ordered: boolean): Command {
-  return (view) => {
-    const { state } = view;
-    if (state.readOnly || view.compositionStarted) return false;
-    const cursorLines = new Set(
-      state.selection.ranges
-        .filter((range) => range.empty)
-        .map((range) => state.doc.lineAt(range.from).number),
+export function listStyleChanges(state: EditorState, ordered: boolean): ChangeSpec[] {
+  const cursorLines = new Set(
+    state.selection.ranges
+      .filter((range) => range.empty)
+      .map((range) => state.doc.lineAt(range.from).number),
+  );
+  const entries = selectedLineNumbers(state)
+    .map((number) => getListLine(state, number))
+    .filter(
+      ({ line, range, item, marker }) =>
+        (line.text.trim() || cursorLines.has(line.number)) &&
+        (!item || marker) &&
+        !enclosingNode(state, range, structuralBlocks),
     );
-    const entries = selectedLineNumbers(state)
-      .map((number) => getListLine(state, number))
-      .filter(
-        ({ line, range, item, marker }) =>
-          (line.text.trim() || cursorLines.has(line.number)) &&
-          (!item || marker) &&
-          !enclosingNode(state, range, structuralBlocks),
-      );
-    const isOrdered = (marker: string) => /^[0-9]/.test(marker);
-    const remove = entries.every(({ marker }) => Boolean(marker) && isOrdered(marker) === ordered);
-    if (remove) {
-      dispatchLineChanges(view, removeListMarkers(state, entries));
-      return true;
-    }
-    const changes: ChangeSpec[] = [];
-    const indentShifts = new Map<number, number>();
-    const numbering = new Map<number, { next: number; delimiter: string }>();
-    let previous = 0;
-    for (const { line, indent, range, item, marker, bodyStart } of entries) {
-      if (marker && isOrdered(marker) === ordered) {
-        if (ordered) {
-          numbering.set(indent.length, {
-            next: Number.parseInt(marker, 10) + 1,
-            delimiter: marker.at(-1) ?? ".",
-          });
-        }
-        previous = line.number;
-        continue;
-      }
-      if (previous && line.number > previous + 1) numbering.clear();
-      for (const depth of numbering.keys()) {
-        if (depth > indent.length) numbering.delete(depth);
-      }
-      let nextMarker = "-";
+  const isOrdered = (marker: string) => /^[0-9]/.test(marker);
+  const remove = entries.every(({ marker }) => Boolean(marker) && isOrdered(marker) === ordered);
+  if (remove) return removeListMarkers(state, entries);
+  const changes: ChangeSpec[] = [];
+  const indentShifts = new Map<number, number>();
+  const numbering = new Map<number, { next: number; delimiter: string }>();
+  let previous = 0;
+  for (const { line, indent, range, item, marker, bodyStart } of entries) {
+    if (marker && isOrdered(marker) === ordered) {
       if (ordered) {
-        const preceding = line.number > 1 ? getListLine(state, line.number - 1) : null;
-        const sibling =
-          preceding?.indent === indent && isOrdered(preceding.marker) ? preceding.marker : "";
-        const count = numbering.get(indent.length) ?? {
-          next: sibling ? Number.parseInt(sibling, 10) + 1 : 1,
-          delimiter: sibling.at(-1) ?? ".",
-        };
-        nextMarker = `${count.next > 999_999_999 ? 1 : count.next}${count.delimiter}`;
-        numbering.set(indent.length, { ...count, next: count.next + 1 });
+        numbering.set(indent.length, {
+          next: Number.parseInt(marker, 10) + 1,
+          delimiter: marker.at(-1) ?? ".",
+        });
       }
       previous = line.number;
-      // Preserve a multiline item's content column when replacing its marker.
-      const hasChildren = Boolean(item && item.to > line.to);
-      const previousWidth = bodyStart - range.from;
-      const spacing = hasChildren ? Math.min(4, Math.max(1, previousWidth - nextMarker.length)) : 1;
-      const prefix = nextMarker + " ".repeat(spacing);
-      if (hasChildren && prefix.length > previousWidth && item) {
-        const end = state.doc.lineAt(item.to).number;
-        for (let number = line.number + 1; number <= end; number += 1) {
-          const child = state.doc.line(number);
-          if (
-            child.text.trim() &&
-            /^[ \t]*/.exec(child.text)![0].length >= indent.length + previousWidth
-          ) {
-            indentShifts.set(
-              number,
-              (indentShifts.get(number) ?? 0) + prefix.length - previousWidth,
-            );
-          }
+      continue;
+    }
+    if (previous && line.number > previous + 1) numbering.clear();
+    for (const depth of numbering.keys()) {
+      if (depth > indent.length) numbering.delete(depth);
+    }
+    let nextMarker = "-";
+    if (ordered) {
+      const preceding = line.number > 1 ? getListLine(state, line.number - 1) : null;
+      const sibling =
+        preceding?.indent === indent && isOrdered(preceding.marker) ? preceding.marker : "";
+      const count = numbering.get(indent.length) ?? {
+        next: sibling ? Number.parseInt(sibling, 10) + 1 : 1,
+        delimiter: sibling.at(-1) ?? ".",
+      };
+      nextMarker = `${count.next > 999_999_999 ? 1 : count.next}${count.delimiter}`;
+      numbering.set(indent.length, { ...count, next: count.next + 1 });
+    }
+    previous = line.number;
+    // Preserve a multiline item's content column when replacing its marker.
+    const hasChildren = Boolean(item && item.to > line.to);
+    const previousWidth = bodyStart - range.from;
+    const spacing = hasChildren ? Math.min(4, Math.max(1, previousWidth - nextMarker.length)) : 1;
+    const prefix = nextMarker + " ".repeat(spacing);
+    if (hasChildren && prefix.length > previousWidth && item) {
+      const end = state.doc.lineAt(item.to).number;
+      for (let number = line.number + 1; number <= end; number += 1) {
+        const child = state.doc.line(number);
+        if (
+          child.text.trim() &&
+          /^[ \t]*/.exec(child.text)![0].length >= indent.length + previousWidth
+        ) {
+          indentShifts.set(number, (indentShifts.get(number) ?? 0) + prefix.length - previousWidth);
         }
       }
-      changes.push({ from: range.from, to: bodyStart, insert: prefix });
     }
-    for (const [number, width] of indentShifts) {
-      changes.push({ from: state.doc.line(number).from, insert: " ".repeat(width) });
-    }
-    dispatchLineChanges(view, changes);
+    changes.push({ from: range.from, to: bodyStart, insert: prefix });
+  }
+  for (const [number, width] of indentShifts) {
+    changes.push({ from: state.doc.line(number).from, insert: " ".repeat(width) });
+  }
+  return changes;
+}
+
+function toggleList(ordered: boolean): Command {
+  return (view) => {
+    if (view.state.readOnly || view.compositionStarted) return false;
+    dispatchLineChanges(view, listStyleChanges(view.state, ordered));
     return true;
   };
 }

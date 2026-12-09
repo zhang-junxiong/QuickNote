@@ -40,6 +40,7 @@ import NoteImageViewer from "./NoteImageViewer.vue";
 import LinkPickerDialog from "./LinkPickerDialog.vue";
 import { linkPickerHeadings, type LinkPickerCatalog } from "./link-picker-target";
 import type { ChineseTypographyAction } from "./markdown/chinese-typography-rules";
+import type { ParagraphStyle } from "./markdown/paragraph-style";
 import { structuralShortcutLabels } from "./markdown/structural-shortcuts";
 import {
   captureTableGridSelection,
@@ -60,6 +61,7 @@ const props = withDefaults(
     workspaceId?: string | null;
     externalDocumentId?: string | null;
     documentKey?: string;
+    trackParagraphStyle?: boolean;
     trackOutline?: boolean;
     trackStatistics?: boolean;
     trackNavigation?: boolean;
@@ -85,6 +87,7 @@ const props = withDefaults(
   },
 );
 
+const paragraphStyle = shallowRef<ParagraphStyle>();
 const emit = defineEmits<{
   (event: "update:modelValue", value: string): void;
   (event: "openLink", url: string, origin?: EditorNavigationPosition): void;
@@ -180,6 +183,11 @@ onMounted(() => {
     displaySettings: displaySettings.value,
     writingView: props.writingView,
     trackOutline: props.trackOutline,
+    onParagraphStyle: props.trackParagraphStyle
+      ? (value) => {
+          paragraphStyle.value = value;
+        }
+      : undefined,
     onOutlinePosition: (position) => emit("outlinePosition", position, documentKey),
     trackStatistics: props.trackStatistics,
     onStatistics: (snapshot) => emit("statistics", snapshot, documentKey),
@@ -1172,6 +1180,10 @@ onBeforeUnmount(() => {
 });
 
 defineExpose({
+  paragraphStyle,
+  setParagraphStyle: (value: string) => {
+    if (!adapter.value?.setParagraphStyle(value)) toast.error("当前选区无法转换为这个段落样式");
+  },
   focus: () => adapter.value?.focus(),
   undo: () => adapter.value?.undo(),
   redo: () => adapter.value?.redo(),
