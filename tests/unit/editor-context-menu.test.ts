@@ -203,17 +203,18 @@ it("同一自定义快捷键适用于单元格格式和表格尺寸，原按键�
   expect(keys).toContain("Ctrl+Alt+T");
   expect(keys).not.toContain("Ctrl+T");
   const search = help.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const tableResult = () => help.querySelector('[data-help-topic="table"] .editor-help-result');
   search.value = "Ctrl+Alt+T";
   search.dispatchEvent(new Event("input", { bubbles: true }));
   await nextTick();
-  expect(tableTopic.style.display).not.toBe("none");
+  expect(tableResult()?.textContent).toContain("Ctrl+Alt+T");
   const shortcuts = appSettings.editorFormatShortcuts;
   appSettings.editorFormatShortcuts = {};
   await nextTick();
-  expect(tableTopic.style.display).toBe("none");
+  expect(tableResult()).toBeNull();
   appSettings.editorFormatShortcuts = shortcuts;
   await nextTick();
-  expect(tableTopic.style.display).not.toBe("none");
+  expect(tableResult()?.textContent).toContain("Ctrl+Alt+T");
   press(search, "Escape");
   await nextTick();
 
