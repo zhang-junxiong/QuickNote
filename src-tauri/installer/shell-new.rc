@@ -1,0 +1,15 @@
+// Explorer reads MenuText and ItemName as indirect string resources.
+// ItemName includes the real extension since ShellNew uses NoExtension.
+LANGUAGE 0x09, 0x01
+STRINGTABLE
+BEGIN
+    4101 "Markdown document"
+    4102 "Markdown document.md"
+END
+
+LANGUAGE 0x04, 0x02
+STRINGTABLE
+BEGIN
+    4101 "Markdown 文档"
+    4102 "Markdown 文档.md"
+END

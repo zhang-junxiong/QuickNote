@@ -29,7 +29,14 @@ pub fn macro_body(script: &str, name: &str) -> Option<String> {
 /// 展开脚本里的 `!define NAME "value"`，便于断言最终写入的注册表路径。
 pub fn expand_defines(script: &str) -> String {
     let mut output = script.to_string();
-    for name in ["QN_PROGID", "QN_CLASSES", "QN_EXE", "QN_APP_CAPABILITIES"] {
+    for name in [
+        "QN_PROGID",
+        "QN_CLASSES",
+        "QN_EXE",
+        "QN_APP_CAPABILITIES",
+        "QN_NEW_EXTENSION",
+        "QN_NEW_PROGID",
+    ] {
         let marker = format!("!define {name} ");
         let Some(start) = output.find(&marker) else {
             continue;
@@ -82,6 +89,60 @@ pub fn unregister_body() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const INNO: &str = include_str!("../../installer/QuickNote.iss");
+
+    #[test]
+    fn explorer_new_creates_an_empty_md_file_and_uninstalls_its_private_type() {
+        let template = r"Software\Classes\.quicknote-new-markdown";
+        let prog_id = "QuickNote.NewMarkdownDocument";
+        let install = register_body().unwrap();
+        let uninstall = unregister_body().unwrap();
+        let inno = INNO.replace(r"{app}\{#MyAppExeName}", r"$INSTDIR\quicknote.exe");
+        let exe = r"$INSTDIR\quicknote.exe";
+        let shell_new = format!(r"{template}\ShellNew");
+        let config = format!(r"{shell_new}\Config");
+
+        for (key, name, value) in [
+            (template, "", prog_id.to_string()),
+            (&shell_new, "NullFile", String::new()),
+            (&shell_new, "MenuText", format!("@{exe},-4101")),
+            (&shell_new, "ItemName", format!("@{exe},-4102")),
+            (&config, "NoExtension", String::new()),
+        ] {
+            assert!(install.contains(&format!(r#"WriteRegStr HKCU "{key}" "{name}" "{value}""#)));
+            let value_name = if name.is_empty() {
+                String::new()
+            } else {
+                format!(r#"ValueName: "{name}"; "#)
+            };
+            assert!(inno.contains(&format!(
+                r#"Root: HKCU; Subkey: "{key}"; ValueType: string; {value_name}ValueData: "{value}""#
+            )));
+        }
+        let resources = include_str!("../../installer/shell-new.rc");
+        let names: Vec<_> = resources
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("4102 "))
+            .collect();
+        assert!(!names.is_empty() && names.iter().all(|name| name.ends_with(".md\"")));
+
+        for key in [template, &format!(r"Software\Classes\{prog_id}")] {
+            assert!(uninstall.contains(&format!(r#"DeleteRegKey HKCU "{key}""#)));
+            assert!(inno.lines().any(|line| {
+                line.contains(&format!(r#"Root: HKCU; Subkey: "{key}";"#))
+                    && line.contains("Flags: uninsdeletekey")
+            }));
+        }
+        for extension in FILE_ASSOCIATION_EXTENSIONS {
+            let key = format!(r"Software\Classes\{extension}");
+            for script in [&install, &uninstall, &inno] {
+                assert!(!script.contains(&format!(r#""{key}""#)));
+                assert!(!script.contains(&format!(r#""{key}\ShellNew"#)));
+            }
+        }
+        assert!(!inno.to_lowercase().contains("userchoice"));
+    }
 
     /// F05：不得再使用 Tauri 的 fileAssociations。
     /// 它会用 APP_ASSOCIATE 改写 `Software\Classes\.md` 的默认值并共用通用类名。

@@ -17,6 +17,8 @@
 !define QN_CLASSES "Software\Classes"
 !define QN_EXE "$INSTDIR\${MAINBINARYNAME}.exe"
 !define QN_APP_CAPABILITIES "${QN_CLASSES}\Applications\${MAINBINARYNAME}.exe\Capabilities"
+!define QN_NEW_EXTENSION "${QN_CLASSES}\.quicknote-new-markdown"
+!define QN_NEW_PROGID "QuickNote.NewMarkdownDocument"
 
 !macro QN_ShellNotifyAssocChanged
   ; 通知资源管理器关联已变化，使「打开方式」列表即时生效。
@@ -39,6 +41,16 @@
   WriteRegStr HKCU "${QN_CLASSES}\.markdown\OpenWithProgids" "${QN_PROGID}" ""
   WriteRegStr HKCU "${QN_CLASSES}\.md\OpenWithList" "${QN_PROGID}" "0"
   WriteRegStr HKCU "${QN_CLASSES}\.markdown\OpenWithList" "${QN_PROGID}" "0"
+
+  ; Explorer 只枚举有文件类型的「新建」项。将模板登记在产品自己的类型下，
+  ; 即使 .md 没有默认编辑器也能创建。NoExtension 禁止追加内部模板扩展名。
+  WriteRegStr HKCU "${QN_NEW_EXTENSION}" "" "${QN_NEW_PROGID}"
+  WriteRegStr HKCU "${QN_CLASSES}\${QN_NEW_PROGID}" "" "Markdown 文档.md"
+  WriteRegStr HKCU "${QN_CLASSES}\${QN_NEW_PROGID}\DefaultIcon" "" '"${QN_EXE}",0'
+  WriteRegStr HKCU "${QN_NEW_EXTENSION}\ShellNew" "NullFile" ""
+  WriteRegStr HKCU "${QN_NEW_EXTENSION}\ShellNew" "MenuText" "@${QN_EXE},-4101"
+  WriteRegStr HKCU "${QN_NEW_EXTENSION}\ShellNew" "ItemName" "@${QN_EXE},-4102"
+  WriteRegStr HKCU "${QN_NEW_EXTENSION}\ShellNew\Config" "NoExtension" ""
 
   ; 3. 应用级能力声明：Windows「默认应用」读取 RegisteredApplications 指向的
   ;    Capabilities 键，其中必须包含应用说明与扩展名到 ProgID 的映射。
@@ -67,6 +79,8 @@
   DeleteRegValue HKCU "${QN_CLASSES}\.markdown\OpenWithProgids" "${QN_PROGID}"
   DeleteRegValue HKCU "${QN_CLASSES}\.md\OpenWithList" "${QN_PROGID}"
   DeleteRegValue HKCU "${QN_CLASSES}\.markdown\OpenWithList" "${QN_PROGID}"
+  DeleteRegKey HKCU "${QN_NEW_EXTENSION}"
+  DeleteRegKey HKCU "${QN_CLASSES}\${QN_NEW_PROGID}"
   DeleteRegValue HKCU "Software\RegisteredApplications" "QuickNote"
   DeleteRegKey HKCU "${QN_CLASSES}\Applications\${MAINBINARYNAME}.exe"
 !macroend

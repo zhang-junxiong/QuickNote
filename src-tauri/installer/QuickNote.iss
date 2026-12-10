@@ -73,6 +73,15 @@ Root: HKCU; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: str
 Root: HKCU; Subkey: "Software\Classes\.md\OpenWithList"; ValueType: string; ValueName: "QuickNote.Markdown.1"; ValueData: "0"; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\.markdown\OpenWithList"; ValueType: string; ValueName: "QuickNote.Markdown.1"; ValueData: "0"; Flags: uninsdeletevalue
 
+; 专用模板只用于资源管理器「新建」，生成的文件使用真正的 .md 后缀。
+Root: HKCU; Subkey: "Software\Classes\.quicknote-new-markdown"; ValueType: string; ValueData: "QuickNote.NewMarkdownDocument"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\QuickNote.NewMarkdownDocument"; ValueType: string; ValueData: "Markdown 文档.md"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\QuickNote.NewMarkdownDocument\DefaultIcon"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"",0"
+Root: HKCU; Subkey: "Software\Classes\.quicknote-new-markdown\ShellNew"; ValueType: string; ValueName: "NullFile"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\.quicknote-new-markdown\ShellNew"; ValueType: string; ValueName: "MenuText"; ValueData: "@{app}\{#MyAppExeName},-4101"
+Root: HKCU; Subkey: "Software\Classes\.quicknote-new-markdown\ShellNew"; ValueType: string; ValueName: "ItemName"; ValueData: "@{app}\{#MyAppExeName},-4102"
+Root: HKCU; Subkey: "Software\Classes\.quicknote-new-markdown\ShellNew\Config"; ValueType: string; ValueName: "NoExtension"; ValueData: ""
+
 ; 应用级文件关联能力。
 Root: HKCU; Subkey: "Software\Classes\Applications\quicknote.exe"; ValueType: string; ValueData: "Markdown 笔记（QuickNote）"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\Applications\quicknote.exe\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
