@@ -1,6 +1,6 @@
 [package]
 name = "quicknote"
-version = "0.1.24"
+version = "0.1.25"
 description = "QuickNote — 本地优先的 Windows Markdown 笔记应用"
 authors = ["QuickNote"]
 edition = "2021"
