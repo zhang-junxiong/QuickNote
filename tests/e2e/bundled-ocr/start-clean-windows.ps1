@@ -4,7 +4,7 @@ Installs an exact QuickNote candidate in a fresh, offline Windows Sandbox and ex
 .EXAMPLE
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\e2e\bundled-ocr\start-clean-windows.ps1 -Installer "D:\build\QuickNote_x64-setup.exe"
 .NOTES
-Requires Windows Sandbox and Node.js 22+ on the host, used only by the UI test driver.
+Requires Windows Sandbox on the host. The release UI test uses Windows UI Automation.
 Supply -WebView2OfflineInstaller when the guest image lacks Microsoft's WebView2 Runtime.
 -PrepareOnly stages the same inputs and prints the .wsb path without starting or installing anything.
 Pass -RunsDirectory to keep every test run and its evidence in a chosen persistent directory.
@@ -17,26 +17,20 @@ Use -FreshDevice for a separate clean physical Windows machine with networking d
 param(
     [Parameter(Mandatory)][string]$Installer,
     [string]$WebView2OfflineInstaller,
-    [string]$NodePath,
+    [string]$NodePath, # Compatibility with earlier launchers; the native release test uses no Node runtime.
     [string]$RunsDirectory=$env:TEMP,
     [switch]$PrepareOnly
 )
 $ErrorActionPreference='Stop'
 $env:PSModulePath=(Join-Path $PSHOME 'Modules')+[IO.Path]::PathSeparator+$env:PSModulePath
 $installerInfo=Get-Item -LiteralPath $Installer
-if(!$NodePath){$NodePath=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source}
-if(!(Test-Path -LiteralPath $NodePath -PathType Leaf)){throw 'The harness requires the Windows Node.js 22+ executable (test driver only).'}
-$nodeVersion=(& $NodePath --version | Select-Object -Last 1)
-$major=[int]$nodeVersion.TrimStart('v').Split('.')[0]
-if($major -lt 22){throw 'Node.js 22+ is required by the test driver.'}
 [void](New-Item -Path $RunsDirectory -ItemType Directory -Force)
 $case=Join-Path (Get-Item -LiteralPath $RunsDirectory).FullName ('quicknote-offline-guest-'+[guid]::NewGuid().ToString('N'))
 $inputPath=Join-Path $case 'input';$outputPath=Join-Path $case 'evidence'
 [void](New-Item -Path $inputPath,$outputPath -ItemType Directory)
 $here=Join-Path $PSScriptRoot 'input'
-Copy-Item -LiteralPath (Join-Path $here 'guest.ps1'),(Join-Path $here 'verify-search.mjs') -Destination $inputPath
+Copy-Item -LiteralPath (Join-Path $here 'guest.ps1'),(Join-Path $here 'verify-installed-search.ps1') -Destination $inputPath
 Copy-Item -LiteralPath (Join-Path $here 'fixture') -Destination $inputPath -Recurse
-Copy-Item -LiteralPath $NodePath -Destination (Join-Path $inputPath 'node.exe')
 Copy-Item -LiteralPath $installerInfo.FullName -Destination (Join-Path $inputPath 'QuickNote-setup.exe')
 $hash=(Get-FileHash -LiteralPath $installerInfo.FullName -Algorithm SHA256).Hash
 $hash|Set-Content -LiteralPath (Join-Path $inputPath 'installer.sha256') -Encoding ASCII
@@ -84,7 +78,7 @@ if($launcher){
     [ordered]@{status='BLOCKED';reason='Windows Sandbox launcher is unavailable';hostRebootPending=$pending;installerSHA256=$hash;preparedWSB=$wsb}|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $outputPath 'host.json') -Encoding UTF8
     throw ('Windows Sandbox could not start. Host reboot pending: '+$pending+'. The WSB and evidence folder are ready.')
 }
-$end=[DateTime]::UtcNow.AddMinutes(6)
+$end=[DateTime]::UtcNow.AddMinutes(15)
 $marker=Join-Path $outputPath 'finished.txt'
 while([DateTime]::UtcNow -lt $end -and !(Test-Path -LiteralPath $marker)){Start-Sleep -Seconds 2}
 if(!(Test-Path -LiteralPath $marker)){throw ('Guest timed out. See partial evidence in '+$outputPath)}

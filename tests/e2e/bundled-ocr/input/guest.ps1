@@ -15,7 +15,9 @@ function Check($name,$ok,$details=$null) {
 function WebView-Version {
     $id='{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
     foreach($base in @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients','HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients','HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients')){
-        $v=(Get-ItemPropertyValue -LiteralPath (Join-Path $base $id) -Name pv -ErrorAction SilentlyContinue)
+        $key=Get-Item -LiteralPath (Join-Path $base $id) -ErrorAction SilentlyContinue
+        if(!$key){continue}
+        $v=$key.GetValue('pv')
         if($v -and $v -ne '0.0.0.0'){return $v}
     }
 }
@@ -40,7 +42,7 @@ try {
     $engines=@(foreach($p in $paths){Get-ChildItem -LiteralPath $p -Filter tesseract.exe -File -Recurse -ErrorAction SilentlyContinue|ForEach-Object {$_.FullName}})
     $commands=@(Get-Command tesseract.exe -All -ErrorAction SilentlyContinue|ForEach-Object {$_.Source})
     $reg=@(foreach($key in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall','HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')){
-        if(Test-Path -LiteralPath $key){Get-ChildItem -LiteralPath $key|ForEach-Object {$v=Get-ItemPropertyValue -LiteralPath $_.PSPath -Name DisplayName -ErrorAction SilentlyContinue;if($v -match 'Tesseract|QuickNote'){ $v }}}
+        if(Test-Path -LiteralPath $key){Get-ChildItem -LiteralPath $key|ForEach-Object {$v=$_.GetValue('DisplayName');if($v -match 'Tesseract|QuickNote'){ $v }}}
     })
     Check 'no system OCR executable, PATH command, previous QuickNote or OCR installation' ($engines.Count+$commands.Count+$reg.Count -eq 0) @{searched=$paths;files=$engines;commands=$commands;registered=$reg}
     $wv=WebView-Version
@@ -81,10 +83,9 @@ try {
     [IO.File]::WriteAllText((Join-Path $notes '型号.md'),"# 合成型号记录`n`n![截图](../assets/model.jpg)`n",$utf8)
     $env:QUICKNOTE_CONFIG_DIR=Join-Path $stage 'local-state'
     $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $stage 'webview'
-    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=19387 --remote-debugging-address=127.0.0.1'
     $env:TESSDATA_PREFIX=$null
     $process=Start-Process -FilePath $app -WorkingDirectory $product -PassThru
-    & (Join-Path $InputDir 'node.exe') (Join-Path $InputDir 'verify-search.mjs') $workspace $OutputDir 19387
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $InputDir 'verify-installed-search.ps1') -Workspace $workspace -OutputDir $OutputDir
     $code=$LASTEXITCODE
     Check 'installed QuickNote offline Chinese and English screenshot search and source navigation' ($code -eq 0) $code
     $report.status='PASS'

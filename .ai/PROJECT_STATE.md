@@ -1,5 +1,7 @@
 # QuickNote 项目状态
 
+**2026-12-10 已发布 [QuickNote 0.1.23](https://github.com/zhang-junxiong/QuickNote-Releases/releases/tag/v0.1.23)。** 正式源码快照 `6ef09ff`。Windows x64 安装包 14,782,381 字节，SHA-256 `327C248FE1DD1A60B9CFC88D941F022FAD43E255A1023ABA0042CFA6B60B3758`。已从正式安装包验证 11 个 OCR 资源和中英文识别。Rust 490/490、Vitest 1656/1656。正式公开更新通道返回 0.1.23，0.1.22 更新插件实际完成检测、下载和签名核验，并拒绝篡改包。正式安装包在未预装 Tesseract 的断网 Windows 11 沙盒通过 11/11 项检查，两个中英文截图查询均命中并回到原笔记中的图片。沙盒使用微软离线包准备 WebView2。
+
 **2026-12-09 Windows 离线截图搜索。** Windows x64 安装包随附 Tesseract 5.5.5、简体中文和英文模型，在安装目录内校验并使用。PNG/JPEG 解码及 C/C++ 运行库静态链接。构建时按 `scripts/ocr-payload.lock.json` 校验 11 个资源，详见 `tests/e2e/bundled-ocr/` 的断网安装验收入口。
 
 本地候选 `0.1.23-1`（Windows x64 NSIS，14,790,450 字节，SHA-256 `3FA52B92346B9029566E63131EDAAE878481A537886E0A750D44D2D68CA0867B`）解包后 11 个文件与清单一致。清除 OCR 查找环境变量后，包内引擎实读 PNG/JPEG，得到 `QN7429` 和“设备型号 KN314”。同源隔离应用界面两次搜索及原图跳转通过，Rust 490/490，Vitest 1656/1656。已尝试在断网 Windows 沙盒安装；宿主的沙盒组件等待重启，干净系统内的安装和搜索仍待实测。
