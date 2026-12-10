@@ -65,6 +65,7 @@ import {
 } from "./markdown/inline-clipboard";
 import { clipboardDocument } from "./markdown/clipboard-origin";
 import { createInlineRenderExtension } from "./markdown/inline-render";
+import { inlineHeadingTextStart } from "./markdown/visible-search-text";
 import { headingNumberingEnabled } from "./markdown/heading-numbering";
 import { formatChineseTypography } from "./markdown/chinese-typography";
 import type { ChineseTypographyAction } from "./markdown/chinese-typography-rules";
@@ -1608,6 +1609,12 @@ export function createCodeMirrorAdapter({
     return true;
   }
 
+  function headingJumpPosition(position: number) {
+    return mode === "inline"
+      ? (inlineHeadingTextStart(view.state, position, true) ?? position)
+      : position;
+  }
+
   function prepareHeadingNavigation(deferReadingPosition = false): EditorHeadingNavigation | null {
     const active = view.root.activeElement;
     const wasEditing = active !== null && view.contentDOM.contains(active);
@@ -1626,7 +1633,8 @@ export function createCodeMirrorAdapter({
       markdown: doc.toString(),
       // Hidden compact panes report zero scroll. Take the reading position once revealed.
       jump: (position) =>
-        current() && jumpEditorToPosition(view, position, true, source ?? undefined),
+        current() &&
+        jumpEditorToPosition(view, headingJumpPosition(position), true, source ?? undefined),
       restoreFocus: () => wasEditing && !!source && current() && restoreReadingPosition(source),
     };
   }
@@ -1747,7 +1755,12 @@ export function createCodeMirrorAdapter({
       return false;
     }
     const origin = notify ? captureEditorNavigationPosition(view, tableOrigin?.()) : undefined;
-    return jumpEditorToPosition(view, position, notify, origin);
+    return jumpEditorToPosition(
+      view,
+      name ? headingJumpPosition(position) : position,
+      notify,
+      origin,
+    );
   }
 
   function activateLink(raw: string, tableOrigin: TableReadingOrigin = null): void {

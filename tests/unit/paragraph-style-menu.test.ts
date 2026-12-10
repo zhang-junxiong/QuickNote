@@ -77,6 +77,66 @@ describe.each(["inline", "source"] as const)("段落样式菜单 %s", (mode) => 
     expect(editor.getValue()).toBe(text);
   });
 });
+it("用菜单把含中文加粗的段落设为标题，行内光标及选区始终显示标题正文", () => {
+  const paragraph = "**样机首跑前：**77 条";
+  open(paragraph);
+  editor.setSelection(paragraph.indexOf("机"));
+  expect(editor.setParagraphStyle("h1")).toBe(true);
+  const source = "# " + paragraph;
+  const visible = "样机首跑前：77 条";
+  const line = () => document.querySelector(".cm-content .cm-line")!;
+  expect(line().textContent).toBe(visible);
+  expect(line().querySelector(".cm-md-strong")?.textContent).toBe("样机首跑前：");
+
+  editor.setSelection(source.indexOf("首"), source.indexOf("77") + 2);
+  expect(line().textContent).toBe(visible);
+  editor.setRenderMode("source");
+  expect(line().textContent).toBe(source);
+  editor.setRenderMode("inline");
+  expect(line().textContent).toBe(visible);
+
+  editor.setSelection(source.indexOf("机") + 1);
+  editor.insertText("A");
+  expect(line().textContent).toBe("样机A首跑前：77 条");
+  expect(editor.getSourceValue()).toBe("# **样机A首跑前：**77 条");
+});
+it.each([
+  {
+    kind: "ATX",
+    source: "## \u3000C# **入门** 与 #标签\u3000 ###",
+    visibleLines: ["\u3000C# 入门 与 #标签\u3000"],
+  },
+  {
+    kind: "Setext",
+    source: "C# **入门**\n第二行 #标签\n===",
+    visibleLines: ["C# 入门", "第二行 #标签", ""],
+  },
+])("$kind 标题仅隐藏语法标记，保留正文空格和原义井号", ({ source, visibleLines }) => {
+  open(source);
+  for (const cursor of [0, source.indexOf("入门") + 1, source.indexOf("#标签"), source.length]) {
+    editor.setSelection(cursor);
+    const lines = [...document.querySelectorAll(".cm-content .cm-line")];
+    expect(lines.map((line) => line.textContent)).toEqual(visibleLines);
+    expect(editor.getSourceValue()).toBe(source);
+  }
+});
+it.each([
+  ["Delete", "# 前言：|**样机** 后文", "# 前言：**机** 后文"],
+  ["Backspace", "# 前言：**样机**| 后文", "# 前言：**样** 后文"],
+  ["Delete", "# 前言：**|样** 后文", "# 前言： 后文"],
+  ["Backspace", "# 前言：**样|** 后文", "# 前言： 后文"],
+  ["Backspace", "# **|样机** 后文", "**样机** 后文"],
+])("行内标题按 %s 处理隐藏标记边界 %s", (key, marked, expected) => {
+  const source = marked.replace("|", "");
+  open(source);
+  editor.setSelection(marked.indexOf("|"));
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  document.querySelector(".cm-content")!.dispatchEvent(event);
+  expect(event.defaultPrevented).toBe(true);
+  expect(editor.getSourceValue()).toBe(expected);
+  editor.undo();
+  expect(editor.getSourceValue()).toBe(source);
+});
 it("原生样式菜单支持键盘选择，显示退出列表和标题快捷键", async () => {
   const host = document.body.appendChild(document.createElement("div"));
   const current = ref({ id: "ordered", label: "有序列表 · 第 2 层" });

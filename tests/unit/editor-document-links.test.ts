@@ -96,7 +96,7 @@ it("quick heading jump records the draft and native table selection before the m
   dialogInput.focus();
   const heading = navigation.markdown.indexOf("# 目标");
   expect(navigation.jump(heading)).toBe(true);
-  expect(view.state.selection.main.head).toBe(heading);
+  expect(view.state.selection.main.head).toBe(heading + "# ".length);
   expect(onAnchorNavigated).toHaveBeenCalledOnce();
   expect(adapter.restoreNavigationPosition(onAnchorNavigated.mock.calls[0]![0])).toBe(true);
   await vi.waitFor(() => {
@@ -139,10 +139,29 @@ it("快速定位从隐藏的窄窗口面板开始时，在显示编辑器后才�
   editorVisible = true;
   const target = source.indexOf("## 目标");
   expect(navigation.jump(target)).toBe(true);
-  expect(view.state.selection.main.head).toBe(target);
+  expect(view.state.selection.main.head).toBe(target + "## ".length);
   expect(scrollSnapshot).toHaveBeenCalledOnce();
   expect(onAnchorNavigated).toHaveBeenCalledOnce();
   expect(onAnchorNavigated.mock.calls[0]?.[0].scroll).toBe(visibleScroll);
+});
+
+it.each([
+  ["# **样机首跑前** 故障排查", "样"],
+  ["  ### **样机首跑前** ###", "样"],
+  ["**样机首跑前**\n====", "样"],
+  ["## [**设备**](https://example.org)", "设"],
+  ["# [设备][手册]\n\n[手册]: handbook.md", "设"],
+  ["# \\#样机", "\\#"],
+])("筛选标题后直接输入会写入标题文字，源码模式仍定位到原文开头：%s", (source, first) => {
+  editor = createCodeMirrorAdapter({ parent: document.body, initial: source });
+  const heading = documentHeadings(source)[0]!;
+  expect(editor.prepareHeadingNavigation()!.jump(heading.position)).toBe(true);
+  expect(editor.getSelection()?.from).toBe(source.indexOf(first));
+  editor.insertText("新");
+  expect(editor.getValue()).toBe(source.replace(first, "新" + first));
+  editor.setRenderMode("source");
+  expect(editor.prepareHeadingNavigation()!.jump(heading.position)).toBe(true);
+  expect(editor.getSelection()?.from).toBe(heading.position);
 });
 
 it("按源码行列预览时不改变选区，确认后按字形定位并记录原位置", () => {
@@ -246,34 +265,54 @@ it("reads named anchors as text only and skips tags inside code or comments", ()
 
 it("recognizes README fragments with repeated spaces and displays literal code in headings", () => {
   const source = [
-    "# 使用  **Markdown**  [API](guide.md)", "",
-    "# 配置 `a&amp;b` 和 &amp; 路径", "",
+    "# 使用  **Markdown**  [API](guide.md)",
+    "",
+    "# 配置 `a&amp;b` 和 &amp; 路径",
+    "",
     "# 符号 `\\_原文\\_`",
   ].join("\r\n");
   const normalized = source.replace(/\r\n/g, "\n");
   const copied = [...documentHeadingAnchors(source).values()].map(decodeURIComponent);
   expect(copied).toEqual(["#使用-markdown-api", "#配置-ab-和-路径", "#符号-_原文_"]);
   expect(documentHeadings(source).map(({ text }) => text)).toEqual([
-    "使用 Markdown API", "配置 a&amp;b 和 & 路径", "符号 \\_原文\\_",
+    "使用 Markdown API",
+    "配置 a&amp;b 和 & 路径",
+    "符号 \\_原文\\_",
   ]);
   expect(documentAnchorPosition(source, "使用--markdown--api")).toBe(0);
   expect(documentAnchorPosition(source, "配置-aampb-和--路径")).toBe(normalized.indexOf("# 配置"));
   expect(documentAnchorPosition(source, "配置-ab-和-路径")).toBe(normalized.indexOf("# 配置"));
 
   const fragment = encodeURIComponent("使用--markdown--api");
-  const target = resolveWorkspaceMarkdownLink("手册/README.md", `../资料/参考%20说明.md#${fragment}`)!;
+  const target = resolveWorkspaceMarkdownLink(
+    "手册/README.md",
+    `../资料/参考%20说明.md#${fragment}`,
+  )!;
   expect(target.relativePath).toBe("资料/参考 说明.md");
   editor = createCodeMirrorAdapter({ parent: document.body, initial: source });
   editor.setSelection(normalized.length);
   expect(editor.jumpToAnchor(target.fragment!)).toBe(true);
-  expect(editor.getSelection()).toEqual({ from: 0, to: 0 });
+  expect(editor.getSelection()).toEqual({ from: 2, to: 2 });
   expect(editor.getSourceValue()).toBe(source);
 });
 
 it("keeps named anchors and existing duplicate heading addresses ahead of README aliases", () => {
   const source = [
-    "<a id='a--b'></a>", "", "# A  B", "", "# 示例", "", "# 示例", "",
-    "# A--C", "", "# A  C", "", "# D  E", "", "# D  E",
+    "<a id='a--b'></a>",
+    "",
+    "# A  B",
+    "",
+    "# 示例",
+    "",
+    "# 示例",
+    "",
+    "# A--C",
+    "",
+    "# A  C",
+    "",
+    "# D  E",
+    "",
+    "# D  E",
   ].join("\n");
   expect(documentAnchorPosition(source, "a--b")).toBe(0);
   expect(documentAnchorPosition(source, "a-b")).toBe(source.indexOf("# A  B"));
@@ -287,7 +326,10 @@ it.each(["html", "reference"] as const)(
   "%s maps README fragments to the existing heading IDs without modifying the Markdown",
   async (format) => {
     const markdown = [
-      "# 使用  **Markdown**  API", "", "# 配置 `a&amp;b`", "",
+      "# 使用  **Markdown**  API",
+      "",
+      "# 配置 `a&amp;b`",
+      "",
       "[空格](#使用--markdown--api) [代码](./README.md#配置-aampb) [旧地址](#配置-ab)",
     ].join("\n");
     const body = await renderDocumentBody({ markdown, format, notePath: "手册/README.md" });
@@ -882,7 +924,7 @@ it("Ctrl+click jumps without changing Markdown, handles an invalid anchor, and f
   link.dispatchEvent(event);
   const view = EditorView.findFromDOM(parent.querySelector<HTMLElement>(".cm-editor")!)!;
   expect(event.defaultPrevented).toBe(true);
-  expect(view.state.selection.main.head).toBe(source.indexOf("## 目标"));
+  expect(view.state.selection.main.head).toBe(source.indexOf("## 目标") + "## ".length);
   expect(editor.getValue()).toBe(source);
   expect(onOpenLink).not.toHaveBeenCalled();
   expect(onAnchorNavigated).toHaveBeenCalledTimes(1);

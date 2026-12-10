@@ -1,5 +1,6 @@
+import { syntaxTree } from "@codemirror/language";
 import { Text, type EditorState } from "@codemirror/state";
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import MarkdownIt from "markdown-it";
 import { scanFootnotes } from "./footnote-syntax";
 import { linkReferenceKey, linkReferences, linkUrlFromNode } from "./link-utils";
@@ -54,6 +55,48 @@ const hiddenStyleMarks = new Set([
   "TypographicEscape",
 ]);
 const unsupportedInline = new Set(["Image", "QuickNoteImage", "HTMLTag"]);
+const headingTextStarts = new WeakMap<Tree, Map<number, number>>();
+
+/** First editable text in a rendered heading. Explicit jumps can also target unparsed, offscreen lines. */
+export function inlineHeadingTextStart(state: EditorState, position: number, atStartOnly = false) {
+  if (!Number.isInteger(position) || position < 0 || position > state.doc.length) return null;
+  let tree = syntaxTree(state);
+  if (atStartOnly && position >= tree.length && tree.length < state.doc.length)
+    tree = completeMarkdownTree(state);
+  for (const side of [1, -1] as const) {
+    let node: SyntaxNode | null = tree.resolve(position, side);
+    while (node && !heading.test(node.name)) node = node.parent;
+    if (!node || (atStartOnly && node.from !== position)) continue;
+    let starts = headingTextStarts.get(tree);
+    if (!starts) {
+      starts = new Map();
+      headingTextStarts.set(tree, starts);
+    }
+    const cached = starts.get(node.from);
+    if (cached !== undefined) return cached;
+    let start = node.from;
+    if (node.name.startsWith("ATX")) {
+      const open = node.getChild("HeaderMark")!;
+      start = open.to + /^[ \t]*/.exec(state.sliceDoc(open.to, node.to))![0].length;
+    }
+    // Formatting can nest at the first glyph, e.g. "# **`title`**".
+    while (start < node.to) {
+      const mark = node.resolve(start, 1);
+      if (mark.from !== start) break;
+      if (!hiddenStyleMarks.has(mark.name)) {
+        const link = mark.parent;
+        if (mark.name !== "LinkMark" || !link || link.from !== start) break;
+        if (link.name !== "Link" && link.name !== "Autolink") break;
+        const refs = link.getChild("URL") ? undefined : linkReferences(state, tree);
+        if (!linkUrlFromNode(state, link, refs)) break;
+      }
+      start = mark.to;
+    }
+    starts.set(node.from, start);
+    return start;
+  }
+  return null;
+}
 
 function firstAtOrAfter<T>(items: readonly T[], position: number, end: (item: T) => number) {
   let low = 0;

@@ -1,5 +1,8 @@
 import { syntaxTree } from "@codemirror/language";
 import {
+  EditorSelection,
+  findClusterBreak,
+  Prec,
   StateEffect,
   StateField,
   type EditorState,
@@ -9,6 +12,7 @@ import {
 import {
   Decoration,
   EditorView,
+  keymap,
   ViewPlugin,
   WidgetType,
   type DecorationSet,
@@ -26,6 +30,9 @@ import { isLinkNode, isNavigableEditorLink, linkReferences, linkUrlFromNode } fr
 import { createListMarkerFormatter } from "./list-marker";
 import { tableOfContents } from "./table-of-contents";
 import { headingNumberIndex } from "./heading-numbering";
+import { adjustHeadingLevels } from "./heading-level";
+import { inlineHeadingTextStart } from "./visible-search-text";
+import { styledDeletionRange } from "./clear-format";
 import { calloutDecorations, readEditorCallouts } from "./callout-editor";
 import { frontMatterDecorations, frontMatterSource } from "./front-matter";
 import { footnoteDecorations, footnoteMarkerAt } from "./footnote-editor";
@@ -226,6 +233,7 @@ function createBlockViewportPlugin() {
 }
 
 const listMarkerClass = "cm-md-list-marker";
+const hiddenHeadingSyntax = Decoration.replace({});
 
 class ListMarkerWidget extends WidgetType {
   constructor(readonly label: string) {
@@ -368,9 +376,13 @@ export function buildInlineDecorations(
   const fences = scanFences(state, from, to);
   const formatListMarker = createListMarkerFormatter(state.doc);
   const headingNumbers = state.field(headingNumberIndex, false);
-  // Reveal syntax at an editing caret while keeping selected text rendered.
+  const tree = syntaxTree(state);
+  // Keep headings rendered even when a toolbar or outline action places the caret at a boundary.
+  const editingCarets = state.selection.ranges.filter(
+    ({ empty, head }) => empty && inlineHeadingTextStart(state, head) === null,
+  );
   const caretTouches = (start: number, end: number) =>
-    state.selection.ranges.some((range) => range.empty && range.from >= start && range.from <= end);
+    editingCarets.some(({ head }) => head >= start && head <= end);
 
   const addLine = (position: number, className: string, attributes?: Record<string, string>) => {
     const line = state.doc.lineAt(position);
@@ -445,7 +457,9 @@ export function buildInlineDecorations(
     }
   }
 
-  const tree = syntaxTree(state);
+  let headingEnd = -1;
+  const hideMarker = (from: number, to: number) =>
+    ranges.push((from < headingEnd ? hiddenHeadingSyntax : Decoration.replace({})).range(from, to));
   let references: ReturnType<typeof linkReferences> | undefined;
   tree.iterate({
     from,
@@ -463,7 +477,7 @@ export function buildInlineDecorations(
       if (name === "Escape" || name === "Entity") {
         if (state.readOnly || !caretTouches(node.from + 1, node.to - 1)) {
           if (name === "Escape") {
-            ranges.push(Decoration.replace({}).range(node.from, node.from + 1));
+            hideMarker(node.from, node.from + 1);
           } else {
             const source = state.sliceDoc(node.from, node.to);
             const text = unescapeMarkdown(source);
@@ -489,22 +503,25 @@ export function buildInlineDecorations(
       }
       const heading = headingClass[name];
       if (heading) {
+        headingEnd = node.to;
         const number = headingNumbers?.get(node.from);
         addLine(node.from, heading, number ? { "data-qn-heading-number": number } : undefined);
-        const line = state.doc.lineAt(node.from);
-        if (name.startsWith("ATX")) {
-          if (!caretTouches(line.from, line.to)) {
-            const match = line.text.match(/^(#{1,6})(\s+)/);
-            if (match) {
-              ranges.push(
-                Decoration.replace({}).range(line.from, line.from + (match[0]?.length ?? 0)),
-              );
-            }
-          }
-        } else if (line.number < state.doc.lines) {
-          const underline = state.doc.line(line.number + 1);
-          if (!caretTouches(node.from, node.to)) {
-            ranges.push(Decoration.replace({}).range(underline.from, underline.to));
+        const [marker, closing] = node.node.getChildren("HeaderMark");
+        if (!marker) return;
+        if (name.startsWith("Setext")) {
+          addLineRange(
+            Math.max(from, node.from),
+            Math.min(to, state.doc.lineAt(marker.from).from - 1),
+            heading,
+          );
+          hideMarker(marker.from, marker.to);
+        } else {
+          const body = state.sliceDoc(marker.to, closing?.from ?? node.to);
+          const start = marker.to + /^[ \t]*/.exec(body)![0].length;
+          hideMarker(marker.from, start);
+          if (closing) {
+            const end = Math.max(start, closing.from - /[ \t]*$/.exec(body)![0].length);
+            hideMarker(end, node.to);
           }
         }
         return undefined;
@@ -594,7 +611,7 @@ export function buildInlineDecorations(
               child.name === "LinkMark" ||
               (name === "Link" && ["URL", "LinkTitle", "LinkLabel"].includes(child.name))
             ) {
-              ranges.push(Decoration.replace({}).range(child.from, child.to));
+              hideMarker(child.from, child.to);
             }
             child = child.nextSibling;
           }
@@ -648,7 +665,7 @@ export function buildInlineDecorations(
       ) {
         const parent = node.node.parent;
         if (parent && parent.name !== "FencedCode" && !caretTouches(parent.from, parent.to)) {
-          ranges.push(Decoration.replace({}).range(node.from, node.to));
+          hideMarker(node.from, node.to);
         }
         return undefined;
       }
@@ -668,16 +685,23 @@ export function buildInlineDecorations(
 }
 
 function createInlinePlugin(options: InlineRenderOptions) {
-  return ViewPlugin.fromClass(
+  const plugin = ViewPlugin.fromClass(
     class {
-      decorations: DecorationSet;
+      decorations = Decoration.none;
+      headingMarkers = Decoration.none;
       constructor(view: EditorView) {
+        this.render(view);
+      }
+      private render(view: EditorView) {
         this.decorations = buildInlineDecorations(
           view.state,
           view.viewport.from,
           view.viewport.to,
           options,
         );
+        this.headingMarkers = this.decorations.update({
+          filter: (_a, _b, d) => d === hiddenHeadingSyntax,
+        });
       }
       update(update: ViewUpdate) {
         if (
@@ -689,17 +713,85 @@ function createInlinePlugin(options: InlineRenderOptions) {
             update.state.field(headingNumberIndex, false) ||
           syntaxTree(update.startState) !== syntaxTree(update.state)
         ) {
-          this.decorations = buildInlineDecorations(
-            update.view.state,
-            update.view.viewport.from,
-            update.view.viewport.to,
-            options,
-          );
+          this.render(update.view);
         }
       }
     },
     { decorations: (view) => view.decorations },
   );
+  // At the first visible character, the hidden heading prefix and opening bold marks
+  // occupy the same screen position. Keep Backspace from splitting a formatting pair.
+  function atHeadingStart(view: EditorView, backspace: boolean) {
+    const { state } = view;
+    const range = state.selection.main;
+    if (!range.empty || state.selection.ranges.length !== 1 || view.compositionStarted)
+      return false;
+    const line = state.doc.lineAt(range.head);
+    const start = inlineHeadingTextStart(state, range.head);
+    if (start === null || start <= line.from || range.head > start) return false;
+    if (backspace) {
+      if (state.readOnly) return false;
+      const changes = adjustHeadingLevels(state, [line.number], { level: 0 });
+      if (changes.length) view.dispatch({ changes, userEvent: "delete.backward" });
+    } else if (line.number > 1) {
+      view.dispatch({
+        selection: EditorSelection.cursor(state.doc.line(line.number - 1).to),
+        scrollIntoView: true,
+        userEvent: "select",
+      });
+    }
+    return true;
+  }
+  // A deletion next to an invisible delimiter should reach the adjacent visible character.
+  function deleteHeadingCharacter(view: EditorView, forward: boolean) {
+    const { state } = view;
+    const range = state.selection.main;
+    const markers = view.plugin(plugin)?.headingMarkers;
+    if (
+      !markers?.size ||
+      !range.empty ||
+      state.selection.ranges.length !== 1 ||
+      state.readOnly ||
+      view.compositionStarted
+    )
+      return false;
+    const line = state.doc.lineAt(range.head);
+    const skip = (pos: number, right: boolean) => {
+      while (right ? pos < line.to : pos > line.from) {
+        const ch = right ? pos : pos - 1;
+        const previous = pos;
+        markers.between(ch, ch + 1, (from, to) => {
+          if (from <= ch && ch < to) pos = right ? to : from;
+        });
+        if (previous === pos) break;
+      }
+      return pos;
+    };
+    const edge = skip(range.head, forward);
+    const next = line.from + findClusterBreak(line.text, edge - line.from, forward);
+    if (edge === next) return edge !== range.head;
+    const from = Math.min(edge, next);
+    const to = Math.max(edge, next);
+    // Keep normal deletion except at a hidden marker or the final glyph in a formatted span.
+    if (edge === range.head && (skip(from, false) === from || skip(to, true) === to)) return false;
+    const changes = styledDeletionRange(state.doc.toString(), syntaxTree(state), { from, to });
+    view.dispatch({ changes, userEvent: forward ? "delete.forward" : "delete.backward" });
+    return true;
+  }
+  return [
+    plugin,
+    EditorView.atomicRanges.of((view) => view.plugin(plugin)?.headingMarkers ?? Decoration.none),
+    Prec.high(
+      keymap.of([
+        { key: "ArrowLeft", run: (view) => atHeadingStart(view, false) },
+        {
+          key: "Backspace",
+          run: (view) => atHeadingStart(view, true) || deleteHeadingCharacter(view, false),
+        },
+        { key: "Delete", run: (view) => deleteHeadingCharacter(view, true) },
+      ]),
+    ),
+  ];
 }
 
 export function createInlineRenderExtension(options: InlineRenderOptions) {

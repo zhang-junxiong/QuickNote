@@ -147,7 +147,7 @@ it.each(["正文中的 [定位](#目标)", "| 区域 |\n| --- |\n| [定位](#目
     expect(preview?.current()).toBe(true);
     expect(adapter.getSelection()).toEqual({ from: 0, to: 0 });
     preview?.open();
-    const target = source.indexOf("## 目标");
+    const target = source.lastIndexOf("目标");
     expect(adapter.getSelection()).toEqual({ from: target, to: target });
     expect(adapter.getValue()).toBe(source);
 

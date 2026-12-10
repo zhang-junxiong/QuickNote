@@ -20,10 +20,14 @@ it("keeps later task-like paragraphs literal in whole and discontinuous Markdown
   // line in the full document. Partial input must use the parser's syntax tree.
   const segmented = "- 段落\n\n  OMIT[x] 后续";
   const excluded = segmented.indexOf("OMIT");
-  const partial = quicknoteMarkdownParser.parse(segmented, [], [
-    { from: 0, to: excluded },
-    { from: excluded + 4, to: segmented.length },
-  ]);
+  const partial = quicknoteMarkdownParser.parse(
+    segmented,
+    [],
+    [
+      { from: 0, to: excluded },
+      { from: excluded + 4, to: segmented.length },
+    ],
+  );
   expect(partial.resolveInner(segmented.indexOf("[x]") + 1, 1).name).toBe("Link");
 });
 
@@ -69,9 +73,9 @@ describe("24 个 Markdown 样本", () => {
     ).toBeGreaterThan(0);
   });
 
-  it("多行选区保留行内装饰，折叠光标仍可编辑标题标记", () => {
+  it("多行选区与标题内的光标均保留标题装饰", () => {
     const text = [
-      "## Audio 部分",
+      "## **Audio** 部分",
       "",
       "**粗体**与[链接](https://example.com)",
       "",
@@ -93,7 +97,11 @@ describe("24 个 Markdown 样本", () => {
     expect(hiddenMarkers(selected)).toEqual(
       expect.arrayContaining(["## ", "**", "https://example.com", "> ", "![图](image.png)"]),
     );
-    expect(hiddenMarkers(stateOf(text, 4))).not.toContain("## ");
+    const active = stateOf(text, text.indexOf("Audio") + 1);
+    expect(hiddenMarkers(active)).toContain("## ");
+    expect(hiddenMarkers(active).filter((part) => part === "**")).toHaveLength(4);
+    const body = stateOf(text, text.indexOf("粗体") + 1);
+    expect(hiddenMarkers(body).filter((part) => part === "**")).toHaveLength(2);
     expect(selected.doc.toString()).toBe(text);
   });
   it("选中表格源码时不修改 doc", () => {

@@ -8,6 +8,7 @@ import {
 } from "@/features/notes/document-outline";
 import { quicknoteMarkdownParser } from "./markdown-extensions";
 import { jumpEditorToPosition } from "../navigation-position";
+import { inlineHeadingTextStart } from "./visible-search-text";
 import { flushActiveTableEdit } from "./table-widget";
 import { overlapsPreview, previewSources } from "./structured-preview";
 import { headingNumberingEnabled } from "./heading-numbering";
@@ -149,7 +150,8 @@ class ContentsWidget extends WidgetType {
       button.style.setProperty("--qn-contents-indent", String(heading.level - firstLevel));
       button.addEventListener("click", () => {
         if (!canNavigate()) return;
-        jumpEditorToPosition(view, heading.position, true);
+        const textStart = inlineHeadingTextStart(view.state, heading.position, true);
+        jumpEditorToPosition(view, textStart ?? heading.position, true);
       });
       item.append(button);
       list.append(item);

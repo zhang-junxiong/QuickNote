@@ -74,7 +74,7 @@ it("顶部标记预览全部标题，重复标题分别跳到自己的位置，�
   ]);
   expect(headings()[1]?.style.getPropertyValue("--qn-contents-indent")).toBe("1");
   headings()[2]?.click();
-  expect(view.state.selection.main.anchor).toBe(text.lastIndexOf("## 重复标题"));
+  expect(view.state.selection.main.anchor).toBe(text.lastIndexOf("重复标题"));
   expect(onAnchorNavigated).toHaveBeenCalledTimes(1);
   expect(editor.restoreNavigationPosition(onAnchorNavigated.mock.calls[0]![0])).toBe(true);
   expect(view.state.selection.main.anchor).toBe(0);
@@ -99,7 +99,7 @@ it("目录实时更新，空目录说明与只读导航均可用", () => {
   editor.setReadOnly(true);
   expect(navigation()?.textContent).not.toContain("编辑标记");
   headings()[0]?.click();
-  expect(view.state.selection.main.anchor).toBe(7);
+  expect(view.state.selection.main.anchor).toBe(editor.getValue().indexOf("变更后的标题"));
   expect(editor.getValue()).toBe("[TOC]\n\n# 变更后的标题");
 });
 
@@ -172,7 +172,7 @@ it("目录编号随设置实时更新，保留标记编辑、锚点和剪贴板"
   editor.setSelection(source.length);
   expect(labels()).toEqual(["1", "1.1", "1.2", "2", "2.1"]);
   headings()[4]!.click();
-  expect(view.state.selection.main.head).toBe(source.lastIndexOf("### 跳级"));
+  expect(view.state.selection.main.head).toBe(source.lastIndexOf("跳级"));
   expect(editor.getValue()).toBe(source);
   setNumbering(false);
   expect(labels()).toEqual([undefined, undefined, undefined, undefined, undefined]);
