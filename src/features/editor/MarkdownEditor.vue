@@ -26,7 +26,10 @@ import {
 import EditorCommandPalette from "./EditorCommandPalette.vue";
 import { getEditorFormatShortcut, type EditorFormatShortcutAction } from "./format-shortcuts";
 import type { EditorLineTarget } from "./editor-line-jump";
-import EditorContextMenu, { type EditorMenuItem } from "./EditorContextMenu.vue";
+import EditorContextMenu, {
+  type EditorMenuItem,
+  type EditorMenuNode,
+} from "./EditorContextMenu.vue";
 import EditorHelpDialog from "./EditorHelpDialog.vue";
 import CalloutKindDialog from "./CalloutKindDialog.vue";
 import type { CalloutKind } from "./markdown/callouts";
@@ -44,6 +47,7 @@ import type { ParagraphStyle } from "./markdown/paragraph-style";
 import { structuralShortcutLabels } from "./markdown/structural-shortcuts";
 import {
   captureTableGridSelection,
+  groupTableContextActions,
   sameTableCellDocument,
   tableContextActions,
   type TableContextAction,
@@ -715,7 +719,7 @@ function runMenuCommand(command: EditorCommand) {
   }
 }
 
-const menuGroups = computed<EditorMenuItem[][]>(() => {
+const menuGroups = computed<EditorMenuNode[][]>(() => {
   const menu = contextMenu.value;
   if (!menu) return [];
   const { cell, link } = menu;
@@ -755,6 +759,7 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
   const cellMarkdown = actions.find(({ id }) => id === "copy-markdown");
   const cellHtmlCode = actions.find(({ id }) => id === "copy-html-code");
   const cellStyleScope = actions.find(({ id }) => id === "select-style-scope");
+  const cellDeleteStyleScope = actions.find(({ id }) => id === "delete-style-scope");
   const styleScope = menu.selectStyleScope;
   const deleteStyleScope = menu.deleteStyleScope;
   const deleteLine = menu.deleteLine;
@@ -773,7 +778,8 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
       ),
     );
   }
-  if (deleteStyleScope) {
+  if (cellDeleteStyleScope) formats.unshift(tableEntry(cellDeleteStyleScope, true));
+  else if (deleteStyleScope) {
     formats.unshift(
       entry(
         "delete-style-scope",
@@ -788,7 +794,7 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
     );
   }
 
-  const groups: EditorMenuItem[][] = [];
+  const groups: EditorMenuNode[][] = [];
   if (menu.codeActions) {
     const { copy, indentSelection, indentBlock } = menu.codeActions;
     const indentEntry = (id: string, label: string, run: () => Promise<boolean>) =>
@@ -806,7 +812,7 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
         undefined,
         readOnly,
       );
-    groups.push([
+    const codeActions = [
       entry("copyCode", "复制代码", async () => {
         dismissMenu(true);
         try {
@@ -820,20 +826,26 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
         ? [indentEntry("indentCodeSelection", "自动缩进所选代码", indentSelection)]
         : []),
       ...(indentBlock ? [indentEntry("indentCodeBlock", "自动缩进整块代码", indentBlock)] : []),
-    ]);
+    ];
+    groups.push(
+      codeActions.length === 1
+        ? codeActions
+        : [{ id: "code-actions", label: "代码块操作", children: codeActions }],
+    );
   }
+  const imageActions: EditorMenuItem[] = [];
   if (menu.imageView) {
     const image = menu.imageView;
-    groups.push([
+    imageActions.push(
       entry("viewImage", "查看大图", () => {
         dismissMenu(true);
         if (!adapter.value?.openImageViewer(image)) toast.info("图片位置已变化，请重新选择图片");
       }),
-    ]);
+    );
   }
   if (menu.imageMetadata) {
     const image = menu.imageMetadata;
-    groups.push([
+    imageActions.push(
       entry(
         "editImageMetadata",
         "编辑图片信息",
@@ -845,11 +857,11 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
         undefined,
         readOnly,
       ),
-    ]);
+    );
   }
   if (menu.image) {
     const image = menu.image;
-    groups.push([
+    imageActions.push(
       entry(
         "resizeImage",
         "调整图片大小",
@@ -860,7 +872,14 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
         undefined,
         readOnly,
       ),
-    ]);
+    );
+  }
+  if (imageActions.length) {
+    groups.push(
+      imageActions.length === 1
+        ? imageActions
+        : [{ id: "image-actions", label: "图片操作", children: imageActions }],
+    );
   }
   if (menu.headingLink) {
     const href = menu.headingLink;
@@ -872,7 +891,7 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
     ]);
   }
   if (link) {
-    groups.push([
+    const linkActions = [
       entry(
         "openLink",
         "打开链接",
@@ -912,11 +931,10 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
             ),
           ]
         : []),
-    ]);
+    ];
+    groups.push([{ id: "link-actions", label: "链接操作", children: linkActions }]);
   }
-  groups.push([
-    command("cut", "剪切", "Ctrl+X"),
-    command("copy", "复制", "Ctrl+C", false),
+  const clipboardOptions = [
     ...(cellMarkdown
       ? [tableEntry(cellMarkdown, true)]
       : cell
@@ -927,42 +945,53 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
       : !cell && !menu.image && !menu.imageView && props.mode === "inline"
         ? [command("copyHtmlCode", "复制为 HTML 代码", undefined, false)]
         : []),
-    entry("paste", "粘贴", () => void paste(false), "Ctrl+V", readOnly),
     entry("pastePlain", "粘贴纯文本", () => void paste(true), "Ctrl+Shift+V", readOnly),
     ...(!cell && !menu.image && !menu.imageView && props.mode === "inline"
       ? [entry("pasteTable", "粘贴为表格", () => void pasteTable(), undefined, readOnly)]
       : []),
+  ];
+  groups.push([
+    command("cut", "剪切", "Ctrl+X"),
+    command("copy", "复制", "Ctrl+C", false),
+    entry("paste", "粘贴", () => void paste(false), "Ctrl+V", readOnly),
+    { id: "clipboard-options", label: "剪贴板选项", children: clipboardOptions },
   ]);
+  const categories: EditorMenuNode[] = [
+    { id: "text-format", label: "文字格式", children: formats },
+  ];
   if (cell) {
-    groups.push([...formats, command("link", "插入或编辑链接", formatShortcut("link"))]);
-    if (actions.length) {
-      groups.push(
-        actions
-          .filter(
-            (action) =>
-              action !== cellMarkdown && action !== cellHtmlCode && action !== cellStyleScope,
-          )
-          .map((action) =>
-            tableEntry(
-              action,
-              [
-                "copy-table-markdown",
-                "copy-table-html-code",
-                "tidy-table-source",
-                "delete-style-scope",
-                "select-table-block",
-                "delete-table-block",
-                "select-current-row",
-                "select-current-column",
-                "add-row-before",
-                "add-column-before",
-              ].includes(action.id),
-            ),
+    categories.push(command("link", "插入或编辑链接", formatShortcut("link")));
+    const tableActions = actions.filter(
+      (action) =>
+        action !== cellMarkdown &&
+        action !== cellHtmlCode &&
+        action !== cellStyleScope &&
+        action !== cellDeleteStyleScope,
+    );
+    for (const group of groupTableContextActions(tableActions)) {
+      categories.push({
+        id: group.id,
+        label: group.label,
+        children: group.actions.map((action) =>
+          tableEntry(
+            action,
+            [
+              "copy-table-markdown",
+              "copy-table-html-code",
+              "tidy-table-source",
+              "select-table-block",
+              "delete-table-block",
+              "select-current-row",
+              "select-current-column",
+              "add-row-before",
+              "add-column-before",
+            ].includes(action.id),
           ),
-      );
+        ),
+      });
     }
   } else {
-    groups.push(formats, [
+    const insert = [
       entry(
         "table",
         "插入表格…",
@@ -1014,14 +1043,21 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
               formatShortcut("link"),
             ),
           ]),
+      command("codeBlock", "代码块", "Ctrl+Shift+K"),
+    ];
+    const lists = [
       command("orderedList", "有序列表", "Ctrl+Shift+["),
       command("bulletList", "无序列表", "Ctrl+Shift+]"),
       command("taskList", "任务列表", "Ctrl+Shift+X"),
       command("taskStatus", "切换任务完成状态"),
-      command("codeBlock", "代码块", "Ctrl+Shift+K"),
-    ]);
+    ];
+    categories.push(
+      { id: "insert", label: "插入", children: insert },
+      { id: "lists", label: "列表", children: lists },
+    );
+    const paragraph: EditorMenuItem[] = [];
     if (deleteLine) {
-      groups.push([
+      paragraph.push(
         entry(
           "deleteLine",
           props.mode === "inline" ? "删除当前句子或行" : "删除当前行",
@@ -1032,7 +1068,7 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
           structuralShortcutLabels.deleteLine,
           readOnly,
         ),
-      ]);
+      );
     }
     if (props.mode === "inline") {
       const formatTypography = menu.formatTypography;
@@ -1041,7 +1077,7 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
           dismissMenu(true);
           if (!formatTypography(action)) toast.info("当前没有可调整的正文，请检查选区");
         };
-        groups.push([
+        formats.push(
           entry(
             "chineseSpacing",
             "添加中英文空格",
@@ -1056,7 +1092,7 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
             undefined,
             readOnly,
           ),
-        ]);
+        );
       }
       const runBlockAction = (action: EditorBlockAction) => {
         dismissMenu(true);
@@ -1067,7 +1103,7 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
             : "无法在当前位置操作内容块，请检查选区",
         );
       };
-      groups.push([
+      paragraph.push(
         ...(blockAction
           ? [
               entry(
@@ -1101,9 +1137,11 @@ const menuGroups = computed<EditorMenuItem[][]>(() => {
           : []),
         command("moveBlockUp", "上移当前内容", "Alt+↑"),
         command("moveBlockDown", "下移当前内容", "Alt+↓"),
-      ]);
+      );
     }
+    if (paragraph.length) categories.push({ id: "paragraph", label: "段落", children: paragraph });
   }
+  groups.push(categories);
   groups.push([entry("help", "使用说明", showHelp)]);
   return groups;
 });
@@ -1127,7 +1165,10 @@ const paletteItems = computed(() => {
           { id: "redo", label: "重做", shortcut: "Ctrl+Y", run: () => history("redo") },
         ]
       : []),
-    ...menuGroups.value.flat().filter((item) => !item.disabled),
+    ...menuGroups.value
+      .flat()
+      .flatMap((item) => (item.children ? item.children : [item]))
+      .filter((item) => !item.disabled),
   ];
 });
 

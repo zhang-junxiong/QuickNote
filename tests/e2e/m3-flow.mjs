@@ -481,7 +481,11 @@ await page.locator(".cm-md-link").first().click({ button: "right" });
 const contextMenu = page.getByRole("menu", { name: "文档编辑菜单" });
 const menuUrl = await contextMenu.getByText("https://example.com", { exact: true }).innerText();
 record("链接右键菜单", menuUrl.includes("https://example.com"), { menuUrl });
-await contextMenu.getByRole("menuitem", { name: "复制链接地址" }).click();
+await contextMenu.getByRole("menuitem", { name: "链接操作" }).click();
+await page
+  .getByRole("menu", { name: "链接操作" })
+  .getByRole("menuitem", { name: "复制链接地址" })
+  .click();
 await page.getByText("链接已复制", { exact: true }).waitFor();
 record("复制链接", !(await contextMenu.isVisible()));
 
@@ -863,6 +867,7 @@ await page.mouse.down();
 await page.mouse.move(hit.right + 2, hit.y, { steps: 6 });
 await page.mouse.up();
 await page.mouse.click((hit.left + hit.right) / 2, hit.y, { button: "right" });
+await page.getByRole("menuitem", { name: "文字格式", exact: true }).click();
 await page.getByRole("menuitem", { name: "高亮", exact: true }).click();
 await page.keyboard.press("Control+s");
 await page.waitForFunction(

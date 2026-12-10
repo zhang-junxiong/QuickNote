@@ -176,6 +176,19 @@ export interface TableContextAction {
   run: () => void;
 }
 
+export function groupTableContextActions(actions: readonly TableContextAction[]) {
+  const row = { id: "tableRows", label: "行操作", actions: [] as TableContextAction[] };
+  const column = { id: "tableColumns", label: "列操作", actions: [] as TableContextAction[] };
+  const table = { id: "tableOperations", label: "表格操作", actions: [] as TableContextAction[] };
+  for (const action of actions) {
+    const parts = action.id.split("-");
+    if (parts.includes("row")) row.actions.push(action);
+    else if (parts.includes("column")) column.actions.push(action);
+    else table.actions.push(action);
+  }
+  return [row, column, table].filter((group) => group.actions.length > 0);
+}
+
 const cellActionProviders = new WeakMap<HTMLTextAreaElement, () => TableContextAction[]>();
 const cellFormatProviders = new WeakMap<
   HTMLTextAreaElement,

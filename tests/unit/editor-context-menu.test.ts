@@ -154,8 +154,11 @@ it("更改格式快捷键立即作用于行内和源码，菜单显示新键，�
   expect(model.value).toBe("正文");
   expect(press(view.contentDOM, "ContextMenu")).toBe(true);
   await nextTick();
+  await openGroup("文字格式");
   expect(item("加粗").textContent).toContain("Ctrl+Alt+B");
-  press(item("加粗"), "Escape");
+  press(item("加粗"), "ArrowLeft");
+  await nextTick();
+  press(item("文字格式"), "Escape");
   await nextTick();
   expect(press(view.contentDOM, "b", false, true, true)).toBe(true);
   expect(model.value).toBe("**正文**");
@@ -259,6 +262,17 @@ function item(label: string) {
   return button;
 }
 
+async function openGroup(label: string) {
+  await nextTick();
+  const trigger = item(label);
+  expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+  trigger.click();
+  await nextTick();
+  const panel = document.getElementById(trigger.getAttribute("aria-controls")!);
+  expect(panel?.getAttribute("aria-label")).toBe(label);
+  return panel!;
+}
+
 it("正文链接从右键编辑时，取消保留反向选区，改地址可一次撤销", async () => {
   const source = "# 原章\r\n\r\n左 [检查章节](#原章) 右  \r\n\r\n## 新章\r\n";
   const { view, model, linkPicker } = open(source, false, true);
@@ -270,6 +284,7 @@ it("正文链接从右键编辑时，取消保留反向选区，改地址可一�
   async function editLink() {
     expect(press(view.contentDOM, "F10", true)).toBe(true);
     await nextTick();
+    await openGroup("链接操作");
     item("编辑链接").click();
     return vi.waitFor(() => {
       const dialog = document.querySelector<HTMLDialogElement>(
@@ -342,6 +357,7 @@ it("右键切换提示块只改变类型标记，反向选区、CRLF 和正文�
   view.dispatch({ selection: EditorSelection.single(body + 2, body) });
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("插入");
   item("更改提示块类型…").click();
   expect(await chooseCallout("更改提示块类型", "warning")).toBe("note");
   expect(model.value).toBe(source.replace("[!note]", "[!WARNING]"));
@@ -372,6 +388,7 @@ it("提示块对话框打开后旧内容被替换，会关掉且不能误改新�
   view.dispatch({ selection: EditorSelection.single(13) });
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("插入");
   item("更改提示块类型…").click();
   await vi.waitFor(() =>
     expect(document.querySelector(".callout-kind-dialog[open]")).not.toBeNull(),
@@ -389,6 +406,7 @@ it("提示块对话框打开后旧内容被替换，会关掉且不能误改新�
   await nextTick();
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("插入");
   expect(() => item("更改提示块类型…")).toThrow("Missing menu command");
 });
 
@@ -409,6 +427,7 @@ it.each(["inline", "source"] as const)("%s 从引用跳到第一条定义并记�
   view.dispatch({ selection: origin });
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("链接操作");
   item("跳到链接定义").click();
   const destination = "../common/guide%20a.md#目标";
   expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe(
@@ -440,6 +459,7 @@ it("正文命令面板只在引用式链接提供跳到定义", async () => {
     view.dispatch({ selection: { anchor: source.indexOf(word) + 1 } });
     expect(press(view.contentDOM, "F10", true)).toBe(true);
     await nextTick();
+    if (word === "直链") await openGroup("链接操作");
     expect(() => item("跳到链接定义")).toThrow("Missing menu command");
     press(item("使用说明"), "Escape");
     await nextTick();
@@ -470,6 +490,7 @@ it("表格的引用和同地址直链用各自的菜单，跳转保留链接阅�
     link.focus();
     expect(press(link, "F10", true)).toBe(true);
     await nextTick();
+    await openGroup("链接操作");
     if (link.dataset.referenceKey) item("跳到链接定义").click();
     else {
       expect(() => item("跳到链接定义")).toThrow("Missing menu command");
@@ -554,6 +575,7 @@ it("编辑表格时，转义拼写不同的同名引用仍分别指向正确的�
     cell.setSelectionRange(offset, offset + 1);
     expect(press(cell, "F10", true)).toBe(true);
     await nextTick();
+    await openGroup("链接操作");
     item("跳到链接定义").click();
     const { from, to } = view.state.selection.main;
     expect(view.state.sliceDoc(from, to)).toBe(`https://example.test/${expected}`);
@@ -670,6 +692,7 @@ it("右键整理当前段落的中英文空格，保留代码和相邻段落", a
 
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("文字格式");
   item("添加中英文空格").click();
   expect(model.value).toBe(source.replace(body, "用 QuickNote 写第 2 篇，函数 `变量x`。"));
   expect(undo(view)).toBe(true);
@@ -677,6 +700,7 @@ it("右键整理当前段落的中英文空格，保留代码和相邻段落", a
 
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("文字格式");
   const stale = item("添加中英文空格");
   view.dispatch({ selection: EditorSelection.single(source.length) });
   stale.click();
@@ -707,12 +731,13 @@ it("命令面板转换选区内的成对引号，保留反向选区和英文缩�
   await nextTick();
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("文字格式");
   expect(item("转换中文直角引号").disabled).toBe(true);
   mode.value = "source";
   await nextTick();
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
-  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("转换中文直角引号");
+  expect((await openGroup("文字格式")).textContent).not.toContain("转换中文直角引号");
 });
 
 it("标题层级编号实时生效并重新计算，保持原 Markdown 与选区", async () => {
@@ -804,6 +829,7 @@ it("右键复制引用内的代码，保留空行与缩进，并拒绝过期位�
 
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("代码块操作");
   item("复制代码").click();
   await vi.waitFor(() =>
     expect(writeText).toHaveBeenCalledExactlyOnceWith("const first = 1;\n\n  const second = 2;"),
@@ -812,6 +838,7 @@ it("右键复制引用内的代码，保留空行与缩进，并拒绝过期位�
 
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("代码块操作");
   const stale = item("复制代码");
   view.dispatch({ selection: EditorSelection.single(source.length) });
   stale.click();
@@ -823,7 +850,8 @@ it("右键复制引用内的代码，保留空行与缩进，并拒绝过期位�
   view.dispatch({ selection: EditorSelection.single(caret) });
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
-  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("复制代码");
+  expect(() => item("代码块操作")).toThrow("Missing menu command");
+  expect(() => item("复制代码")).toThrow("Missing menu command");
 });
 
 it("右键只自动缩进选中代码行，命令面板可继续缩进全块", async () => {
@@ -833,6 +861,7 @@ it("右键只自动缩进选中代码行，命令面板可继续缩进全块", a
   view.dispatch({ selection: EditorSelection.single(from + 5, from) });
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("代码块操作");
   item("自动缩进所选代码").click();
   const selected = source.replace("first();", "  first();");
   await vi.waitFor(() => expect(model.value).toBe(selected));
@@ -859,6 +888,7 @@ it("右键在标题前插入正文，光标落在独立段落且可一次撤销"
   view.dispatch({ selection: EditorSelection.single(3) });
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("段落");
   item("在前方插入段落").click();
 
   expect(model.value).toBe(`\n\n${source}`);
@@ -904,6 +934,7 @@ it("过期正文菜单不能删除新位置，切换只读后可选中而不能�
   view.dispatch({ selection: EditorSelection.single(1) });
   press(view.contentDOM, "F10", true);
   await nextTick();
+  await openGroup("段落");
   const oldAction = item("删除内容块");
   view.dispatch({ selection: EditorSelection.single(source.length) });
   oldAction.click();
@@ -913,6 +944,7 @@ it("过期正文菜单不能删除新位置，切换只读后可选中而不能�
   await nextTick();
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("段落");
   expect(item("删除内容块").disabled).toBe(true);
   expect(item("在前方插入段落").disabled).toBe(true);
   expect(item("在后方插入段落").disabled).toBe(true);
@@ -927,7 +959,7 @@ it("过期正文菜单不能删除新位置，切换只读后可选中而不能�
   view.focus();
   press(view.contentDOM, "F10", true);
   await nextTick();
-  const menu = document.querySelector('[role="menu"]');
+  const menu = await openGroup("段落");
   expect(menu?.textContent).not.toContain("删除内容块");
   expect(menu?.textContent).not.toContain("在后方插入段落");
 });
@@ -943,6 +975,7 @@ it("右键和命令面板可从只读正文复制 HTML 代码，保留原反向�
 
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("剪贴板选项");
   const action = item("复制为 HTML 代码");
   expect(action.disabled).toBe(false);
   action.click();
@@ -966,13 +999,14 @@ it("右键和命令面板可从只读正文复制 HTML 代码，保留原反向�
   view.focus();
   press(view.contentDOM, "F10", true);
   await nextTick();
-  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("复制为 HTML 代码");
+  expect((await openGroup("剪贴板选项")).textContent).not.toContain("复制为 HTML 代码");
 });
 
 it("右键和命令面板可插入同一个分页符，撤销只恢复这次插入", async () => {
   const { view, model } = open("正文");
   const expected = `正文\n\n${PRINT_PAGE_BREAK}\n\n`;
   expect(context(view.contentDOM)).toBe(true);
+  await openGroup("插入");
   await vi.waitFor(() => expect(item("插入分页符").disabled).toBe(false));
   item("插入分页符").click();
   expect(model.value).toBe(expected);
@@ -1095,6 +1129,7 @@ it("右键编辑图片信息时提交说明并恢复反向选区，转为只读�
   view.dispatch({ selection: { anchor: 4, head: 1 } });
   const image = () => view.dom.querySelector<HTMLImageElement>(".cm-image-widget img")!;
   expect(context(image())).toBe(true);
+  await openGroup("图片操作");
   await vi.waitFor(() => expect(item("编辑图片信息").disabled).toBe(false));
   item("编辑图片信息").click();
 
@@ -1124,6 +1159,7 @@ it("右键菜单和命令面板从原选区执行同一任务列表命令", asyn
   const { view, model } = open(source);
   view.dispatch({ selection: { anchor: source.length, head: 0 } });
   expect(context(view.contentDOM)).toBe(true);
+  await openGroup("列表");
   await vi.waitFor(() => expect(item("任务列表").textContent).toContain("Ctrl+Shift+X"));
   item("任务列表").click();
   expect(model.value).toBe("- [ ] 准备\n- [ ] 核对");
@@ -1145,6 +1181,7 @@ it("右键与命令面板切换已选任务状态，保留大写、反向选区�
   const selection = EditorSelection.single(view.state.doc.line(4).from, 0);
   view.dispatch({ selection });
   expect(context(view.contentDOM)).toBe(true);
+  await openGroup("列表");
   await vi.waitFor(() => expect(item("切换任务完成状态").disabled).toBe(false));
   item("切换任务完成状态").click();
   const completed = "- [X] 已完成\n  - [x] 子任务\n- [x] 待完成\n  - [ ] 未选子项";
@@ -1308,6 +1345,19 @@ it("正文右键保留反向选区，并通过菜单执行编辑命令", async (
   const coords = vi.spyOn(view, "posAtCoords").mockReturnValue(1);
   expect(context(view.contentDOM)).toBe(true);
   await nextTick();
+  const rootItems = [...document.querySelectorAll('[role="menuitem"]')];
+  expect(rootItems.map((button) => button.getAttribute("aria-label"))).toEqual([
+    "剪切",
+    "复制",
+    "粘贴",
+    "剪贴板选项",
+    "文字格式",
+    "插入",
+    "列表",
+    "段落",
+    "使用说明",
+  ]);
+  await openGroup("文字格式");
   item("加粗").click();
   expect(model.value).toBe("**第一段**");
   expect(view.state.selection.main.anchor).toBe(5);
@@ -1320,6 +1370,7 @@ it("正文右键和表格快捷键清除文字样式并保留块结构", async (
   view.dispatch({ selection: { anchor: 8, head: 2 } });
   expect(press(view.contentDOM, "ContextMenu")).toBe(true);
   await nextTick();
+  await openGroup("文字格式");
   item("清除格式").click();
   expect(model.value).toMatch(/^# 标题\n/);
 
@@ -1347,12 +1398,18 @@ it("Shift+F10 打开菜单，可用方向键和 End 定位使用说明，Esc 返
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await vi.waitFor(() => expect(document.activeElement).toBe(item("复制")));
   expect(item("剪切").disabled).toBe(true);
-  expect(item("插入表格…").disabled).toBe(true);
-  expect(item("粘贴为表格").disabled).toBe(true);
-  expect(item("上移当前内容").disabled).toBe(true);
   press(item("复制"), "ArrowDown");
-  expect(document.activeElement).toBe(item("复制为 Markdown"));
-  press(item("复制为 Markdown"), "End");
+  expect(document.activeElement).toBe(item("剪贴板选项"));
+  press(item("剪贴板选项"), "ArrowRight");
+  await nextTick();
+  expect(item("粘贴为表格").disabled).toBe(true);
+  await openGroup("插入");
+  expect(item("插入表格…").disabled).toBe(true);
+  await openGroup("段落");
+  expect(item("上移当前内容").disabled).toBe(true);
+  press(item("上移当前内容"), "ArrowLeft");
+  await nextTick();
+  press(item("段落"), "End");
   expect(document.activeElement).toBe(item("使用说明"));
   item("使用说明").click();
   await nextTick();
@@ -1376,6 +1433,7 @@ it("行内移动整个多行段落并保留选区，可用右键移回或一次�
 
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("段落");
   item("上移当前内容").click();
   expect(model.value).toBe(source);
   expect([view.state.selection.main.anchor, view.state.selection.main.head]).toEqual([4, 1]);
@@ -1424,6 +1482,7 @@ it("右键插入表格使用尺寸对话框并写入标准 Markdown", async () =
   const { view, model } = open("");
   expect(press(view.contentDOM, "ContextMenu")).toBe(true);
   await nextTick();
+  await openGroup("插入");
   item("插入表格…").click();
   const dialog = document.querySelector<HTMLDialogElement>(".qn-table-insert[open]")!;
   const [columns, rows] = dialog.querySelectorAll<HTMLInputElement>("input");
@@ -1449,9 +1508,15 @@ it("表格单元格菜单提供行列操作及使用说明", async () => {
   cell.focus();
   expect(context(cell)).toBe(true);
   await nextTick();
+  expect(() => item("在下方插入行")).toThrow("Missing menu command");
+  const column = await openGroup("列操作");
+  expect(column.textContent).toContain("在右侧插入列");
+  expect(column.textContent).not.toContain("在下方插入行");
+  await openGroup("表格操作");
   expect(item("复制整张表格")).toBeDefined();
   expect(item("使用说明")).toBeDefined();
-  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("粘贴为表格");
+  expect((await openGroup("剪贴板选项")).textContent).not.toContain("粘贴为表格");
+  await openGroup("行操作");
   item("在下方插入行").click();
   expect(model.value).toContain("| 第一行 | 值 |\n|  |  |");
 });
@@ -1511,6 +1576,7 @@ it("快速右键复制为 Markdown 在草稿重绘后恢复原单元格和反向
   await menuFocus;
   expect(document.activeElement?.closest('[role="menu"]')).not.toBeNull();
   expect(cell.isConnected).toBe(true);
+  await openGroup("剪贴板选项");
   item("复制为 Markdown").click();
   expect(writeText).toHaveBeenCalledExactlyOnceWith("未提");
   expect(model.value).toBe(source.replace("原文", "尚未提交"));
@@ -1543,6 +1609,7 @@ it("右键在表格前插入段落，保存原格草稿后将焦点交给正文"
   cell.dispatchEvent(new Event("input", { bubbles: true }));
   expect(context(cell)).toBe(true);
   await vi.waitFor(() => expect(document.activeElement?.closest('[role="menu"]')).not.toBeNull());
+  await openGroup("表格操作");
   item("在表格前插入段落").click();
   expect(model.value).toBe(prefix + "\n\n" + table.replace("原文", "待提交\\|备注") + "\n\n后文");
   expect(view.state.selection.main.head).toBe(prefix.length);
@@ -1629,6 +1696,7 @@ it.each(tableMenuActions)("第三页草稿经键盘菜单「%s」后恢复原反
     expect(original.isConnected).toBe(false);
   });
 
+  await openGroup("表格操作");
   item(action).click();
   if (action === "调整表格尺寸") {
     const dialog = document.querySelector<HTMLDialogElement>(".qn-table-insert[open]")!;
@@ -1686,6 +1754,7 @@ it("单元格编辑状态的 Shift+F10 能打开选区内链接，同时保留�
   cell.setSelectionRange(1, 3, "backward");
   expect(press(cell, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("链接操作");
   const openLink = item("打开链接");
   expect(openLink.textContent).toContain("Alt+Enter");
   openLink.click();
@@ -1709,7 +1778,10 @@ it("正文 Alt+Enter 跳到同篇章节并记录原反向选区", async () => {
   view.dispatch({ selection: EditorSelection.single(to, from) });
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("链接操作");
   expect(item("打开链接").textContent).toContain("Alt+Enter");
+  press(item("打开链接"), "ArrowLeft");
+  await nextTick();
   expect(press(document.activeElement as HTMLElement, "Escape")).toBe(true);
   await vi.waitFor(() => expect(document.activeElement).toBe(view.contentDOM));
   view.dispatch({ selection: EditorSelection.single(to, from) });
@@ -1730,6 +1802,7 @@ it("从键盘菜单选中内层样式，再从命令面板扩大到外层，保�
   view.dispatch({ selection: EditorSelection.single(inner + 2, inner + 1) });
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("文字格式");
   item("选择样式范围").click();
   expect(view.state.selection).toEqual(EditorSelection.single(inner + "内层文字".length, inner));
   expect(document.activeElement).toBe(view.contentDOM);
@@ -1754,6 +1827,7 @@ it("只读正文仍可选择链接文字，选区越过链接或切到源码时�
   view.dispatch({ selection: EditorSelection.single(label + 1) });
   expect(press(view.contentDOM, "F10", true)).toBe(true);
   await nextTick();
+  await openGroup("文字格式");
   const choose = item("选择样式范围");
   expect(choose.disabled).toBe(false);
   choose.click();
@@ -1762,7 +1836,9 @@ it("只读正文仍可选择链接文字，选区越过链接或切到源码时�
   view.dispatch({ selection: EditorSelection.single(0, label + 2) });
   press(view.contentDOM, "F10", true);
   await nextTick();
-  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("选择样式范围");
+  expect((await openGroup("文字格式")).textContent).not.toContain("选择样式范围");
+  press(document.activeElement as HTMLElement, "ArrowLeft");
+  await nextTick();
   press(document.activeElement as HTMLElement, "Escape");
   await nextTick();
 
@@ -1772,7 +1848,7 @@ it("只读正文仍可选择链接文字，选区越过链接或切到源码时�
   view.focus();
   press(view.contentDOM, "F10", true);
   await nextTick();
-  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("选择样式范围");
+  expect((await openGroup("文字格式")).textContent).not.toContain("选择样式范围");
   expect(model.value).toBe(source);
 });
 
@@ -1782,6 +1858,7 @@ it("样式菜单打开后光标改变，旧命令不覆盖新选区", async () =
   view.dispatch({ selection: EditorSelection.single(source.indexOf("样式文字") + 1) });
   press(view.contentDOM, "F10", true);
   await nextTick();
+  await openGroup("文字格式");
   const command = item("选择样式范围");
   view.dispatch({ selection: EditorSelection.single(source.length) });
   command.click();
@@ -1904,6 +1981,7 @@ it("为编辑中的表格库外 Markdown 链接显示打开入口", async () => 
   cell.setSelectionRange(1, 3, "backward");
   expect(context(cell)).toBe(true);
   await nextTick();
+  await openGroup("链接操作");
   expect(item("打开链接").textContent).toContain("Alt+Enter");
   expect(model.value).toBe(source);
 });
@@ -2108,12 +2186,14 @@ it("右键纯文本粘贴保留选区，等待剪贴板时作者改动阻止旧�
   view.dispatch({ selection: { anchor: 0, head: 3 } });
   expect(press(view.contentDOM, "ContextMenu")).toBe(true);
   await nextTick();
+  await openGroup("剪贴板选项");
   item("粘贴纯文本").click();
   await vi.waitFor(() => expect(view.contentDOM.textContent).toBe("https://example.test"));
   expect(view.contentDOM.querySelector(".cm-md-link")).toBeNull();
   const literal = model.value;
   expect(press(view.contentDOM, "ContextMenu")).toBe(true);
   await nextTick();
+  await openGroup("剪贴板选项");
   item("粘贴纯文本").click();
   expect(readText).toHaveBeenCalledTimes(2);
   view.dispatch({ changes: { from: 0, insert: "新内容 " } });
@@ -2167,6 +2247,7 @@ it("正文菜单可把一行制表符数据显式粘贴为可编辑表格", asyn
 
   expect(press(view.contentDOM, "ContextMenu")).toBe(true);
   await nextTick();
+  await openGroup("剪贴板选项");
   item("粘贴为表格").click();
   await vi.waitFor(() => expect(model.value).toContain("| 名称 | 备注 |\n| --- | --- |\n|  |  |"));
   const firstDataCell = () => view.dom.querySelector('[data-row="1"][data-col="0"]');
@@ -2182,6 +2263,7 @@ it("普通正文菜单粘贴矩形数据，纯文本菜单保留字面符号", a
 
   expect(press(view.contentDOM, "ContextMenu")).toBe(true);
   await nextTick();
+  await openGroup("剪贴板选项");
   item("粘贴纯文本").click();
   await vi.waitFor(() =>
     expect(
@@ -2207,7 +2289,7 @@ it("源码模式菜单粘贴仍使用原始文本", async () => {
 
   expect(press(view.contentDOM, "ContextMenu")).toBe(true);
   await nextTick();
-  expect(document.querySelector('[role="menu"]')?.textContent).not.toContain("粘贴为表格");
+  expect((await openGroup("剪贴板选项")).textContent).not.toContain("粘贴为表格");
   item("粘贴").click();
   await vi.waitFor(() => expect(model.value).toBe(data));
 });
@@ -2283,6 +2365,7 @@ it.each(["row", "column"] as const)("菜单剪切整行或整列并写入结构�
     } else {
       expect(press(cell, "ContextMenu")).toBe(true);
       await nextTick();
+      await openGroup("列操作");
       item("选择当前列").click();
       await vi.waitFor(() =>
         expect(view.dom.querySelector(".cm-table-selection-status")?.textContent).toBe(
@@ -2411,6 +2494,7 @@ it("表格菜单粘贴提示无效位置，并拒绝异步读取期间的过期�
 
   expect(press(view.contentDOM, "ContextMenu")).toBe(true);
   await nextTick();
+  await openGroup("剪贴板选项");
   item("粘贴为表格").click();
   await vi.waitFor(() => expect(toast.items.at(-1)?.message).toContain("正文空行"));
   expect(model.value).toBe("原文\n\n");
@@ -2418,6 +2502,7 @@ it("表格菜单粘贴提示无效位置，并拒绝异步读取期间的过期�
   view.dispatch({ selection: { anchor: view.state.doc.length } });
   expect(press(view.contentDOM, "ContextMenu")).toBe(true);
   await nextTick();
+  await openGroup("剪贴板选项");
   item("粘贴为表格").click();
   expect(readText).toHaveBeenCalledTimes(2);
   view.dispatch({ selection: { anchor: 0 } });
