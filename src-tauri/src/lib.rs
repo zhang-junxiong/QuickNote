@@ -327,6 +327,7 @@ pub fn run() {
             commands::notes::note_trash,
             commands::notes::note_restore,
             commands::notes::trash_list,
+            commands::notes::trash_empty,
             commands::notes::note_stat,
             commands::notes::note_mark_opened,
             commands::notes::note_set_pinned,

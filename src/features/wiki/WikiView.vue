@@ -536,7 +536,7 @@ onBeforeUnmount(() => {
     <p v-if="error && !scopeDialog" class="wiki-error" role="alert">{{ error }}</p>
     <p v-if="!context" class="wiki-onboarding panel" role="status">
       {{ busy ? "正在读取工作区…" : "选择工作区后即可配置 Wiki。" }}
-      <RouterLink v-if="!busy" class="btn" to="/settings">前往设置</RouterLink>
+      <RouterLink v-if="!busy" class="btn" to="/workspaces">选择工作区</RouterLink>
     </p>
 
     <div v-else class="wiki-layout">

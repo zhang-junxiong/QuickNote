@@ -94,6 +94,7 @@ describe("工作区导航快捷键", () => {
   let appStore: ReturnType<typeof useAppStore>;
   let workspace: ReturnType<typeof useWorkspaceStore>;
   let session: ReturnType<typeof useNoteSessionStore>;
+  let router: ReturnType<typeof createRouter>;
   let noteReadHold: Promise<void> | undefined;
 
   beforeEach(async () => {
@@ -169,9 +170,12 @@ describe("工作区导航快捷键", () => {
       }
     });
     const pinia = createPinia();
-    const router = createRouter({
+    router = createRouter({
       history: createMemoryHistory(),
-      routes: [{ path: "/", component: MainWindow }],
+      routes: [
+        { path: "/", component: MainWindow },
+        { path: "/workspaces", component: { template: "<div>工作区与数据</div>" } },
+      ],
     });
     await router.push("/");
     const host = document.createElement("div");
@@ -188,6 +192,26 @@ describe("工作区导航快捷键", () => {
     session.reset();
     app.unmount();
     document.body.replaceChildren();
+  });
+
+  it("进入工作区管理前保留未提交表格和保存失败的笔记", async () => {
+    const button = document.querySelector<HTMLButtonElement>(
+      'button[title="管理工作区、备份与恢复"]',
+    )!;
+    const flush = vi.spyOn(session, "flushUntilClean").mockResolvedValue(false);
+    flushTable.mockReturnValue(false);
+    button.click();
+    await nextTick();
+    expect(flush).not.toHaveBeenCalled();
+    expect(router.currentRoute.value.path).toBe("/");
+    flushTable.mockReturnValue(true);
+    button.click();
+    await nextTick();
+    expect(flush).toHaveBeenCalledOnce();
+    expect(router.currentRoute.value.path).toBe("/");
+    flush.mockResolvedValue(true);
+    button.click();
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe("/workspaces"));
   });
 
   it("Ctrl+P 跳转使用本次打开时的编辑器正文和标题位置", async () => {

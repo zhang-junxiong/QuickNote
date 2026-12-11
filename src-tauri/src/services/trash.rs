@@ -172,6 +172,109 @@ pub fn list(data_dir: &Path, partition: &str) -> Result<Vec<TrashItem>, AppError
     Ok(items)
 }
 
+/// Permanently delete only the entries shown in the confirmation, never the
+/// entire trash partition (newly trashed notes must survive an older prompt).
+pub fn empty_selected(data_dir: &Path, partition: &str, ids: &[String]) -> Result<usize, AppError> {
+    use crate::security::assets::guard_attachment_entry;
+    if !partition.starts_with("ws-")
+        || partition.len() != 35
+        || !partition[3..]
+            .bytes()
+            .all(|value| value.is_ascii_hexdigit())
+        || ids.len() > 10_000
+    {
+        return Err(AppError::invalid_argument("回收站范围无效"));
+    }
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mut unique = std::collections::HashSet::new();
+    for id in ids {
+        validate_trash_id(id)?;
+        if !unique.insert(id) {
+            return Err(AppError::invalid_argument("回收站条目重复，请刷新后重试"));
+        }
+    }
+    let base = trash_root(data_dir, partition);
+    // Hold each ancestor against junction replacement through the deletion.
+    let _data_guard = guard_attachment_entry(data_dir, true, true)?;
+    let _trash_guard = guard_attachment_entry(&data_dir.join("trash"), true, true)?;
+    let _partition_guard = guard_attachment_entry(&base, true, true)?;
+    let mut entries = Vec::new();
+    for id in ids {
+        let path = base.join(id);
+        let guard = guard_attachment_entry(&path, true, true)?;
+        let names = std::fs::read_dir(&path)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<Result<std::collections::HashSet<_>, _>>()?;
+        if names
+            != ["meta.json", "content.md"]
+                .map(std::ffi::OsString::from)
+                .into_iter()
+                .collect()
+        {
+            return Err(AppError::new(
+                ErrorCode::InvalidPath,
+                "回收站条目包含未知文件，已停止清空",
+            ));
+        }
+        let meta_guard = guard_attachment_entry(&path.join("meta.json"), false, false)?;
+        let content_guard = guard_attachment_entry(&path.join("content.md"), false, false)?;
+        let meta: TrashMeta = serde_json::from_slice(&std::fs::read(path.join("meta.json"))?)
+            .map_err(|_| AppError::internal("回收站元数据损坏，已停止清空"))?;
+        let bytes = std::fs::read(path.join("content.md"))?;
+        if meta.version != TRASH_VERSION
+            || meta.trash_id != *id
+            || validate_relative(&meta.original_relative_path).is_err()
+            || !notes::is_markdown(&meta.original_relative_path)
+            || meta.size != bytes.len() as u64
+            || meta.revision != revision_of(&bytes)
+        {
+            return Err(AppError::internal("回收站内容或身份校验失败，已停止清空"));
+        }
+        entries.push((path, guard, meta_guard, content_guard));
+    }
+    let mut removed = 0;
+    for (path, guard, meta_guard, content_guard) in entries {
+        // Only two known regular files are removed; never recursively follow
+        // unexpected contents. Keep the directory locked while removing them.
+        let bytes = std::fs::read(path.join("content.md"))?;
+        drop(content_guard);
+        drop(meta_guard);
+        let result = (|| -> Result<(), AppError> {
+            std::fs::remove_file(path.join("content.md"))?;
+            if let Err(error) = std::fs::remove_file(path.join("meta.json")) {
+                // Preserve a usable record if metadata removal is denied.
+                atomic::write_atomic(&path.join("content.md"), &bytes).map_err(|restore| {
+                    AppError::internal("清理中断且正文副本无法还原，请保留回收站目录")
+                        .with_details(format!("{error}; {restore}"))
+                })?;
+                return Err(error.into());
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            return Err(AppError::new(
+                ErrorCode::IoError,
+                format!("已清理 {removed} 条，其他条目未清理：{}", error.message),
+            ));
+        }
+        drop(guard);
+        // A late-added file prevents removing the directory; it is not deleted.
+        std::fs::remove_dir(&path).map_err(|error| {
+            AppError::new(
+                ErrorCode::IoError,
+                format!(
+                    "已清理 {} 条，空目录清理失败，请刷新检查：{error}",
+                    removed + 1
+                ),
+            )
+        })?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
 /// 从回收站恢复笔记。目标位置存在同名文件时自动使用 `-restored` 后缀，绝不覆盖。
 pub fn restore(
     data_dir: &Path,
@@ -273,6 +376,152 @@ mod tests {
 
     fn partition() -> String {
         crate::services::storage::workspace_partition("test-workspace")
+    }
+
+    fn fixture(data: &Path, root: &WorkspaceRoot, partition: &str, name: &str) -> TrashItem {
+        fs::write(root.path().join(name), format!("# {name}")).unwrap();
+        trash(data, root, partition, name).unwrap()
+    }
+
+    #[test]
+    fn empty_only_confirmed_entries_preserves_other_partitions_and_new_entries() {
+        let (_workspace, data, root) = setup();
+        let other = crate::services::storage::workspace_partition("other");
+        let first = fixture(data.path(), &root, &partition(), "中文.md");
+        let second = fixture(data.path(), &root, &partition(), "2.md");
+        let foreign = fixture(data.path(), &root, &other, "3.md");
+        fs::write(root.path().join("keep.md"), "保留").unwrap();
+        assert_eq!(
+            empty_selected(data.path(), &partition(), &[first.trash_id]).unwrap(),
+            1
+        );
+        assert_eq!(
+            list(data.path(), &partition()).unwrap()[0].trash_id,
+            second.trash_id
+        );
+        assert_eq!(
+            list(data.path(), &other).unwrap()[0].trash_id,
+            foreign.trash_id
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("keep.md")).unwrap(),
+            "保留"
+        );
+        assert_eq!(
+            restore(data.path(), &root, &partition(), &second.trash_id)
+                .unwrap()
+                .relative_path,
+            "2.md"
+        );
+    }
+
+    #[test]
+    fn empty_rejects_invalid_unknown_and_repeated_ids_before_deletion() {
+        let (_workspace, data, root) = setup();
+        let first = fixture(data.path(), &root, &partition(), "note.md");
+        for ids in [
+            vec![first.trash_id.clone(), "../escape".into()],
+            vec![first.trash_id.clone(), "missing".into()],
+            vec![first.trash_id.clone(), first.trash_id.clone()],
+        ] {
+            assert!(empty_selected(data.path(), &partition(), &ids).is_err());
+            assert!(trash_root(data.path(), &partition())
+                .join(&first.trash_id)
+                .join("content.md")
+                .is_file());
+        }
+        assert!(empty_selected(data.path(), "../escape", &[]).is_err());
+        assert_eq!(empty_selected(data.path(), &partition(), &[]).unwrap(), 0);
+    }
+
+    #[test]
+    fn empty_preflights_all_records_and_keeps_corrupt_or_unknown_contents() {
+        let (_workspace, data, root) = setup();
+        let first = fixture(data.path(), &root, &partition(), "first.md");
+        let second = fixture(data.path(), &root, &partition(), "second.md");
+        let path = trash_root(data.path(), &partition()).join(&second.trash_id);
+        let ids = [first.trash_id.clone(), second.trash_id.clone()];
+        fs::write(path.join("content.md"), "changed").unwrap();
+        assert!(empty_selected(data.path(), &partition(), &ids).is_err());
+        assert!(trash_root(data.path(), &partition())
+            .join(&first.trash_id)
+            .join("content.md")
+            .is_file());
+        fs::write(path.join("content.md"), "# second.md").unwrap();
+        fs::write(path.join("unrelated.txt"), "keep").unwrap();
+        assert!(empty_selected(data.path(), &partition(), &ids).is_err());
+        assert_eq!(
+            fs::read_to_string(path.join("unrelated.txt")).unwrap(),
+            "keep"
+        );
+        fs::remove_file(path.join("unrelated.txt")).unwrap();
+        fs::write(path.join("meta.json"), "{}").unwrap();
+        assert!(empty_selected(data.path(), &partition(), &ids).is_err());
+    }
+
+    #[test]
+    fn empty_rejects_a_junction_without_deleting_its_target() {
+        let (_workspace, data, root) = setup();
+        let outside = tempfile::tempdir().unwrap();
+        let item = fixture(data.path(), &root, &partition(), "note.md");
+        let entry = trash_root(data.path(), &partition()).join(&item.trash_id);
+        fs::remove_dir_all(&entry).unwrap();
+        fs::write(outside.path().join("content.md"), "must remain").unwrap();
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&entry)
+                .arg(outside.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "test junction creation failed");
+        }
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(outside.path(), &entry).unwrap();
+        assert!(empty_selected(data.path(), &partition(), &[item.trash_id]).is_err());
+        assert_eq!(
+            fs::read_to_string(outside.path().join("content.md")).unwrap(),
+            "must remain"
+        );
+        #[cfg(windows)]
+        fs::remove_dir(&entry).unwrap();
+        #[cfg(not(windows))]
+        fs::remove_file(&entry).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn empty_preserves_failed_record_and_reports_partial_progress() {
+        let (_workspace, data, root) = setup();
+        let first = fixture(data.path(), &root, &partition(), "first.md");
+        let second = fixture(data.path(), &root, &partition(), "second.md");
+        let path = trash_root(data.path(), &partition()).join(&second.trash_id);
+        let meta = path.join("meta.json");
+        use std::os::windows::fs::OpenOptionsExt;
+        // Simulate a real concurrent reader that does not permit deletion.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
+            .open(&meta)
+            .unwrap();
+        let result = empty_selected(
+            data.path(),
+            &partition(),
+            &[first.trash_id, second.trash_id.clone()],
+        );
+        assert!(result.unwrap_err().message.contains("已清理 1 条"));
+        assert_eq!(
+            fs::read_to_string(path.join("content.md")).unwrap(),
+            "# second.md"
+        );
+        drop(held);
+        assert_eq!(
+            restore(data.path(), &root, &partition(), &second.trash_id)
+                .unwrap()
+                .relative_path,
+            "second.md"
+        );
     }
 
     #[test]

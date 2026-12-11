@@ -816,6 +816,44 @@ pub async fn note_restore(
 }
 
 #[tauri::command]
+pub async fn trash_empty(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    workspace_id: String,
+    expected_workspace_root: String,
+    trash_ids: Vec<String>,
+) -> Result<usize, AppError> {
+    if window.label() != "main"
+        || workspace_id.trim().is_empty()
+        || expected_workspace_root.trim().is_empty()
+    {
+        return Err(AppError::invalid_argument("请从当前工作区回收站确认清空"));
+    }
+    let scope = state.workspace_scope_for(Some(&workspace_id))?;
+    let lock = workspace_lock(&state, &scope.root);
+    let data_dir = state.data_dir.clone();
+    run_blocking("trash_empty", move || {
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = app.state::<AppState>();
+        ensure_current_create_root(
+            &state,
+            &workspace_id,
+            &scope.root,
+            Some(&expected_workspace_root),
+        )?;
+        if state.quit.is_active() {
+            return Err(AppError::new(
+                ErrorCode::OperationCancelled,
+                "正在退出，已取消清空",
+            ));
+        }
+        trash_service::empty_selected(&data_dir, &scope.partition, &trash_ids)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn trash_list(
     state: State<'_, AppState>,
     workspace_id: Option<String>,

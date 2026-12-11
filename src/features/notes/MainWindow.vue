@@ -700,7 +700,7 @@ function createNote() {
   noteList.value?.promptCreate();
 }
 
-async function openWorkspaceTool(path: "/wiki" | "/ai") {
+async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
   if (!finishTableEdit()) return;
   if (!(await session.flushUntilClean())) {
     toast.error(session.saveError?.message ?? "请先保存当前笔记");
@@ -756,6 +756,15 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
       >
         <AppIcon name="folder" />
         打开文件夹
+      </button>
+      <button
+        class="btn"
+        type="button"
+        title="管理工作区、备份与恢复"
+        :disabled="openingFolder || switchingWorkspace"
+        @click="openWorkspaceTool('/workspaces')"
+      >
+        管理工作区
       </button>
 
       <div class="topbar-spacer" />

@@ -1168,7 +1168,7 @@ if (dialogReady) {
   fs.copyFileSync(backupPath, dialogArchive);
   fs.rmSync(dialogTarget, { recursive: true, force: true });
   fs.mkdirSync(dialogTarget, { recursive: true });
-  await navigateTo("#/settings", "设置");
+  await navigateTo("#/workspaces?tab=backup", "工作区与数据");
   await page.getByRole("button", { name: /从备份恢复/ }).click();
   const confirmVisible = await waitFor(
     async () => (await page.locator(".confirm-box").count()) > 0,

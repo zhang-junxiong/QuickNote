@@ -564,7 +564,7 @@ function applyReview() {
 
     <section v-if="!current" class="panel ai-section">
       <p>选择笔记工作区后可使用 AI 功能。</p>
-      <RouterLink class="btn" to="/settings">选择工作区</RouterLink>
+      <RouterLink class="btn" to="/workspaces">选择工作区</RouterLink>
     </section>
 
     <section v-else-if="tab === 'ask'" class="panel ai-section">

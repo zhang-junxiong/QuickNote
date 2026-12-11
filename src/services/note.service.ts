@@ -107,6 +107,8 @@ export const noteService = {
     invokeCommand<TrashItem>("note_trash", { relativePath, workspaceId: workspaceId ?? null }),
   restore: (trashId: string, workspaceId?: string | null) =>
     invokeCommand<NoteDocument>("note_restore", { trashId, workspaceId: workspaceId ?? null }),
+  emptyTrash: (trashIds: string[], workspaceId: string, expectedWorkspaceRoot: string) =>
+    invokeCommand<number>("trash_empty", { trashIds, workspaceId, expectedWorkspaceRoot }),
   listTrash: (workspaceId?: string | null) =>
     invokeCommand<TrashItem[]>("trash_list", { workspaceId: workspaceId ?? null }),
   stat: (relativePath: string, workspaceId?: string | null) =>

@@ -14,6 +14,11 @@ export const router = createRouter({
       component: () => import("@/features/settings/SettingsView.vue"),
     },
     {
+      path: "/workspaces",
+      name: "workspaces",
+      component: () => import("@/features/workspace/WorkspaceManagementView.vue"),
+    },
+    {
       path: "/wiki",
       name: "wiki",
       component: () => import("@/features/wiki/WikiView.vue"),

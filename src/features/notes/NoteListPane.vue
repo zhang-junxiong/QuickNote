@@ -106,6 +106,84 @@ const menu = ref<{
 } | null>(null);
 const rebuilding = ref(false);
 
+const emptyTrashTarget = ref<{ id: string; root: string; ids: string[] } | null>(null);
+const emptyTrashBusy = ref(false);
+const emptyTrashError = ref("");
+watch(
+  () => [workspace.currentWorkspaceId, workspace.root, workspace.viewMode],
+  () => {
+    emptyTrashTarget.value = null;
+    emptyTrashError.value = "";
+  },
+);
+async function prepareEmptyTrash() {
+  const id = workspace.currentWorkspaceId,
+    root = workspace.root;
+  if (!id || !root || emptyTrashBusy.value || session.exitLocked) return;
+  emptyTrashBusy.value = true;
+  emptyTrashError.value = "";
+  try {
+    const items = await noteService.listTrash(id);
+    if (
+      workspace.currentWorkspaceId !== id ||
+      workspace.root !== root ||
+      workspace.viewMode !== "trash"
+    )
+      return;
+    workspace.trashItems = items;
+    if (items.length) emptyTrashTarget.value = { id, root, ids: items.map((item) => item.trashId) };
+  } catch (error) {
+    if (
+      workspace.currentWorkspaceId === id &&
+      workspace.root === root &&
+      workspace.viewMode === "trash"
+    ) {
+      emptyTrashError.value = `无法读取回收站：${errorMessage(error)}`;
+    }
+  } finally {
+    emptyTrashBusy.value = false;
+  }
+}
+async function confirmEmptyTrash() {
+  const target = emptyTrashTarget.value;
+  if (!target || emptyTrashBusy.value || session.exitLocked) return;
+  if (
+    target.id !== workspace.currentWorkspaceId ||
+    target.root !== workspace.root ||
+    workspace.viewMode !== "trash"
+  ) {
+    emptyTrashTarget.value = null;
+    toast.error("工作区已变化，请重新确认清空范围");
+    return;
+  }
+  emptyTrashBusy.value = true;
+  emptyTrashError.value = "";
+  const current = () =>
+    target.id === workspace.currentWorkspaceId && target.root === workspace.root;
+  try {
+    const removed = await noteService.emptyTrash(target.ids, target.id, target.root);
+    if (current()) {
+      workspace.trashItems = workspace.trashItems.filter(
+        (item) => !target.ids.includes(item.trashId),
+      );
+      toast.success(`已永久清理 ${removed} 条回收站笔记`);
+    }
+  } catch (error) {
+    const message = `清空回收站失败：${errorMessage(error)}`;
+    toast.error(message);
+    if (current()) emptyTrashError.value = message;
+  } finally {
+    emptyTrashTarget.value = null;
+    try {
+      const items = await noteService.listTrash(target.id);
+      if (current()) workspace.trashItems = items;
+    } catch (error) {
+      if (current()) emptyTrashError.value += ` 刷新失败：${errorMessage(error)}`;
+    }
+    emptyTrashBusy.value = false;
+  }
+}
+
 const workspaceFolders = computed(() => {
   const list: Array<{ path: string; label: string }> = [{ path: "", label: "根目录" }];
   const walk = (nodes: FolderNode[], prefix: string) => {
@@ -815,6 +893,20 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
       </div>
       <div class="pane-actions">
         <button
+          v-if="workspace.viewMode === 'trash'"
+          type="button"
+          class="btn btn-danger empty-trash-button"
+          :disabled="
+            !workspace.configured ||
+            !workspace.trashItems.length ||
+            emptyTrashBusy ||
+            session.exitLocked
+          "
+          @click="prepareEmptyTrash"
+        >
+          {{ emptyTrashBusy ? "处理中…" : "清空回收站" }}
+        </button>
+        <button
           v-if="
             workspace.configured && !['trash', 'recovery', 'search'].includes(workspace.viewMode)
           "
@@ -928,6 +1020,7 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
     </div>
 
     <div v-else-if="workspace.viewMode === 'trash'" class="pane-scroll">
+      <p v-if="emptyTrashError" class="trash-error" role="alert">{{ emptyTrashError }}</p>
       <div v-if="!workspace.trashItems.length" class="pane-empty">
         <AppIcon name="trash" class="empty-icon" />
         <h3>回收站为空</h3>
@@ -1216,6 +1309,39 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
       @completed="stopSelecting"
     />
 
+    <BaseDialog
+      :open="emptyTrashTarget !== null"
+      title="清空回收站"
+      width="460px"
+      :dismissible="!emptyTrashBusy"
+      @close="!emptyTrashBusy && (emptyTrashTarget = null)"
+    >
+      <p>
+        将永久删除此工作区回收站中的
+        <strong>{{ emptyTrashTarget?.ids.length ?? 0 }}</strong> 条笔记。
+      </p>
+      <p class="trash-root">{{ emptyTrashTarget?.root }}</p>
+      <p>清空后无法从回收站恢复。仅清理当前工作区的回收站。</p>
+      <template #footer>
+        <button
+          class="btn"
+          type="button"
+          :disabled="emptyTrashBusy"
+          @click="emptyTrashTarget = null"
+        >
+          取消
+        </button>
+        <button
+          class="btn btn-danger"
+          type="button"
+          :disabled="emptyTrashBusy || session.exitLocked"
+          @click="confirmEmptyTrash"
+        >
+          {{ emptyTrashBusy ? "正在清空…" : "确认永久清空" }}
+        </button>
+      </template>
+    </BaseDialog>
+
     <ConfirmDialog
       :open="deleteTarget !== null"
       title="删除到回收站"
@@ -1229,6 +1355,21 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
 </template>
 
 <style scoped>
+.empty-trash-button {
+  padding: 4px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.trash-root {
+  overflow-wrap: anywhere;
+  color: var(--color-text-muted);
+}
+.trash-error {
+  padding: 12px;
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+
 .batch-actions,
 .batch-row {
   display: flex;

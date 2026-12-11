@@ -49,7 +49,7 @@ record("主窗口渲染", true);
 
 // 1) 通过正式前端封装调用 Rust，并验证错误 DTO
 await page.evaluate(() => {
-  location.hash = "#/settings";
+  location.hash = "#/settings?section=software-update";
 });
 await page.getByRole("heading", { name: "设置" }).waitFor();
 if (!(await page.locator("details.dev-panel").evaluate((element) => element.open))) {

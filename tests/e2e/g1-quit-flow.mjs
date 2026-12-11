@@ -51,7 +51,7 @@ try {
   // 保留真实的 WebView 窗口，移除其页面监听器，模拟另一参与窗口尚未回报。
   await silent.page.goto("about:blank");
   await main.goto(`${base.href}#/settings`);
-  await main.getByText("工作区管理", { exact: true }).waitFor({ timeout: 10000 });
+  await main.getByRole("heading", { name: "设置", exact: true }).waitFor({ timeout: 10000 });
 
   // 主窗口即使在设置页，也必须确认本代退出，并在其他窗口未回报时保持锁定。
   await invoke(main, "system_request_quit");
