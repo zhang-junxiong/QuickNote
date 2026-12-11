@@ -1,7 +1,7 @@
 import { isolateHistory } from "@codemirror/commands";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
 import { EditorSelection } from "@codemirror/state";
-import type { Command, KeyBinding } from "@codemirror/view";
+import { EditorView, type Command, type KeyBinding } from "@codemirror/view";
 import { handwrittenTableWidth, serializeRow } from "./table-model";
 import { focusInsertedTable } from "./table-widget";
 
@@ -122,6 +122,71 @@ function breakProse(separator: string, listParagraphsOnly = false): Command {
 }
 
 export const sourceListParagraphBreak: KeyBinding = { key: "Enter", run: breakProse("\n", true) };
+
+export function continueChineseNumberOnEnter(view: EditorView, event: KeyboardEvent): boolean {
+  if (
+    event.key !== "Enter" ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.shiftKey ||
+    event.target !== view.contentDOM
+  )
+    return false;
+  const { state } = view;
+  const { ranges } = state.selection;
+  if (ranges.some((range) => !range.empty)) return false;
+  const lines = ranges.map(({ head }) => state.doc.lineAt(head));
+  if (new Set(lines.map((line) => line.number)).size !== lines.length) return false;
+  const markers = lines.map((line) => /^([ \t>]*)(\d+)、([ \t]*)/.exec(line.text));
+  if (markers.some((marker) => !marker)) return false;
+  if (
+    state.readOnly ||
+    !state.facet(EditorView.editable) ||
+    view.compositionStarted ||
+    event.isComposing ||
+    event.keyCode === 229
+  )
+    return true;
+  const tree = ensureSyntaxTree(state, Math.max(...lines.map((line) => line.to)), 40);
+  if (!tree) return true;
+  for (const [index, range] of ranges.entries()) {
+    const line = lines[index]!;
+    const marker = markers[index]!;
+    const start = line.from + marker[1]!.length;
+    if (range.from < start + marker[2]!.length + 1) return false;
+    let node = tree.resolveInner(start, 1);
+    while (node.parent && node.name !== "Paragraph") node = node.parent;
+    if (
+      node.name !== "Paragraph" ||
+      !["Document", "Blockquote", "ListItem"].includes(node.parent?.name ?? "")
+    )
+      return false;
+  }
+  view.dispatch({
+    ...state.changeByRange((range) => {
+      const line = state.doc.lineAt(range.from);
+      const marker = /^([ \t>]*)(\d+)、([ \t]*)/.exec(line.text)!;
+      const prefix = marker[1]!;
+      if (!line.text.slice(marker[0].length).trim()) {
+        return {
+          changes: { from: line.from + prefix.length, to: line.to },
+          range: EditorSelection.cursor(line.from + prefix.length),
+        };
+      }
+      const next = (BigInt(marker[2]!) + 1n).toString().padStart(marker[2]!.length, "0");
+      const insert = "\n" + prefix + next + "、" + marker[3]!;
+      return {
+        changes: { from: range.from, insert },
+        range: EditorSelection.cursor(range.from + insert.length),
+      };
+    }),
+    annotations: isolateHistory.of("full"),
+    userEvent: "input",
+    scrollIntoView: true,
+  });
+  return true;
+}
 
 export const inlineParagraphKeys: readonly KeyBinding[] = [
   { key: "Enter", run: completeCodeFence },

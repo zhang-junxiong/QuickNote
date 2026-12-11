@@ -145,7 +145,11 @@ import { selectionShortcuts } from "./markdown/selection-commands";
 import { deleteCurrentLine } from "./markdown/delete-current-line";
 import { structuralEditorShortcut } from "./markdown/structural-shortcuts";
 import { styleDeletionChanges, styleDeletionScopeAt, styleScopeAt } from "./markdown/style-scope";
-import { inlineParagraphKeys, sourceListParagraphBreak } from "./markdown/paragraph-break";
+import {
+  continueChineseNumberOnEnter,
+  inlineParagraphKeys,
+  sourceListParagraphBreak,
+} from "./markdown/paragraph-break";
 import { continueOrderedTask } from "./markdown/ordered-task-enter";
 import { exitEmptyListOnEnter } from "./markdown/empty-list-enter";
 import { markdownBlockDrag } from "./markdown/block-drag";
@@ -604,7 +608,11 @@ export function createEditorExtensions(options: EditorStateOptions = {}): Extens
       }),
     ),
     Prec.highest(
-      keymap.of([{ key: "Enter", run: continueOrderedTask }, { any: exitEmptyListOnEnter }]),
+      keymap.of([
+        { any: continueChineseNumberOnEnter },
+        { key: "Enter", run: continueOrderedTask },
+        { any: exitEmptyListOnEnter },
+      ]),
     ),
     keymap.of([
       ...markdownEditingShortcuts,

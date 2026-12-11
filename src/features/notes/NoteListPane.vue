@@ -8,6 +8,7 @@ import type { OrganizeRequest } from "./organization";
 import { markdownToClipboardHtml } from "@/features/editor/markdown/rich-clipboard";
 import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
 import { normalizeApiError } from "@/services/ipc";
+import { noteService } from "@/services/note.service";
 import ScreenshotSearch from "./ScreenshotSearch.vue";
 import { searchKeyword } from "@/services/search.service";
 import { useNoteSessionStore } from "@/stores/note-session";
@@ -96,7 +97,13 @@ function organize(mode: OrganizeRequest["mode"], paths: string[]) {
   organization.value = { mode, paths: [...paths] };
 }
 const deleteTarget = ref<NoteSummary | null>(null);
-const menu = ref<{ x: number; y: number; note: NoteSummary } | null>(null);
+const menu = ref<{
+  x: number;
+  y: number;
+  note: NoteSummary;
+  workspaceId: string | null;
+  root: string | null;
+} | null>(null);
 const rebuilding = ref(false);
 
 const workspaceFolders = computed(() => {
@@ -632,7 +639,33 @@ async function submitCreate() {
 }
 
 function openMenu(event: MouseEvent, note: NoteSummary) {
-  menu.value = { x: event.clientX, y: event.clientY, note };
+  menu.value = {
+    x: event.clientX,
+    y: event.clientY,
+    note,
+    workspaceId: workspace.currentWorkspaceId,
+    root: workspace.root,
+  };
+}
+
+async function revealNote() {
+  const target = menu.value;
+  menu.value = null;
+  if (!target) return;
+  if (
+    !target.workspaceId ||
+    !target.root ||
+    target.workspaceId !== workspace.currentWorkspaceId ||
+    target.root !== workspace.root
+  ) {
+    toast.error("工作区已变化，请重新右击笔记");
+    return;
+  }
+  try {
+    await noteService.reveal(target.note.relativePath, target.workspaceId, target.root);
+  } catch (error) {
+    toast.error(`无法在资源管理器中显示：${errorMessage(error)}`);
+  }
 }
 
 function closeMenu() {
@@ -1072,6 +1105,7 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
       <button type="button" role="menuitem" @click="organize('move', [menu.note.relativePath])">
         移动到…
       </button>
+      <button type="button" role="menuitem" @click="revealNote">在资源管理器中显示</button>
       <button class="danger" type="button" role="menuitem" @click="startDelete(menu.note)">
         删除到回收站
       </button>

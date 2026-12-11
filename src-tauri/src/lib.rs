@@ -304,6 +304,7 @@ pub fn run() {
             commands::notes::note_list,
             commands::notes::note_read,
             commands::notes::note_preview_prefix,
+            commands::notes::note_reveal,
             commands::note_templates::note_templates_list,
             commands::note_templates::note_template_read,
             commands::note_templates::note_templates_open_folder,

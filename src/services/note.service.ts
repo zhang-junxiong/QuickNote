@@ -43,6 +43,8 @@ export interface LinkTargetPreview {
  * 传入时操作该工作区；省略时使用当前工作区（兼容旧调用与旧测试）。
  */
 export const noteService = {
+  reveal: (relativePath: string, workspaceId: string, expectedWorkspaceRoot: string) =>
+    invokeCommand<void>("note_reveal", { relativePath, workspaceId, expectedWorkspaceRoot }),
   list: (workspaceId?: string | null) =>
     invokeCommand<NoteSummary[]>("note_list", { workspaceId: workspaceId ?? null }),
   previewPrefix: (relativePath: string, workspaceId: string, expectedWorkspaceRoot: string) =>

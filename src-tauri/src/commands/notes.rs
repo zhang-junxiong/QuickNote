@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use serde::Deserialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 use crate::domain::dto::{NoteDocument, NoteStat, NoteSummary, RecoveryDraft, TrashItem};
 use crate::domain::error::{AppError, ErrorCode};
@@ -201,6 +201,56 @@ pub async fn note_preview_prefix(
         note_service::preview_prefix(&root, &relative_path)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn note_reveal(
+    app: AppHandle,
+    window: WebviewWindow,
+    relative_path: String,
+    workspace_id: String,
+    expected_workspace_root: String,
+) -> Result<(), AppError> {
+    if window.label() != "main" || workspace_id.trim().is_empty() {
+        return Err(AppError::invalid_argument("请从主窗口笔记列表选择文件"));
+    }
+    run_blocking("note_reveal", move || {
+        // Resolve the captured UUID on the worker, never the current workspace.
+        let root = app
+            .state::<AppState>()
+            .workspace_root_by_id(&workspace_id)?;
+        reveal_note_with(
+            &root,
+            &expected_workspace_root,
+            &relative_path,
+            super::system::reveal_verified_local_path,
+        )
+    })
+    .await
+}
+
+fn reveal_note_with(
+    root: &WorkspaceRoot,
+    expected: &str,
+    relative: &str,
+    reveal: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), AppError> {
+    if expected.trim().is_empty()
+        || normalize_root(expected) != normalize_root(&display_path(root.path()))
+    {
+        return Err(AppError::new(
+            ErrorCode::WorkspaceInvalid,
+            "工作区目录已变化，请重新右击笔记",
+        ));
+    }
+    note_service::resolve_note(root, relative)?;
+    // Keep every component open through the shell handoff. The shared guard
+    // rejects links/junctions and on Windows prevents replacement or deletion.
+    let (path, _guards) = crate::security::assets::guard_attachment_source(root, relative)?;
+    reveal(&path).map_err(|error| {
+        AppError::new(ErrorCode::IoError, "无法在资源管理器中显示笔记")
+            .with_details(error.to_string())
+    })
 }
 
 #[tauri::command]
@@ -905,6 +955,88 @@ mod tests {
     use super::*;
     use crate::domain::dto::NoteSummary;
     use tempfile::tempdir;
+
+    #[test]
+    fn reveal_note_selects_exact_markdown_file_and_propagates_shell_failure() {
+        let directory = tempdir().unwrap();
+        let root = WorkspaceRoot::new(directory.path()).unwrap();
+        let relative = "子目录/中文 空格,笔记.markdown";
+        std::fs::create_dir(root.path().join("子目录")).unwrap();
+        let target = root.path().join(relative);
+        std::fs::write(&target, "# 隔离测试").unwrap();
+        reveal_note_with(&root, &display_path(root.path()), relative, |path| {
+            assert_eq!(path, target.canonicalize().unwrap());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            reveal_note_with(&root, &display_path(root.path()), relative, |_| {
+                Err(std::io::Error::other("Explorer unavailable"))
+            })
+            .unwrap_err()
+            .code,
+            ErrorCode::IoError
+        );
+    }
+
+    #[test]
+    fn reveal_note_rejects_stale_root_missing_private_and_outside_files_before_shell() {
+        let directory = tempdir().unwrap();
+        let root = WorkspaceRoot::new(directory.path()).unwrap();
+        let expected = display_path(root.path());
+        std::fs::write(root.path().join("note.md"), "# 原文").unwrap();
+        std::fs::write(root.path().join("other.txt"), "正文").unwrap();
+        std::fs::create_dir(root.path().join(".quicknote")).unwrap();
+        std::fs::write(root.path().join(".quicknote/private.md"), "私有").unwrap();
+        for (expected, relative) in [
+            ("", "note.md"),
+            ("C:/another-root", "note.md"),
+            (expected.as_str(), "../outside.md"),
+            (expected.as_str(), "other.txt"),
+            (expected.as_str(), ".quicknote/private.md"),
+        ] {
+            assert!(
+                reveal_note_with(&root, expected, relative, |_| panic!("invalid handoff")).is_err()
+            );
+        }
+        std::fs::remove_file(root.path().join("note.md")).unwrap();
+        assert_eq!(
+            reveal_note_with(&root, &expected, "note.md", |_| panic!("missing handoff"))
+                .unwrap_err()
+                .code,
+            ErrorCode::NoteNotFound
+        );
+    }
+
+    #[test]
+    fn reveal_note_rejects_linked_directories_even_within_workspace() {
+        let directory = tempdir().unwrap();
+        let root = WorkspaceRoot::new(directory.path()).unwrap();
+        let actual = root.path().join("actual");
+        let alias = root.path().join("alias");
+        std::fs::create_dir(&actual).unwrap();
+        std::fs::write(actual.join("note.md"), "# 隔离测试").unwrap();
+        #[cfg(windows)]
+        {
+            let result = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&alias)
+                .arg(&actual)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "cannot create test junction");
+        }
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(&actual, &alias).unwrap();
+        let result = reveal_note_with(&root, &display_path(root.path()), "alias/note.md", |_| {
+            panic!("linked handoff")
+        });
+        #[cfg(windows)]
+        std::fs::remove_dir(&alias).unwrap();
+        #[cfg(not(windows))]
+        std::fs::remove_file(&alias).unwrap();
+        assert_eq!(result.unwrap_err().code, ErrorCode::InvalidPath);
+    }
 
     #[test]
     fn missing_link_target_rejects_recovery_drafts_for_the_relevant_extensions() {

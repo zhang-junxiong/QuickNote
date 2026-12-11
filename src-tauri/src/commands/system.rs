@@ -441,6 +441,67 @@ pub(super) fn open_verified_local_path(path: &Path) -> std::io::Result<()> {
     open::that(path)
 }
 
+#[cfg(windows)]
+pub(super) fn reveal_verified_local_path(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+        COINIT_DISABLE_OLE1DDE,
+    };
+    use windows_sys::Win32::UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName};
+
+    let file = Path::new(&display_path(path))
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    // Native item IDs avoid command-line quoting/escaping for spaces, commas
+    // and Chinese file names. This selects the note without opening its editor.
+    let initialized = unsafe {
+        CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    };
+    if initialized < 0 {
+        return Err(std::io::Error::from_raw_os_error(initialized));
+    }
+    let mut item = std::ptr::null_mut();
+    let parsed = unsafe {
+        SHParseDisplayName(
+            file.as_ptr(),
+            std::ptr::null_mut(),
+            &mut item,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    let result = if parsed < 0 {
+        parsed
+    } else {
+        // A zero item count means select this absolute item in its parent.
+        unsafe { SHOpenFolderAndSelectItems(item, 0, std::ptr::null(), 0) }
+    };
+    unsafe {
+        CoTaskMemFree(item.cast());
+        CoUninitialize();
+    }
+    if result < 0 {
+        Err(std::io::Error::from_raw_os_error(result))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn reveal_verified_local_path(path: &Path) -> std::io::Result<()> {
+    open_verified_local_path(
+        path.parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "笔记缺少父目录")
+        })?,
+    )
+}
+
 /// 打开 Windows“默认应用”设置页，由用户自行选择 .md / .markdown 的处理程序。
 /// 固定 URI，不接受外部输入。
 #[tauri::command]

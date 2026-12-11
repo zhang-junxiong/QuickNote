@@ -534,7 +534,12 @@ onMounted(() => {
                   </p>
                 </details>
                 <details>
-                  <summary>创建和勾选任务列表</summary>
+                  <summary>编号与任务列表</summary>
+                  <p>
+                    输入 <code>1、事项</code> 后按 <kbd>Enter</kbd>，会接着生成
+                    <code>2、</code>、<code>3、</code>。在空编号项再次按
+                    <kbd>Enter</kbd> 结束编号。<kbd>Shift+Enter</kbd> 只换行。行内和源码模式都支持。
+                  </p>
                   <p>
                     在普通段落或列表项按
                     <kbd>Ctrl+Shift+X</kbd>，也可从右键菜单或命令面板选「任务列表」。

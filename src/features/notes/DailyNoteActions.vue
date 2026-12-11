@@ -20,8 +20,15 @@ const workspace = useWorkspaceStore(),
 const pref = ref({ ...defaultDailyPreferences });
 const setup = ref(false);
 const busy = ref(false);
+const previewDate = ref("");
 const folders = computed(() =>
   (workspace.scan?.entries ?? []).filter((item) => item.isDir).map((item) => item.relativePath),
+);
+const dailyPath = computed(() =>
+  [workspace.root?.replace(/[\\/]+$/, ""), pref.value.folder, `${previewDate.value}.md`]
+    .filter(Boolean)
+    .join("\\")
+    .replaceAll("/", "\\"),
 );
 watch(
   () => [workspace.currentWorkspaceId, workspace.root],
@@ -32,6 +39,7 @@ watch(
 function settings() {
   if (!workspace.currentWorkspaceId || !props.finishEditing()) return;
   pref.value = dailyPreferences(workspace.currentWorkspaceId);
+  previewDate.value = dailyTarget(new Date()).date;
   setup.value = true;
 }
 function save() {
@@ -75,15 +83,19 @@ defineExpose({ openToday, settings });
 <template>
   <BaseDialog :open="setup" title="每日笔记设置" @close="setup = false">
     <label class="pref"
-      >当前工作区的每日笔记目录
-      <select v-model="pref.folder">
-        <option value="">工作区根目录</option>
+      >每日笔记保存到
+      <select v-model="pref.folder" aria-describedby="daily-note-path">
+        <option value="">工作区文件夹（根目录）</option>
         <option v-if="pref.folder && !folders.includes(pref.folder)" :value="pref.folder">
           {{ pref.folder }}（尚未找到）
         </option>
         <option v-for="folder in folders" :key="folder" :value="folder">{{ folder }}</option>
       </select>
     </label>
+    <p id="daily-note-path" class="daily-path">
+      今日笔记的完整路径
+      <span>{{ dailyPath }}</span>
+    </p>
     <label
       ><input v-model="pref.capture" type="checkbox" />快速记录追加到当日笔记，附上记录时间</label
     >
@@ -103,5 +115,17 @@ defineExpose({ openToday, settings });
   background: var(--color-bg);
   border: 1px solid var(--color-border);
   border-radius: 6px;
+}
+.daily-path {
+  margin: 0 0 16px;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+.daily-path span {
+  display: block;
+  margin-top: 4px;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 </style>
