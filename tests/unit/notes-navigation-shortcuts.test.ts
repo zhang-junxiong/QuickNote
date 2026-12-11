@@ -175,6 +175,7 @@ describe("工作区导航快捷键", () => {
       routes: [
         { path: "/", component: MainWindow },
         { path: "/workspaces", component: { template: "<div>工作区与数据</div>" } },
+        { path: "/wiki", component: { template: "<div>Wiki</div>" } },
       ],
     });
     await router.push("/");
@@ -194,10 +195,8 @@ describe("工作区导航快捷键", () => {
     document.body.replaceChildren();
   });
 
-  it("进入工作区管理前保留未提交表格和保存失败的笔记", async () => {
-    const button = document.querySelector<HTMLButtonElement>(
-      'button[title="管理工作区、备份与恢复"]',
-    )!;
+  it("进入 Wiki 前保留未提交表格和保存失败的笔记", async () => {
+    const button = document.querySelector<HTMLButtonElement>('button[title="打开 Wiki"]')!;
     const flush = vi.spyOn(session, "flushUntilClean").mockResolvedValue(false);
     flushTable.mockReturnValue(false);
     button.click();
@@ -211,7 +210,192 @@ describe("工作区导航快捷键", () => {
     expect(router.currentRoute.value.path).toBe("/");
     flush.mockResolvedValue(true);
     button.click();
-    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe("/workspaces"));
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe("/wiki"));
+  });
+
+  it("打开和切换目录集中到左侧，根笔记和子目录文件按文件名显示并能直接打开", async () => {
+    const rootNote = note("根说明.md");
+    workspace.notes.push(rootNote);
+    await nextTick();
+    expect(document.querySelector('.topbar select, .topbar [aria-label="打开文件夹"]')).toBeNull();
+    expect(document.querySelector('.sidebar [aria-label="打开文件夹"]')).not.toBeNull();
+    expect(document.querySelector('.sidebar [aria-label="切换已打开的文件夹"]')).not.toBeNull();
+    expect(document.querySelector<HTMLSelectElement>(".folder-picker")!.title).toBe("C:/notes");
+    const treeNote = (path: string) =>
+      document.querySelector<HTMLButtonElement>(`.tree-note[title="${path}"]`)!;
+    expect(treeNote(second.relativePath).textContent).toContain("API 手册.markdown");
+    treeNote(first.relativePath).click();
+    await vi.waitFor(() => expect(workspace.selectedPath).toBe(first.relativePath));
+    expect(session.workspaceId).toBe("ws-a");
+    expect(workspace.selectedFolder).toBe("项目");
+    expect(invoke).toHaveBeenCalledWith("note_read", {
+      relativePath: first.relativePath,
+      workspaceId: "ws-a",
+    });
+    treeNote(rootNote.relativePath).click();
+    await vi.waitFor(() => expect(workspace.selectedPath).toBe(rootNote.relativePath));
+    expect(workspace.selectedFolder).toBeNull();
+    key(window, "3", { ctrlKey: true, shiftKey: true });
+    await vi.waitFor(() => expect(document.activeElement).toBe(treeNote(rootNote.relativePath)));
+  });
+
+  it("树中打开失败不会改变现有笔记和目录筛选，未提交表格阻止打开", async () => {
+    await session.open(first.relativePath);
+    workspace.selectNote(first.relativePath);
+    workspace.selectFolder("项目");
+    session.updateContent("尚未保存的文字");
+    const open = vi.spyOn(session, "open").mockResolvedValue(false);
+    const button = document.querySelector<HTMLButtonElement>(
+      `.tree-note[title="${second.relativePath}"]`,
+    )!;
+    flushTable.mockReturnValue(false);
+    button.click();
+    await nextTick();
+    expect(open).not.toHaveBeenCalled();
+    flushTable.mockReturnValue(true);
+    button.click();
+    await nextTick();
+    expect(open).toHaveBeenCalledWith(second.relativePath, "ws-a");
+    expect(workspace.selectedPath).toBe(first.relativePath);
+    expect(workspace.selectedFolder).toBe("项目");
+    expect(session.content).toBe("尚未保存的文字");
+  });
+
+  it.each(["switch", "relocate"])(
+    "树中打开等待期间 %s 后，旧回报不会选择新库中的同名路径",
+    async (change) => {
+      let resolveOpen!: (opened: boolean) => void;
+      vi.spyOn(session, "open").mockImplementation(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveOpen = resolve;
+          }),
+      );
+      document
+        .querySelector<HTMLButtonElement>(`.tree-note[title="${first.relativePath}"]`)!
+        .click();
+      await nextTick();
+      expect(document.querySelector<HTMLButtonElement>('[aria-label="打开文件夹"]')!.disabled).toBe(
+        true,
+      );
+      workspace.status = {
+        ...workspace.status!,
+        id: change === "switch" ? "ws-b" : "ws-a",
+        root: "D:/other",
+      };
+      workspace.selectNote(second.relativePath);
+      workspace.selectFolder("资料");
+      resolveOpen(true);
+      await nextTick();
+      expect(workspace.selectedPath).toBe(second.relativePath);
+      expect(workspace.selectedFolder).toBe("资料");
+    },
+  );
+
+  it("左侧切换目录保留原有保存门禁，失败恢复选择框，不把相同名称当成相同目录", async () => {
+    workspace.workspaces = ["a", "b"].map((id) => ({
+      id: `ws-${id}`,
+      root: `C:/notes-${id}`,
+      name: "笔记",
+      state: "active",
+      lineageId: null,
+      lastOpenedAt: null,
+      isCurrent: id === "a",
+    }));
+    const switchRoot = vi.spyOn(workspace, "switchWorkspace").mockResolvedValue(false);
+    await nextTick();
+    const select = document.querySelector<HTMLSelectElement>(".folder-picker")!;
+    expect(select.options[0]!.textContent).toContain("C:/notes-a");
+    expect(select.options[1]!.textContent).toContain("C:/notes-b");
+    const change = () => {
+      select.value = "ws-b";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    flushTable.mockReturnValue(false);
+    change();
+    await nextTick();
+    expect(switchRoot).not.toHaveBeenCalled();
+    expect(select.value).toBe("ws-a");
+    flushTable.mockReturnValue(true);
+    change();
+    await nextTick();
+    expect(switchRoot).toHaveBeenCalledWith("ws-b");
+    expect(select.value).toBe("ws-a");
+  });
+
+  it("左侧打开目录走原目录选择流程；退出锁期间禁止切换和打开", async () => {
+    const choose = vi.spyOn(workspace, "chooseRoot").mockResolvedValue(false);
+    const button = document.querySelector<HTMLButtonElement>('[aria-label="打开文件夹"]')!;
+    flushTable.mockReturnValue(false);
+    button.click();
+    await nextTick();
+    expect(choose).not.toHaveBeenCalled();
+    flushTable.mockReturnValue(true);
+    button.click();
+    await nextTick();
+    expect(choose).toHaveBeenCalledOnce();
+    await session.open(first.relativePath);
+    session.updateContent("退出期间保存");
+    let finishWrite!: (value: unknown) => void;
+    const originalInvoke = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, args) =>
+      command === "note_write"
+        ? new Promise((resolve) => {
+            finishWrite = resolve;
+          })
+        : originalInvoke(command, args),
+    );
+    const exit = session.prepareExit();
+    await vi.waitFor(() => expect(session.exitLocked).toBe(true));
+    expect(button.disabled).toBe(true);
+    expect(document.querySelector<HTMLSelectElement>(".folder-picker")!.disabled).toBe(true);
+    expect(document.querySelector(".folder-list")!.hasAttribute("inert")).toBe(true);
+    finishWrite({
+      relativePath: first.relativePath,
+      content: "退出期间保存",
+      revision: "rev2",
+      modifiedAt: null,
+    });
+    await exit;
+    await nextTick();
+    expect(button.disabled).toBe(false);
+  });
+
+  it("树笔记等待草稿时切换到其他标签，迟到结果不能覆盖选择或抢焦点", async () => {
+    let finishRecovery!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      finishRecovery = resolve;
+    });
+    const originalInvoke = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (
+        command === "recovery_get" &&
+        args &&
+        "relativePath" in args &&
+        args.relativePath === first.relativePath
+      ) {
+        await hold;
+        return null;
+      }
+      return originalInvoke(command, args);
+    });
+    document.querySelector<HTMLButtonElement>(`.tree-note[title="${first.relativePath}"]`)!.click();
+    await vi.waitFor(() => expect(session.path).toBe(first.relativePath));
+    expect(session.loading).toBe(false);
+    await session.open(second.relativePath);
+    workspace.selectNote(second.relativePath);
+    workspace.selectFolder("资料");
+    editor.focus.mockClear();
+    finishRecovery();
+    await vi.waitFor(() =>
+      expect(document.querySelector<HTMLButtonElement>('[aria-label="打开文件夹"]')!.disabled).toBe(
+        false,
+      ),
+    );
+    expect(session.path).toBe(second.relativePath);
+    expect(workspace.selectedPath).toBe(second.relativePath);
+    expect(workspace.selectedFolder).toBe("资料");
+    expect(editor.focus).not.toHaveBeenCalled();
   });
 
   it("Ctrl+P 跳转使用本次打开时的编辑器正文和标题位置", async () => {
@@ -472,12 +656,12 @@ describe("工作区导航快捷键", () => {
     const folderButton = () =>
       document.querySelector<HTMLButtonElement>(`.folder-select[title="${selectedFolder}"]`);
     folderButton()!.click();
+    workspace.selectNote(first.relativePath);
     await nextTick();
     const parentToggle = document
       .querySelector('.folder-select[title="项目"]')!
       .parentElement!.querySelector<HTMLButtonElement>(".chevron")!;
     parentToggle.click();
-    workspace.selectNote(first.relativePath);
     await nextTick();
     expect(folderButton()).toBeNull();
     expect(workspace.selectedFolder).toBe(selectedFolder);

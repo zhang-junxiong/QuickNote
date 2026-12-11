@@ -1,16 +1,28 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import OrganizeDialog from "./OrganizeDialog.vue";
+import NoteTreeItem from "./NoteTreeItem.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import { useWorkspaceStore, type FolderNode } from "@/stores/workspace";
+import type { NoteSummary } from "@/types/api";
 
 const props = withDefaults(
-  defineProps<{ node: FolderNode; revealRequest: number; depth?: number }>(),
+  defineProps<{
+    node: FolderNode;
+    revealRequest: number;
+    depth?: number;
+    notesByFolder?: ReadonlyMap<string, readonly NoteSummary[]>;
+  }>(),
   {
     depth: 0,
+    notesByFolder: () => new Map(),
   },
 );
-const emit = defineEmits<{ "create-child": [parent: string]; "select-folder": [] }>();
+const emit = defineEmits<{
+  "create-child": [parent: string];
+  "select-folder": [];
+  "open-note": [path: string];
+}>();
 
 const workspace = useWorkspaceStore();
 const renaming = ref(false);
@@ -19,13 +31,15 @@ const expanded = ref(props.depth < 1);
 const active = computed(
   () => workspace.viewMode === "folder" && workspace.selectedFolder === props.node.path,
 );
-const hasChildren = computed(() => props.node.children.length > 0);
+const notes = computed(() => props.notesByFolder.get(props.node.path) ?? []);
+const hasChildren = computed(() => props.node.children.length > 0 || notes.value.length > 0);
 const indent = computed(() => `${10 + props.depth * 12}px`);
 
 watch(
-  [() => workspace.selectedFolder, () => props.revealRequest],
-  ([folder]) => {
-    if (folder?.startsWith(`${props.node.path}/`)) expanded.value = true;
+  [() => workspace.selectedFolder, () => workspace.selectedPath, () => props.revealRequest],
+  ([folder, path]) => {
+    const prefix = `${props.node.path}/`;
+    if (folder?.startsWith(prefix) || path?.startsWith(prefix)) expanded.value = true;
   },
   { immediate: true },
 );
@@ -93,8 +107,17 @@ function select() {
         :node="child"
         :reveal-request="revealRequest"
         :depth="depth + 1"
+        :notes-by-folder="notesByFolder"
         @create-child="emit('create-child', $event)"
         @select-folder="emit('select-folder')"
+        @open-note="emit('open-note', $event)"
+      />
+      <NoteTreeItem
+        v-for="note in notes"
+        :key="note.relativePath"
+        :note="note"
+        :depth="depth + 1"
+        @open-note="emit('open-note', $event)"
       />
     </div>
   </div>

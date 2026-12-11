@@ -1928,6 +1928,7 @@ onBeforeUnmount(() => {
 
 .editor-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--space-4);
@@ -1936,6 +1937,7 @@ onBeforeUnmount(() => {
 }
 
 .editor-title-block {
+  flex: 1 1 12rem;
   min-width: 0;
 }
 
@@ -1979,9 +1981,12 @@ onBeforeUnmount(() => {
 
 .editor-header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-2);
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
   white-space: nowrap;
 }
 

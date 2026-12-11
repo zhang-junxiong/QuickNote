@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import PromptDialog from "@/components/ui/PromptDialog.vue";
 import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
@@ -8,11 +8,14 @@ import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
 import DocumentOutline from "./DocumentOutline.vue";
 import FolderTreeItem from "./FolderTreeItem.vue";
+import NoteTreeItem from "./NoteTreeItem.vue";
+import type { NoteSummary } from "@/types/api";
 import type { DocumentHeading } from "./document-outline";
 import type { OutlineSectionMove } from "./outline-section-move";
 
-defineProps<{
+const props = defineProps<{
   collapsed: boolean;
+  folderBusy?: boolean;
   outline: DocumentHeading[] | null;
   activeOutlinePosition: number | null;
   outlineDocumentKey: string | null;
@@ -23,6 +26,9 @@ defineProps<{
 }>();
 const emit = defineEmits<{
   "show-folders": [];
+  "open-folder": [];
+  "change-folder": [event: Event];
+  "open-note": [relativePath: string];
   "show-tasks": [];
   "open-daily": [];
   "daily-settings": [];
@@ -41,9 +47,42 @@ const allNotes = ref<HTMLButtonElement | null>(null);
 const folderList = ref<HTMLElement | null>(null);
 const outlinePanel = ref<InstanceType<typeof DocumentOutline> | null>(null);
 const folderRevealRequest = ref(0);
+const folderPicker = ref<HTMLSelectElement | null>(null);
+const notesByFolder = computed(() => {
+  const groups = new Map<string, NoteSummary[]>();
+  for (const note of workspace.notes) {
+    const separator = note.relativePath.lastIndexOf("/");
+    const parent = separator < 0 ? "" : note.relativePath.slice(0, separator);
+    const notes = groups.get(parent) ?? [];
+    notes.push(note);
+    groups.set(parent, notes);
+  }
+  for (const notes of groups.values()) {
+    notes.sort((a, b) => a.relativePath.localeCompare(b.relativePath, "zh-CN", { numeric: true }));
+  }
+  return groups;
+});
+const rootNotes = computed(() => notesByFolder.value.get("") ?? []);
+const rootName = computed(
+  () =>
+    workspace.currentWorkspaceName ||
+    workspace.root?.split(/[\\/]/).filter(Boolean).at(-1) ||
+    "未打开文件夹",
+);
+const folderTreeKey = computed(() => `${workspace.currentWorkspaceId}:${workspace.root}`);
+const currentFolderRegistered = computed(() =>
+  workspace.workspaces.some((item) => item.id === workspace.currentWorkspaceId),
+);
+
+function folderLabel(name: string, root: string) {
+  return workspace.workspaces.filter((item) => item.name === name).length > 1
+    ? `${name}（${root}）`
+    : name;
+}
 
 function promptFolder(parent: string | null) {
-  if (!workspace.configured || !workspace.currentWorkspaceId || !workspace.root) return;
+  if (props.folderBusy || !workspace.configured || !workspace.currentWorkspaceId || !workspace.root)
+    return;
   folderTarget.value = { parent, workspaceId: workspace.currentWorkspaceId, root: workspace.root };
 }
 
@@ -83,7 +122,10 @@ async function focusFileTree() {
     ...(folderList.value?.querySelectorAll<HTMLButtonElement>(".folder-select") ?? []),
   ];
   const selected = folders.find((button) => button.title === workspace.selectedFolder);
-  const target = selected ?? folders[0] ?? allNotes.value;
+  const selectedNote = [
+    ...(folderList.value?.querySelectorAll<HTMLButtonElement>(".tree-note") ?? []),
+  ].find((button) => button.title === workspace.selectedPath);
+  const target = selected ?? selectedNote ?? folders[0] ?? folderPicker.value ?? allNotes.value;
   target?.focus();
 }
 
@@ -213,6 +255,60 @@ defineExpose({ focusFileTree, focusOutline });
       </button>
     </nav>
 
+    <div v-if="!collapsed" class="folder-tools">
+      <div class="sidebar-section-title">
+        <span title="文件夹树（Ctrl+Shift+3）">文件夹</span>
+        <div class="folder-actions">
+          <button
+            class="section-action open-folder"
+            type="button"
+            title="打开其他本地文件夹"
+            aria-label="打开文件夹"
+            :disabled="folderBusy"
+            @click="emit('open-folder')"
+          >
+            <AppIcon name="folder" :size="14" /><span>打开</span>
+          </button>
+          <button
+            class="section-action"
+            type="button"
+            title="在当前文件夹中新建文件夹"
+            aria-label="新建文件夹"
+            :disabled="folderBusy || !workspace.configured"
+            @click="promptFolder(null)"
+          >
+            <AppIcon name="plus" :size="15" />
+          </button>
+        </div>
+      </div>
+      <select
+        v-if="workspace.currentWorkspaceId || workspace.workspaces.length"
+        ref="folderPicker"
+        class="folder-picker"
+        :value="workspace.currentWorkspaceId ?? ''"
+        aria-label="切换已打开的文件夹"
+        :title="workspace.root ?? '切换已打开的文件夹'"
+        :disabled="folderBusy"
+        @change="emit('change-folder', $event)"
+      >
+        <option v-if="!currentFolderRegistered" :value="workspace.currentWorkspaceId ?? ''">
+          {{ rootName }}
+        </option>
+        <option
+          v-for="item in workspace.workspaces"
+          :key="item.id"
+          :value="item.id"
+          :title="item.root"
+        >
+          {{ folderLabel(item.name, item.root)
+          }}{{ item.state === "missing" ? "（目录不可用）" : "" }}
+        </option>
+      </select>
+      <p v-if="workspace.root" class="folder-root-path" :title="workspace.root">
+        {{ workspace.root }}
+      </p>
+    </div>
+
     <DocumentOutline
       v-if="outline"
       ref="outlinePanel"
@@ -237,31 +333,37 @@ defineExpose({ focusFileTree, focusOutline });
       aria-label="文件夹树"
       aria-keyshortcuts="Control+Shift+3"
     >
-      <div class="sidebar-section-title">
-        <span title="文件夹树（Ctrl+Shift+3）">文件夹</span>
-        <button
-          class="section-action"
-          type="button"
-          title="新建文件夹"
-          aria-label="新建文件夹"
-          :disabled="!workspace.configured"
-          @click="promptFolder(null)"
-        >
-          <AppIcon name="plus" :size="15" />
-        </button>
-      </div>
-      <div v-if="workspace.folderTree.length" ref="folderList" class="folder-list">
+      <div
+        v-if="workspace.folderTree.length || rootNotes.length"
+        :key="folderTreeKey"
+        ref="folderList"
+        class="folder-list"
+        :inert="folderBusy"
+        :aria-busy="folderBusy"
+      >
         <FolderTreeItem
           v-for="node in workspace.folderTree"
           :key="node.path"
           :node="node"
+          :notes-by-folder="notesByFolder"
           :reveal-request="folderRevealRequest"
           @create-child="promptFolder"
           @select-folder="emit('show-note-list')"
+          @open-note="emit('open-note', $event)"
+        />
+        <NoteTreeItem
+          v-for="note in rootNotes"
+          :key="note.relativePath"
+          :note="note"
+          @open-note="emit('open-note', $event)"
         />
       </div>
       <p v-else class="sidebar-empty">
-        {{ workspace.configured ? "没有子文件夹" : "选择工作区后显示" }}
+        {{
+          workspace.configured
+            ? "此文件夹为空，可新建笔记或子文件夹"
+            : "点击「打开」选择笔记所在的文件夹"
+        }}
       </p>
     </div>
 
@@ -385,6 +487,40 @@ defineExpose({ focusFileTree, focusOutline });
   text-transform: uppercase;
 }
 
+.folder-tools {
+  flex-shrink: 0;
+  min-width: 0;
+  margin-bottom: -8px;
+}
+
+.folder-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.folder-picker {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+
+.folder-root-path {
+  margin: 5px 4px 0;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .section-action {
   display: inline-grid;
   width: 22px;
@@ -405,6 +541,15 @@ defineExpose({ focusFileTree, focusOutline });
 .section-action:disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+.section-action.open-folder {
+  display: inline-flex;
+  width: auto;
+  gap: 4px;
+  padding: 0 4px;
+  font: inherit;
+  letter-spacing: normal;
 }
 
 .sidebar-empty {
@@ -437,5 +582,21 @@ defineExpose({ focusFileTree, focusOutline });
 
 .sidebar.collapsed .sidebar-section {
   display: none;
+}
+
+/* 矮窗口中让整栏自然滚动，避免固定导航把文件树挤到零高度。 */
+@media (max-height: 720px) {
+  .sidebar {
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+
+  .sidebar-section {
+    flex: 1 0 auto;
+  }
+
+  .folder-list {
+    overflow: visible;
+  }
 }
 </style>

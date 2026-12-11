@@ -189,6 +189,7 @@ async function dismissDefaultApps() {
 
 const openingFolder = ref(false);
 const switchingWorkspace = ref(false);
+const openingTreeNote = ref(false);
 
 function finishTableEdit(): boolean {
   if (flushActiveTableEdit()) return true;
@@ -199,7 +200,16 @@ function finishTableEdit(): boolean {
 async function onWorkspaceChange(event: Event) {
   const target = event.target as HTMLSelectElement;
   const id = target.value;
-  if (!id || id === workspace.currentWorkspaceId || switchingWorkspace.value) return;
+  if (!id || id === workspace.currentWorkspaceId) return;
+  if (
+    switchingWorkspace.value ||
+    openingFolder.value ||
+    openingTreeNote.value ||
+    session.exitLocked
+  ) {
+    target.value = workspace.currentWorkspaceId ?? "";
+    return;
+  }
   if (!finishTableEdit()) {
     target.value = workspace.currentWorkspaceId ?? "";
     return;
@@ -217,13 +227,67 @@ async function onWorkspaceChange(event: Event) {
 }
 
 async function openFolder() {
-  if (openingFolder.value || switchingWorkspace.value || !finishTableEdit()) return;
+  if (
+    openingFolder.value ||
+    switchingWorkspace.value ||
+    openingTreeNote.value ||
+    session.exitLocked ||
+    !finishTableEdit()
+  )
+    return;
   openingFolder.value = true;
   try {
     const selected = await workspace.chooseRoot();
     if (!selected && workspace.error) toast.error(workspace.error.message);
   } finally {
     openingFolder.value = false;
+  }
+}
+
+async function openTreeNote(relativePath: string) {
+  const workspaceId = workspace.currentWorkspaceId;
+  const root = workspace.root;
+  if (
+    !workspaceId ||
+    !root ||
+    openingTreeNote.value ||
+    openingFolder.value ||
+    switchingWorkspace.value ||
+    session.loading ||
+    session.exitLocked ||
+    !workspace.notes.some((note) => note.relativePath === relativePath) ||
+    !finishTableEdit()
+  )
+    return;
+  openingTreeNote.value = true;
+  const currentSession = () =>
+    workspace.currentWorkspaceId === workspaceId &&
+    workspace.root === root &&
+    session.workspaceId === workspaceId &&
+    session.workspaceRoot === root &&
+    session.path === relativePath &&
+    !session.loading &&
+    !session.exitLocked;
+  try {
+    const opened = await session.open(relativePath, workspaceId);
+    if (workspace.currentWorkspaceId !== workspaceId || workspace.root !== root) return;
+    if (!opened) {
+      toast.error(session.saveError?.message ?? "无法打开目标笔记");
+      return;
+    }
+    if (!currentSession()) return;
+    workspace.selectNote(relativePath);
+    const separator = relativePath.lastIndexOf("/");
+    workspace.selectFolder(separator < 0 ? null : relativePath.slice(0, separator));
+    if (compactLayout.value) compactPane.value = "editor";
+    await nextTick();
+    if (currentSession()) await editorPane.value?.focus();
+  } catch (error) {
+    if (workspace.currentWorkspaceId === workspaceId && workspace.root === root) {
+      toast.error(normalizeApiError(error).message);
+    }
+  } finally {
+    openingTreeNote.value = false;
   }
 }
 
@@ -732,41 +796,6 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
         <AppIcon name="panel" />
       </button>
 
-      <label v-if="workspace.workspaces.length > 0" class="workspace-picker">
-        <span>工作区</span>
-        <select
-          class="workspace-select"
-          :value="workspace.currentWorkspaceId ?? ''"
-          aria-label="切换工作区"
-          :title="workspace.root ?? '切换工作区'"
-          :disabled="switchingWorkspace || openingFolder"
-          @change="onWorkspaceChange"
-        >
-          <option v-for="item in workspace.workspaces" :key="item.id" :value="item.id">
-            {{ item.name }}{{ item.state === "missing" ? "（目录不可用）" : "" }}
-          </option>
-        </select>
-      </label>
-
-      <button
-        class="btn"
-        title="打开本地文件夹作为工作区"
-        :disabled="openingFolder || switchingWorkspace"
-        @click="openFolder"
-      >
-        <AppIcon name="folder" />
-        打开文件夹
-      </button>
-      <button
-        class="btn"
-        type="button"
-        title="管理工作区、备份与恢复"
-        :disabled="openingFolder || switchingWorkspace"
-        @click="openWorkspaceTool('/workspaces')"
-      >
-        管理工作区
-      </button>
-
       <div class="topbar-spacer" />
 
       <button
@@ -879,6 +908,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
         ref="sidebar"
         v-model:outline-display-mode="session.outlineDisplayMode"
         :collapsed="sidebarCollapsed"
+        :folder-busy="openingFolder || switchingWorkspace || openingTreeNote || session.exitLocked"
         :outline="outline"
         :active-outline-position="activeOutlinePosition"
         :outline-document-key="outlineDocumentKey"
@@ -886,6 +916,9 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
         :outline-markdown="outline ? session.content : undefined"
         :outline-section-siblings="outlineSiblings"
         @show-folders="showFolders"
+        @open-folder="openFolder"
+        @change-folder="onWorkspaceChange"
+        @open-note="openTreeNote"
         @show-tasks="showTasks"
         @open-daily="daily?.openToday()"
         @daily-settings="daily?.settings()"
@@ -1010,25 +1043,6 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
   font-size: 14px;
   font-weight: 650;
   letter-spacing: 0.01em;
-}
-
-.workspace-picker {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--color-text-muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.workspace-select {
-  max-width: 190px;
-  padding: 5px 8px;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: var(--color-surface-muted);
-  color: var(--color-text);
-  font: inherit;
 }
 
 .topbar-spacer {
@@ -1212,10 +1226,6 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
 @media (max-width: 1024px) {
   .brand-name {
     display: none;
-  }
-
-  .workspace-select {
-    max-width: 130px;
   }
 
   .main-grid {
