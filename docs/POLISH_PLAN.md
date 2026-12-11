@@ -11,7 +11,7 @@
 
 ## 后续顺序与验收
 
-已按下列顺序完成本地实现及专项验证。具体结果和仍未验证的边界见[打磨报告](POLISH_REPORT.md)；GitHub CI 首次运行仍待源码推送后核验，不能由本地结果替代。
+已按下列顺序完成本地实现及专项验证。具体结果和仍未验证的边界见[打磨报告](POLISH_REPORT.md)；GitHub Windows CI 已在发行提交 `c7c7ccd` 完整通过，见[0.1.29 发行验收](RELEASE_0.1.29.md)。
 
 | 顺序 | 范围 | 验收条件 |
 | --- | --- | --- |
@@ -44,4 +44,4 @@
 - `src/app/router.ts` 已使用动态路由导入，AI/Wiki 页面并非全部静态进入主入口；Word 库和 Mermaid 运行时已有按需加载。本轮补齐 KaTeX、导出对话框和对照阅读的按需加载，并将统计 Worker 与视觉渲染依赖分离。
 - 内置 OCR 已在 AppData 按本机工作区 UUID 持久缓存，跨进程命中已实测。系统后备引擎指纹不完整时不持久化。
 - `src-tauri/tauri.conf.json` 的更新字段为空供普通开发构建使用；`scripts/build-update.ps1` 为正式发行注入公钥、HTTPS 清单和签名版本校验。不是未实现更新，也不应删除现用插件。详见[更新与发行](UPDATES.md)。
-- 原生进程冷启动、GitHub 托管 CI 首跑和本机缺少符号链接特权的用例仍须区分记录；最新执行结果见[项目状态](development/PROJECT_STATE.md)。
+- GitHub Windows CI 与显式文件符号链接专项已通过；原生进程冷启动性能仍未实测，本机无特权的旧结果仍保留。最新执行结果见[发行验收](RELEASE_0.1.29.md)及[项目状态](development/PROJECT_STATE.md)。
