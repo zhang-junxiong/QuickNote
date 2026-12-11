@@ -6,6 +6,7 @@
 
 - 阅读 `README.md`、`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/DEVELOPMENT_RULES.md`。
 - 继续开发已有项目时，先阅读 `.ai/PROJECT_STATE.md` 和 `.ai/TASKS.md`。
+- 当前下一版为稳定性打磨版，遵守 `docs/POLISH_PLAN.md` 的功能冻结和分批验收范围。
 - 检查 `git status`、当前分支、未提交修改和目录内容。
 - 不得覆盖用户已有文件或删除用户已有代码。
 - 若当前目录并非空目录，先分析现状并提出兼容方案，不得擅自清理。

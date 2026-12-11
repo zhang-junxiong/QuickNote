@@ -1,5 +1,7 @@
 # QuickNote
 
+[![Windows CI](https://github.com/zhang-junxiong/QuickNote/actions/workflows/windows-ci.yml/badge.svg)](https://github.com/zhang-junxiong/QuickNote/actions/workflows/windows-ci.yml)
+
 本地优先的 Windows Markdown 笔记应用：Typora 式所见即所得编辑，笔记就是普通的 `.md` 文件，存在你自己选的文件夹里；需要多设备时，用 Gitee / GitHub 私有仓库手动双向同步。
 
 > **QuickNote** is a local-first Markdown notes app for Windows. WYSIWYG editing in the style of Typora, notes stored as plain `.md` files in a folder you choose, and optional manual two-way sync through a private Gitee / GitHub repository. Your files are the source of truth — sync never deletes local content on failure.
@@ -55,7 +57,7 @@
 - 在顶部「管理工作区 → 备份与恢复」把工作区的笔记、Wiki 和附件备份为 ZIP，可选包含 Git 历史。恢复时先核对清单，再将文件还原到新目录。
 - 在侧栏「回收站」恢复误删的笔记，或点击「清空回收站」，核对当前工作区和数量后永久清理。
 - 本地文件为正文权威来源：原子写入、草稿保护、同步失败绝不删除本地内容
-- Token 不写入源码、配置、日志或仓库；应用内更新带签名与版本校验，篡改包会被拒绝
+- Token 不写入源码、配置、日志或仓库；正式发行包的应用内更新带签名与版本校验，篡改包会被拒绝
 
 ## 快速开始
 
@@ -96,6 +98,14 @@ cargo test
 ```
 
 技术栈：Tauri 2 + Vue 3 + TypeScript（strict）+ Vite，Rust 后端，Pinia 状态管理，Vitest 测试。
+
+普通本地构建不内置更新公钥和频道，显示「未配置更新渠道」。正式包通过 `scripts/build-update.ps1` 注入发行配置并签名，详见[更新与发行](docs/UPDATES.md)。CI 只运行质量检查，不需要签名密钥，也不生成正式发布。
+
+[Windows CI](.github/workflows/windows-ci.yml) 在 push、Pull Request 和手动触发时运行前端类型检查、Lint、单元测试及 Rust 检查。顶部徽章展示 GitHub 实际运行状态；本地通过不代表远端工作流已经通过。
+
+单元测试默认使用两个 worker，与 Windows CI 一致，避免大量 jsdom 实例争用资源影响焦点和定时器用例。需要临时调整时，用 `npm.cmd run test -- --maxWorkers=3` 将参数直接传给 Vitest。
+
+下一版为[稳定性打磨版](docs/POLISH_PLAN.md)：先补 CI 和已有缺陷的回归，再分批优化启动、拆分复杂模块和持久化 OCR 缓存，冻结新功能。
 
 ## 文档
 

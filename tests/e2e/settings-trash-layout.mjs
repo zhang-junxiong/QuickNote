@@ -114,7 +114,11 @@ try {
     await page.goto(`${server.resolvedUrls.local[0]}#/settings`);
     await page.getByRole("heading", { name: "设置", exact: true }).waitFor();
     const nav = page.locator(".settings-nav");
-    assert.equal(await nav.locator(".settings-nav-item").count(), 5);
+    assert.equal(await nav.locator(".settings-nav-item").count(), 6);
+    assert.equal(await nav.locator("button.settings-nav-item").count(), 5);
+    const managementLink = nav.getByRole("link", { name: /^工作区管理与备份/ });
+    assert.equal(await managementLink.getAttribute("href"), "#/workspaces");
+    assert.ok(await managementLink.evaluate((el) => el.classList.contains("settings-nav-item")));
     for (const [label, section] of [
       ["外观", "appearance"],
       ["编辑器", "editor"],
@@ -169,7 +173,15 @@ try {
     await page.locator("#editor").waitFor({ state: "visible" });
     assert.equal(await page.locator("#appearance").isVisible(), false);
 
-    await page.evaluate(() => qa.router.push("/workspaces"));
+    await nav.locator("button.settings-nav-item").last().focus();
+    await page.keyboard.press("Tab");
+    assert.ok(
+      await managementLink.evaluate(
+        (el) => document.activeElement === el && getComputedStyle(el).outlineStyle !== "none",
+      ),
+      "workspace menu item shows keyboard focus",
+    );
+    await managementLink.press("Enter");
     await page.locator(".workspace-tabs").waitFor();
     await page.getByRole("button", { name: "工作区管理", exact: true }).click();
     assert.ok(await page.getByRole("button", { name: "重新定位", exact: true }).isVisible());
@@ -197,6 +209,26 @@ try {
 
     await page.evaluate(() => qa.router.push("/trash"));
     await page.getByRole("heading", { name: "回收站", exact: true }).waitFor();
+    const screenshotSearch = page.getByRole("button", { name: "搜索截图文字", exact: true });
+    assert.equal(await screenshotSearch.count(), 0, "trash has no screenshot search entry");
+    await page.evaluate(() => {
+      qa.workspace.viewMode = "folder";
+    });
+    await screenshotSearch.click();
+    await page.getByRole("textbox", { name: "截图关键词" }).waitFor();
+    await page.evaluate(() => {
+      qa.workspace.viewMode = "recovery";
+    });
+    await page.getByRole("textbox", { name: "截图关键词" }).waitFor({ state: "hidden" });
+    assert.equal(await screenshotSearch.count(), 0, "recovery has no screenshot search entry");
+    await page.evaluate(() => {
+      qa.workspace.viewMode = "folder";
+    });
+    await screenshotSearch.waitFor();
+    assert.equal(await page.getByRole("textbox", { name: "截图关键词" }).count(), 0);
+    await page.evaluate(() => {
+      qa.workspace.viewMode = "trash";
+    });
     const empty = page.getByRole("button", { name: "清空回收站", exact: true });
     await empty.click();
     const dialog = page.getByRole("dialog");

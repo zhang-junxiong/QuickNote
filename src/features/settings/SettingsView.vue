@@ -154,8 +154,10 @@ async function runDiagnostics() {
           >
             <span>{{ item.label }}</span><small>{{ item.description }}</small>
           </button>
+          <RouterLink class="settings-nav-item" to="/workspaces">
+            <span>工作区管理与备份</span><small>目录、备份与恢复</small>
+          </RouterLink>
         </nav>
-        <RouterLink class="workspace-link" to="/workspaces">工作区管理与备份 →</RouterLink>
       </aside>
       <div ref="content" class="settings-content">
         <section v-show="activeSection === 'appearance'" id="appearance" class="panel">
@@ -395,7 +397,9 @@ async function runDiagnostics() {
   gap: 6px;
 }
 .settings-nav-item {
+  display: block;
   text-align: left;
+  text-decoration: none;
   padding: 11px 12px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
@@ -418,17 +422,14 @@ async function runDiagnostics() {
 .settings-nav-item:hover {
   background: var(--color-surface);
 }
+.settings-nav-item:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
 .settings-nav-item[aria-current="page"] {
   background: var(--color-accent-soft);
   border-color: var(--color-accent-soft);
   color: var(--color-accent);
-}
-.workspace-link {
-  display: block;
-  margin: var(--space-5) 12px 0;
-  color: var(--color-accent);
-  font-size: 13px;
-  text-decoration: none;
 }
 .settings-content {
   min-width: 0;
@@ -487,9 +488,6 @@ async function runDiagnostics() {
   }
   .settings-nav-item small {
     display: none;
-  }
-  .workspace-link {
-    margin: 8px;
   }
   .settings-content .panel {
     padding: var(--space-3);

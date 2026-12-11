@@ -49,6 +49,37 @@ const button = (label: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(
     (el) => el.textContent?.trim() === label,
   )!;
+it.each(["trash", "recovery"] as const)(
+  "hides screenshot search in %s and dismisses it when leaving the note list",
+  async (mode) => {
+    workspace.viewMode = mode;
+    await nextTick();
+    expect(button("搜索截图文字")).toBeUndefined();
+    workspace.viewMode = "folder";
+    await nextTick();
+    button("搜索截图文字").click();
+    await nextTick();
+    expect(document.querySelector('[aria-label="截图关键词"]')).not.toBeNull();
+    workspace.viewMode = mode;
+    await nextTick();
+    expect(button("搜索截图文字")).toBeUndefined();
+    expect(document.querySelector('[aria-label="截图关键词"]')).toBeNull();
+    workspace.viewMode = "folder";
+    await nextTick();
+    expect(button("搜索截图文字")).toBeDefined();
+    expect(document.querySelector('[aria-label="截图关键词"]')).toBeNull();
+  },
+);
+it("closes screenshot search when switching workspaces", async () => {
+  workspace.viewMode = "folder";
+  await nextTick();
+  button("搜索截图文字").click();
+  await nextTick();
+  expect(document.querySelector('[aria-label="截图关键词"]')).not.toBeNull();
+  workspace.status = { configured: true, exists: true, root: "C:/Other", id: "workspace-b" };
+  await nextTick();
+  expect(document.querySelector('[aria-label="截图关键词"]')).toBeNull();
+});
 async function prepare() {
   button("清空回收站").click();
   await vi.waitFor(() => expect(button("确认永久清空")).toBeDefined());

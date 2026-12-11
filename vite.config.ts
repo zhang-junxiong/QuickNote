@@ -22,7 +22,7 @@ export default defineConfig({
   },
   clearScreen: false,
   build: {
-    // CodeMirror 6 内核本身约 500KB；单独拆包由 M3 再评估。
+    // 当前大小警告保留；按 docs/POLISH_PLAN.md 测量静态依赖后分批拆包。
     chunkSizeWarningLimit: 700,
   },
   server: {

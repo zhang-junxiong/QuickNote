@@ -1,0 +1,92 @@
+name: Windows CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck, lint and tests (Windows)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CI: "true"
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "2"
+      RUST_BACKTRACE: "1"
+      # Match the validated Windows development toolchain; upgrade deliberately.
+      RUSTUP_TOOLCHAIN: 1.100.0-x86_64-pc-windows-msvc
+      # Local Git fixtures must fail instead of prompting for real credentials.
+      GIT_TERMINAL_PROMPT: "0"
+      GCM_INTERACTIVE: Never
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Python for offline OCR verification
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt --component clippy
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/registry/src/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+
+      - name: Install locked frontend dependencies
+        run: npm.cmd ci
+
+      # Same checks as npm run check, with bounded workers on hosted runners.
+      - name: Typecheck
+        run: npm.cmd run typecheck
+
+      - name: ESLint
+        run: npm.cmd run lint
+
+      - name: Frontend unit tests
+        run: npm.cmd run test -- --maxWorkers=2
+
+      # Resources are committed and hash checked; no OCR downloads or signing keys.
+      - name: Verify offline resources and build frontend
+        run: npm.cmd run build:desktop
+
+      - name: Rust formatting
+        working-directory: src-tauri
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test --locked

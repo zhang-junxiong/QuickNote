@@ -14,6 +14,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // Keep DOM/focus tests within the same worker budget locally and on Windows CI.
+    maxWorkers: 2,
     include: ["tests/unit/**/*.test.ts"],
     restoreMocks: true,
     clearMocks: true,

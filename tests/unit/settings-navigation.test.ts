@@ -63,11 +63,15 @@ it("shows one preference category, keeps operations on the workspace page, and s
   await open("/settings?section=editor");
   expect(document.querySelector<HTMLElement>("#editor")!.style.display).not.toBe("none");
   expect(document.querySelector<HTMLElement>("#appearance")!.style.display).toBe("none");
-  expect(document.querySelectorAll(".settings-nav-item")).toHaveLength(5);
+  expect(document.querySelectorAll(".settings-nav-item")).toHaveLength(6);
+  expect(document.querySelectorAll("button.settings-nav-item")).toHaveLength(5);
   expect(document.querySelector("#backup, #workspaces, .danger-zone")).toBeNull();
-  expect(document.querySelector<HTMLAnchorElement>(".workspace-link")!.getAttribute("href")).toBe(
-    "/workspaces",
-  );
+  const managementLink = document.querySelector<HTMLAnchorElement>(
+    ".settings-nav a.settings-nav-item",
+  )!;
+  expect(managementLink.getAttribute("href")).toBe("/workspaces");
+  expect(managementLink.querySelector("span")!.textContent).toBe("工作区管理与备份");
+  expect(managementLink.querySelector("small")!.textContent).toBe("目录、备份与恢复");
   await selectCategory("appearance");
   expect(document.querySelector<HTMLElement>("#editor")!.style.display).toBe("none");
   expect(document.querySelector<HTMLElement>("#appearance")!.style.display).not.toBe("none");
@@ -78,6 +82,16 @@ it("shows one preference category, keeps operations on the workspace page, and s
   await router.push("/settings?section=unknown");
   await nextTick();
   expect(document.querySelector<HTMLElement>("#appearance")!.style.display).not.toBe("none");
+});
+
+it("opens the workspace operation page from the matching sidebar menu item", async () => {
+  await open("/settings");
+  document.querySelector<HTMLAnchorElement>(".settings-nav a.settings-nav-item")!.click();
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe("/workspaces"));
+  expect(document.querySelector(".workspace-tabs")).not.toBeNull();
+  button("备份与恢复").click();
+  await vi.waitFor(() => expect(router.currentRoute.value.query.tab).toBe("backup"));
+  expect(button("创建备份…")).toBeDefined();
 });
 
 it("retains an unsaved global shortcut across categories and still uses the existing save action", async () => {

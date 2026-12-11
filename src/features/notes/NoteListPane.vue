@@ -47,6 +47,9 @@ const emit = defineEmits<{
 }>();
 const searchInput = ref("");
 const screenshotOpen = ref(false);
+const canSearchScreenshots = computed(
+  () => workspace.configured && !["trash", "recovery"].includes(workspace.viewMode),
+);
 async function openScreenshot(hit: { relativePath: string; contentMatch: SearchContentMatch }) {
   const id = workspace.currentWorkspaceId;
   const root = workspace.root;
@@ -373,13 +376,17 @@ watch(
   () => workspace.viewMode,
   (mode) => {
     if (mode !== "search") searchInput.value = "";
-    if (mode === "trash" || mode === "recovery") searchFocused.value = false;
+    if (mode === "trash" || mode === "recovery") {
+      searchFocused.value = false;
+      screenshotOpen.value = false;
+    }
     menu.value = null;
   },
 );
 
 watch([() => workspace.currentWorkspaceId, () => workspace.root], () => {
   searchInput.value = "";
+  screenshotOpen.value = false;
   if (!creating.value) createTarget.value = null;
   organization.value = null;
   stopSelecting();
@@ -988,7 +995,7 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
       </div>
     </div>
 
-    <div v-if="workspace.configured" class="index-row">
+    <div v-if="canSearchScreenshots" class="index-row">
       <button
         class="link-btn"
         type="button"
