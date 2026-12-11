@@ -1,6 +1,6 @@
 {
   "name": "quicknote",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "private": true,
   "description": "QuickNote — 本地优先的 Windows Markdown 笔记应用",
   "type": "module",
