@@ -48,9 +48,11 @@ pub async fn screenshot_search(
     let resources = window.path().resource_dir().map_err(|cause| {
         AppError::internal("无法定位 QuickNote 的安装目录").with_details(cause.to_string())
     })?;
+    let data_dir = state.data_dir.clone();
     run_blocking("screenshot_search", move || {
         crate::services::screenshot_search::search(
             &resources,
+            &data_dir,
             &scope.root,
             &scope.id,
             &query,

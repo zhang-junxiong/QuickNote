@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
-import { expect, it } from "vitest";
-import { renderMath } from "@/features/editor/markdown/math-render";
+import { beforeAll, expect, it } from "vitest";
+import { loadMathRenderer, renderMath } from "@/features/editor/markdown/math-render";
+beforeAll(async () => {
+  expect(await loadMathRenderer()).toBe(true);
+});
 import {
   displayMathAt,
   inlineMathAt,

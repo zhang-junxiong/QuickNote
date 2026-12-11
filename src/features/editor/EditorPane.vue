@@ -2,9 +2,11 @@
 import BacklinksButton from "@/features/notes/BacklinksButton.vue";
 import DropAttachments from "./DropAttachments.vue";
 import ParagraphStyleSelect from "./ParagraphStyleSelect.vue";
+import DocumentTabs from "./DocumentTabs.vue";
+import { useEditorDocumentTabs } from "./use-editor-document-tabs";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
-import DocumentExportDialog from "@/features/export/DocumentExportDialog.vue";
+import DocumentExportDialog from "@/features/export/LazyDocumentExportDialog.vue";
 import type { ExportNoteSnapshot } from "@/features/export/export-note";
 import {
   documentPrintShortcut,
@@ -104,7 +106,7 @@ watch(
   },
   { immediate: true },
 );
-let tabActionInProgress = false;
+const tabActionLock = { busy: false };
 let navigationMounted = true;
 const tabEditingLocked = ref(false);
 const editor = ref<InstanceType<typeof MarkdownEditor> | null>(null);
@@ -293,154 +295,25 @@ const saveTone = computed(() => {
 
 const pinned = computed(() => workspace.selectedSummary?.pinned === true);
 
-interface EditorTab {
-  key: string;
-  label: string;
-  workspaceName: string;
-  dirty: boolean;
-  active: boolean;
-  kind: "workspace" | "external";
-  workspaceId: string | null;
-  relativePath: string | null;
-  absolutePath: string | null;
-  externalId: string | null;
-}
-
-function workspaceNameOf(id: string | null): string {
-  if (!id) return "";
-  return workspace.workspaces.find((item) => item.id === id)?.name ?? "";
-}
-
-function titleOfPath(value: string): string {
-  const name = value.split(/[\\/]/).pop() ?? value;
-  return name.replace(/\.md$/i, "");
-}
-
-/** 单编辑器视图中的已打开文档；同一批次的每个请求都保留独立会话入口。 */
-const docTabs = computed<EditorTab[]>(() => {
-  const workspaceTabs: EditorTab[] = session.openSessions.map((item) => ({
-    key: `ws:${item.key}`,
-    label: item.title,
-    workspaceName: workspaceNameOf(item.workspaceId),
-    dirty: item.dirty,
-    active: item.active,
-    kind: "workspace",
-    workspaceId: item.workspaceId,
-    relativePath: item.path,
-    absolutePath: null,
-    externalId: null,
-  }));
-  const externalTabs: EditorTab[] = openFiles.openedDocuments
-    .filter((item) => item.kind === "external")
-    .map((item) => ({
-      key: `ext:${item.externalId ?? item.absolutePath}`,
-      label: titleOfPath(item.absolutePath),
-      workspaceName: "外部文件",
-      dirty: false,
-      active: false,
-      kind: "external" as const,
-      workspaceId: null,
-      relativePath: null,
-      absolutePath: item.absolutePath,
-      externalId: item.externalId,
-    }));
-  return [...workspaceTabs, ...new Map(externalTabs.map((tab) => [tab.key, tab])).values()];
-});
-
-/** 从界面切回任一文档：工作区文件切换归属后恢复原缓冲区，外部文件聚焦原窗口。 */
-async function activateTab(tab: EditorTab) {
-  if (tabActionInProgress || session.loading || session.exitLocked || tab.active) return;
-  tabActionInProgress = true;
-  try {
-    if (!finishTabInput()) return;
-    tabEditingLocked.value = true;
-    await nextTick();
-    await openTab(tab);
-  } finally {
-    tabEditingLocked.value = false;
-    tabActionInProgress = false;
-  }
-}
-
-async function openTab(tab: EditorTab) {
-  if (tab.kind === "external" && tab.absolutePath) {
-    try {
-      await externalService.open(tab.absolutePath);
-    } catch (error) {
-      toast.error(`无法聚焦外部文档：${error instanceof Error ? error.message : String(error)}`);
-    }
-    return;
-  }
-  if (!tab.relativePath) return;
-  if (tab.workspaceId && tab.workspaceId !== workspace.currentWorkspaceId) {
-    const switched = await workspace.switchWorkspace(tab.workspaceId);
-    if (!switched) {
-      toast.error(workspace.error?.message ?? "无法切换到该文档所属工作区");
-      return;
-    }
-  }
-  const opened = await session.open(tab.relativePath, tab.workspaceId);
-  if (opened) workspace.selectNote(tab.relativePath);
-  else toast.error(session.saveError?.message ?? "无法打开目标文档");
-}
-
-async function closeActiveTab() {
-  if (tabActionInProgress || tabEditingLocked.value || session.loading || session.exitLocked)
-    return;
-  if (!session.path) return;
-  tabActionInProgress = true;
-  try {
-    if (!finishTabInput()) return;
-    tabEditingLocked.value = true;
-    await nextTick();
-    const remaining = docTabs.value.filter((tab) => tab.kind === "workspace" && !tab.active);
-    const closed = await session.close({
+const { docTabs, activateTab, closeActiveTab, closeTab, reopenClosedTab } = useEditorDocumentTabs({
+  workspace,
+  session,
+  openFiles,
+  toast,
+  actionLock: tabActionLock,
+  editingLocked: tabEditingLocked,
+  finishInput: finishTabInput,
+  captureView(active) {
+    return {
       mode: mode.value,
       writingView: { ...writingView.value },
-      position: editor.value?.capturePosition() ?? session.readTabView()?.position ?? null,
-    });
-    if (!closed) {
-      toast.error(session.saveError?.message ?? "当前文档尚有未保存的内容，未关闭");
-      return;
-    }
-    workspace.clearSelection();
-    const next = remaining.at(-1);
-    if (next) await openTab(next);
-  } finally {
-    tabEditingLocked.value = false;
-    tabActionInProgress = false;
-  }
-}
-
-async function closeTab(tab: EditorTab) {
-  if (
-    tab.kind === "workspace" &&
-    tab.relativePath === session.path &&
-    tab.workspaceId === session.workspaceId
-  ) {
-    await closeActiveTab();
-    return;
-  }
-  if (tabActionInProgress || tabEditingLocked.value || session.loading || session.exitLocked)
-    return;
-  tabActionInProgress = true;
-  try {
-    if (tab.kind === "external" && tab.externalId) {
-      await openFiles.closeExternalTab(tab.externalId);
-    } else if (tab.relativePath) {
-      const error = await session.closeInactiveTab(tab.relativePath, tab.workspaceId, {
-        mode: mode.value,
-        writingView: { ...writingView.value },
-        position: null,
-      });
-      if (error) toast.error(`无法关闭「${tab.label}」：${error}`);
-    }
-  } catch (error) {
-    toast.error(`无法关闭「${tab.label}」：${normalizeApiError(error).message}`);
-  } finally {
-    tabActionInProgress = false;
-  }
-}
+      position: active
+        ? (editor.value?.capturePosition() ?? session.readTabView()?.position ?? null)
+        : null,
+    };
+  },
+  focus: () => editor.value?.focus(),
+});
 
 function finishTabInput(): boolean {
   if (editor.value?.captureMarkdown() === null) {
@@ -448,38 +321,6 @@ function finishTabInput(): boolean {
     return false;
   }
   return commitTableInput();
-}
-
-async function reopenClosedTab() {
-  if (tabActionInProgress || session.loading || session.exitLocked || !session.canReopenTab) return;
-  tabActionInProgress = true;
-  try {
-    if (!finishTabInput()) return;
-    tabEditingLocked.value = true;
-    await nextTick();
-    const reopened = await session.reopenClosedTab();
-    if (!reopened) return;
-    if ("error" in reopened) {
-      toast.error(reopened.error);
-      return;
-    }
-    const { workspaceId, workspaceRoot } = session;
-    workspace.selectNote(reopened.path);
-    await nextTick();
-    if (
-      session.path !== reopened.path ||
-      session.workspaceId !== workspaceId ||
-      session.workspaceRoot !== workspaceRoot ||
-      workspace.currentWorkspaceId !== workspaceId ||
-      session.exitLocked
-    ) {
-      return;
-    }
-    editor.value?.focus();
-  } finally {
-    tabEditingLocked.value = false;
-    tabActionInProgress = false;
-  }
 }
 
 async function focus() {
@@ -507,7 +348,7 @@ function jumpToHeading(position: number) {
 function revealSearchMatch(match: SearchContentMatch): boolean {
   return !!(
     canNavigateReading.value &&
-    !tabActionInProgress &&
+    !tabActionLock.busy &&
     !session.moveLocked &&
     editor.value?.revealSearchMatch(match)
   );
@@ -521,7 +362,7 @@ function moveOutlineSection(
   if (
     documentKey !== editorDocumentKey.value ||
     !canNavigateReading.value ||
-    tabActionInProgress ||
+    tabActionLock.busy ||
     session.moveLocked ||
     workspace.currentWorkspaceId !== session.workspaceId ||
     workspace.root !== session.workspaceRoot
@@ -542,7 +383,7 @@ function prepareHeadingNavigation(deferReadingPosition = false) {
     editor.value === originEditor &&
     editorDocumentKey.value === documentKey &&
     canNavigateReading.value &&
-    !tabActionInProgress &&
+    !tabActionLock.busy &&
     !session.moveLocked;
   if (!originEditor || !current()) return null;
   const navigation = originEditor.prepareHeadingNavigation(deferReadingPosition);
@@ -784,7 +625,7 @@ function readingLocation(position?: EditorNavigationPosition): NoteNavigationLoc
 }
 
 function recordAnchorNavigation(position: EditorNavigationPosition, documentKey: string) {
-  if (tabActionInProgress || documentKey !== editorDocumentKey.value) return;
+  if (tabActionLock.busy || documentKey !== editorDocumentKey.value) return;
   const origin = readingLocation(position);
   if (origin) session.navigationHistory = recordNoteNavigation(session.navigationHistory, origin);
 }
@@ -912,7 +753,7 @@ async function openAcrossReadingWorkspace(
 }
 
 async function traverseReadingHistory(direction: NoteNavigationDirection) {
-  if (tabActionInProgress || openFiles.readingHandoffBlocked()) return;
+  if (tabActionLock.busy || openFiles.readingHandoffBlocked()) return;
   const target = availableReadingEntry(direction);
   if (!target) return;
   const origin = readingLocation();
@@ -922,7 +763,7 @@ async function traverseReadingHistory(direction: NoteNavigationDirection) {
   }
   const startingHistory = session.navigationHistory;
   const originEditor = editor.value;
-  tabActionInProgress = true;
+  tabActionLock.busy = true;
   tabEditingLocked.value = true;
   const stillCurrent = () =>
     editor.value === originEditor &&
@@ -1015,7 +856,7 @@ async function traverseReadingHistory(direction: NoteNavigationDirection) {
     }
   } finally {
     tabEditingLocked.value = false;
-    tabActionInProgress = false;
+    tabActionLock.busy = false;
   }
 }
 
@@ -1041,7 +882,7 @@ async function openLink(href: string, linkOrigin?: EditorNavigationPosition) {
     toast.error("请使用安全网址或有效的笔记、附件相对路径");
     return;
   }
-  if (tabActionInProgress || pendingLinkTarget.value || pendingOutboundLink.value) return;
+  if (tabActionLock.busy || pendingLinkTarget.value || pendingOutboundLink.value) return;
   if (outbound && openFiles.readingHandoffBlocked()) return;
   const origin = readingLocation(linkOrigin);
   if (!origin) {
@@ -1050,7 +891,7 @@ async function openLink(href: string, linkOrigin?: EditorNavigationPosition) {
   }
   const source = { origin, originEditor: editor.value, documentKey: editorDocumentKey.value };
   const stillAtOrigin = () => linkTargetOriginMatches(source);
-  tabActionInProgress = true;
+  tabActionLock.busy = true;
   tabEditingLocked.value = true;
   try {
     await nextTick();
@@ -1119,7 +960,7 @@ async function openLink(href: string, linkOrigin?: EditorNavigationPosition) {
     if (stillAtOrigin()) toast.error(`无法打开链接：${normalizeApiError(error).message}`);
   } finally {
     tabEditingLocked.value = false;
-    tabActionInProgress = false;
+    tabActionLock.busy = false;
   }
 }
 
@@ -1135,13 +976,13 @@ async function closeOutboundLink() {
 
 async function confirmOutboundLink() {
   const pending = pendingOutboundLink.value;
-  if (!pending || tabActionInProgress || !linkTargetOriginMatches(pending)) return;
+  if (!pending || tabActionLock.busy || !linkTargetOriginMatches(pending)) return;
   const history = session.navigationHistory;
   const current = () =>
     pendingOutboundLink.value === pending &&
     session.navigationHistory === history &&
     linkTargetOriginMatches(pending);
-  tabActionInProgress = true;
+  tabActionLock.busy = true;
   tabEditingLocked.value = true;
   openingOutboundLink.value = true;
   linkTargetError.value = "";
@@ -1215,7 +1056,7 @@ async function confirmOutboundLink() {
     if (point && !deliveredExternally) session.forgetReadingPoint(point);
     openingOutboundLink.value = false;
     tabEditingLocked.value = false;
-    tabActionInProgress = false;
+    tabActionLock.busy = false;
   }
 }
 
@@ -1231,12 +1072,12 @@ async function closeLinkTarget() {
 
 async function confirmLinkTarget() {
   const pending = pendingLinkTarget.value;
-  if (!pending || tabActionInProgress || !linkTargetOriginMatches(pending)) return;
+  if (!pending || tabActionLock.busy || !linkTargetOriginMatches(pending)) return;
   const stillAtOrigin = () =>
     pendingLinkTarget.value === pending && linkTargetOriginMatches(pending);
   creatingLinkTarget.value = true;
   linkTargetError.value = "";
-  tabActionInProgress = true;
+  tabActionLock.busy = true;
   tabEditingLocked.value = true;
   try {
     await nextTick();
@@ -1262,7 +1103,7 @@ async function confirmLinkTarget() {
   } finally {
     creatingLinkTarget.value = false;
     tabEditingLocked.value = false;
-    tabActionInProgress = false;
+    tabActionLock.busy = false;
   }
 }
 
@@ -1381,7 +1222,7 @@ function openSaveAs(): boolean {
     saveAsSnapshot.value ||
     pendingLinkTarget.value ||
     pendingOutboundLink.value ||
-    tabActionInProgress ||
+    tabActionLock.busy ||
     !commitTableInput()
   )
     return false;
@@ -1641,51 +1482,14 @@ onBeforeUnmount(() => {
     @compositionstart.capture="composingReadingInput = true"
     @compositionend.capture="resumeReadingAfterInput"
   >
-    <div v-if="docTabs.length || session.canReopenTab" class="doc-tab-strip">
-      <div class="doc-tabs" role="tablist" aria-label="已打开文档">
-        <div
-          v-for="tab in docTabs"
-          :key="tab.key"
-          class="doc-tab-item"
-          :class="{ active: tab.active }"
-        >
-          <button
-            type="button"
-            role="tab"
-            class="doc-tab"
-            :class="{ active: tab.active }"
-            :aria-selected="tab.active"
-            :title="tab.workspaceName ? `${tab.label} · ${tab.workspaceName}` : tab.label"
-            @click="activateTab(tab)"
-          >
-            <span v-if="tab.dirty" class="doc-tab-dot" />
-            <span class="doc-tab-label">{{ tab.label }}</span>
-            <span v-if="tab.workspaceName" class="doc-tab-ws">{{ tab.workspaceName }}</span>
-          </button>
-          <button
-            type="button"
-            class="doc-tab-close"
-            :aria-label="`关闭 ${tab.label}`"
-            :title="`关闭 ${tab.label}`"
-            :disabled="session.loading || session.exitLocked || tabEditingLocked"
-            @click="closeTab(tab)"
-          >
-            <span aria-hidden="true">×</span>
-          </button>
-        </div>
-      </div>
-      <button
-        class="btn btn-ghost doc-tab-reopen"
-        type="button"
-        title="重新打开关闭的标签（Ctrl+Shift+T）"
-        :disabled="
-          !session.canReopenTab || session.loading || session.exitLocked || tabEditingLocked
-        "
-        @click="reopenClosedTab"
-      >
-        重开标签
-      </button>
-    </div>
+    <DocumentTabs
+      :tabs="docTabs"
+      :can-reopen="session.canReopenTab"
+      :locked="session.loading || session.exitLocked || tabEditingLocked"
+      @activate="activateTab"
+      @close="closeTab"
+      @reopen="reopenClosedTab"
+    />
     <header class="editor-header">
       <div class="editor-title-block">
         <div class="editor-title-row">
@@ -2120,107 +1924,6 @@ onBeforeUnmount(() => {
   min-height: 0;
   flex-direction: column;
   background: var(--color-surface);
-}
-
-.doc-tab-strip {
-  display: flex;
-  flex-shrink: 0;
-  gap: 4px;
-  padding: 6px var(--space-4) 0;
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-muted);
-}
-
-.doc-tabs {
-  display: flex;
-  flex: 1;
-  gap: 4px;
-  min-width: 0;
-  overflow-x: auto;
-}
-
-.doc-tab-reopen {
-  flex-shrink: 0;
-  align-self: center;
-  white-space: nowrap;
-}
-
-.doc-tab-item {
-  display: inline-flex;
-  align-items: center;
-  max-width: 220px;
-  flex-shrink: 0;
-  border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: 7px 7px 0 0;
-  background: transparent;
-  color: var(--color-text-muted);
-}
-
-.doc-tab,
-.doc-tab-close {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-
-.doc-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  overflow: hidden;
-  padding: 5px 5px 5px 10px;
-  font: inherit;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.doc-tab-close {
-  width: 24px;
-  height: 24px;
-  flex: 0 0 24px;
-  margin-right: 3px;
-  padding: 0;
-  border-radius: 4px;
-  font: 16px / 1 sans-serif;
-}
-
-.doc-tab-close:hover:not(:disabled) {
-  background: var(--color-surface-muted);
-  color: var(--color-text);
-}
-
-.doc-tab-close:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.doc-tab-item.active {
-  border-color: var(--color-border);
-  background: var(--color-surface);
-  color: var(--color-text);
-}
-
-.doc-tab-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.doc-tab-ws {
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: rgb(0 0 0 / 6%);
-  font-size: 11px;
-}
-
-.doc-tab-dot {
-  width: 5px;
-  height: 5px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--color-warning);
 }
 
 .editor-header {

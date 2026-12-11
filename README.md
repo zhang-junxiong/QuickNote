@@ -37,7 +37,7 @@
 - 侧栏的「待办事项」汇总工作区未完成的任务。可以按文件夹或关键词筛选、保存筛选，点击结果回到原文，勾选后写回对应的 Markdown 行。
 - 点击「今日笔记」打开当天的工作计划。每日笔记设置可选择保存目录，也可让快记按时间追加到当天的笔记。
 - 在「导出」中选择「预览 Markdown 便携包（ZIP）」可查看本篇用到的本地附件和缺失链接。需要同事在 Word 中继续编辑时，选择「导出 Word (.docx)」。
-- 笔记列表中的「搜索截图文字」可在本机查找笔记引用的 PNG/JPEG，点击结果会定位到原笔记中的图片。此版本的 Windows 安装包内置 Tesseract OCR 和简体中文、英文模型。图片识别在本机完成，可断网使用。识别结果在当前进程中按工作区缓存。
+- 笔记列表中的「搜索截图文字」可在本机查找笔记引用的 PNG/JPEG，点击结果会定位到原笔记中的图片。Windows 安装包内置 Tesseract OCR 和简体中文、英文模型，可断网使用。内置引擎的识别结果按工作区缓存在 AppData，重启后可复用；图片、引擎或模型变化后重新识别，不写入笔记目录或 Git。系统后备引擎无法完整核验 DLL 时只在当前搜索分页内复用结果。
 
 **快速记录**
 
@@ -105,7 +105,7 @@ cargo test
 
 单元测试默认使用两个 worker，与 Windows CI 一致，避免大量 jsdom 实例争用资源影响焦点和定时器用例。需要临时调整时，用 `npm.cmd run test -- --maxWorkers=3` 将参数直接传给 Vitest。
 
-下一版为[稳定性打磨版](docs/POLISH_PLAN.md)：先补 CI 和已有缺陷的回归，再分批优化启动、拆分复杂模块和持久化 OCR 缓存，冻结新功能。
+当前迭代为[稳定性打磨版](docs/POLISH_PLAN.md)，冻结新功能。CI、按需加载、复杂模块拆分、OCR 缓存与仓库整理的实现和验证边界见[打磨报告](docs/POLISH_REPORT.md)。
 
 ## 文档
 
@@ -113,10 +113,11 @@ cargo test
 - [Git 同步协议](docs/GIT_SYNC_SPEC.md) · [Gitee 使用指南](docs/GITEE_USER_GUIDE.md) · [GitHub 使用指南](docs/GITHUB_APP_USER_GUIDE.md)
 - [安全与隐私](docs/SECURITY.md) · [快捷键一览](docs/SHORTCUTS.md) · [更新与发行](docs/UPDATES.md)
 - [更新日志](CHANGELOG.md)
+- [稳定性打磨与验收](docs/POLISH_REPORT.md) · [历史验证与阶段交接](docs/archive/README.md)
 
 ## 参与贡献
 
-欢迎提 Issue 和 Pull Request。提交代码前请先跑通 `npm run check` 与 `cargo test`，并遵守仓库的 [开发约束](AGENTS.md)——尤其是数据安全部分：不自动覆盖冲突、不把凭据写进仓库、删除必须可恢复。
+欢迎提 Issue 和 Pull Request，请先阅读 [贡献指南](CONTRIBUTING.md)、[安全报告说明](SECURITY.md) 和[开发约束](AGENTS.md)。提交前运行 `npm run check` 与 `cargo test`，保留冲突确认、凭据保护和数据恢复边界。
 
 ## 许可证
 

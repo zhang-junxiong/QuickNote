@@ -14,6 +14,7 @@ use crate::services::wiki_model::wiki_link;
 
 const MAX_TEXT: usize = 128 * 1024;
 const BUILT_IN_MODELS: [&str; 2] = ["chi_sim", "eng"];
+const PAGE_SEGMENTATION: &str = "11";
 
 #[derive(Deserialize)]
 struct PayloadLock {
@@ -130,6 +131,27 @@ pub(super) struct Engine {
     exe: PathBuf,
     pub(super) languages: String,
     pub(super) bundled: bool,
+    pub(super) fingerprint: Option<String>,
+}
+
+fn payload_fingerprint(files: &BTreeMap<String, String>, languages: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"quicknote-ocr-v1\0");
+    hash.update(languages.as_bytes());
+    hash.update(b"\0psm=");
+    hash.update(PAGE_SEGMENTATION.as_bytes());
+    for (name, sha) in files {
+        let selected_model = languages
+            .split('+')
+            .any(|language| name == &format!("tessdata/{language}.traineddata"));
+        if name.ends_with(".exe") || name.ends_with(".dll") || selected_model {
+            hash.update(b"\0");
+            hash.update(name.as_bytes());
+            hash.update(b"\0");
+            hash.update(sha.as_bytes());
+        }
+    }
+    format!("{:x}", hash.finalize())
 }
 
 impl Engine {
@@ -170,6 +192,7 @@ impl Engine {
                     exe: directory.join("tesseract.exe"),
                     languages: BUILT_IN_MODELS.join("+"),
                     bundled: true,
+                    fingerprint: Some(payload_fingerprint(files, &BUILT_IN_MODELS.join("+"))),
                 });
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
@@ -209,6 +232,9 @@ impl Engine {
                     exe,
                     languages,
                     bundled: false,
+                    // Unmanaged installs may load DLLs outside this directory;
+                    // do not persist results under an incomplete fingerprint.
+                    fingerprint: None,
                 });
             }
         }
@@ -238,7 +264,7 @@ impl Engine {
         let mut child = command
             // Plain ASCII CLI arguments also work for non-ASCII Windows user and install paths.
             .args(["stdin", "stdout", "--tessdata-dir", "tessdata"])
-            .args(["-l", &self.languages, "--psm", "11"])
+            .args(["-l", &self.languages, "--psm", PAGE_SEGMENTATION])
             .env("OMP_THREAD_LIMIT", "2")
             .env_remove("PATH")
             .env_remove("TESSDATA_PREFIX")
@@ -341,6 +367,7 @@ mod tests {
                 home.canonicalize().unwrap().join("tesseract.exe")
             );
             assert_eq!(engine.languages, "chi_sim+eng");
+            assert!(engine.fingerprint.is_some());
         }
     }
 
@@ -385,10 +412,36 @@ mod tests {
         fs::remove_file(system.join("tessdata/chi_sim.traineddata")).unwrap();
         let engine = Engine::find_in(&home, &workspace, [system], &files).unwrap();
         assert!(!engine.bundled);
+        assert!(engine.fingerprint.is_none());
         assert_eq!(engine.languages, "eng");
         assert!(Engine::find_in(&home, &workspace, [], &files)
             .unwrap_err()
             .message
             .contains("未找到"));
+    }
+
+    #[test]
+    fn cache_identity_tracks_engine_dll_selected_models_languages_and_policy() {
+        let trial = tempfile::tempdir().unwrap();
+        let files = fixture(trial.path());
+        let base = payload_fingerprint(&files, "chi_sim+eng");
+        for name in [
+            "tesseract.exe",
+            "codec.dll",
+            "tessdata/chi_sim.traineddata",
+            "tessdata/eng.traineddata",
+        ] {
+            let mut updated = files.clone();
+            updated.insert(name.to_owned(), "changed-content-hash".to_owned());
+            assert_ne!(payload_fingerprint(&updated, "chi_sim+eng"), base);
+        }
+        assert_ne!(payload_fingerprint(&files, "eng"), base);
+        let mut unrelated = files.clone();
+        unrelated.insert("licenses/NOTICE".to_owned(), "not-runtime".to_owned());
+        unrelated.insert(
+            "tessdata/chi_tra.traineddata".to_owned(),
+            "unselected".to_owned(),
+        );
+        assert_eq!(payload_fingerprint(&unrelated, "chi_sim+eng"), base);
     }
 }

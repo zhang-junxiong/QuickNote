@@ -5,7 +5,7 @@
 ## 1. 开始工作前
 
 - 阅读 `README.md`、`docs/PRD.md`、`docs/ARCHITECTURE.md`、`docs/DEVELOPMENT_RULES.md`。
-- 继续开发已有项目时，先阅读 `.ai/PROJECT_STATE.md` 和 `.ai/TASKS.md`。
+- 继续开发已有项目时，先阅读 `docs/development/PROJECT_STATE.md` 和 `docs/development/TASKS.md`。
 - 当前下一版为稳定性打磨版，遵守 `docs/POLISH_PLAN.md` 的功能冻结和分批验收范围。
 - 检查 `git status`、当前分支、未提交修改和目录内容。
 - 不得覆盖用户已有文件或删除用户已有代码。
@@ -60,7 +60,7 @@
 - 不允许用空实现、假数据或硬编码成功状态冒充完成。
 - 不允许吞掉错误；错误应被分类、记录（脱敏）并向用户显示可理解信息。
 - 不允许未经解释地添加大型依赖。
-- 每个里程碑结束更新 `.ai/PROJECT_STATE.md` 和 `.ai/TASKS.md`。
+- 每个里程碑结束更新 `docs/development/PROJECT_STATE.md` 和 `docs/development/TASKS.md`。
 
 ## 6. 变更管理
 

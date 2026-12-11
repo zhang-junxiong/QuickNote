@@ -195,6 +195,38 @@ it("closes the selected header tab through its own button without activating it"
   expect(session.canReopenTab).toBe(true);
 });
 
+it("shares the reading-navigation lock with tab activation until its preview completes", async () => {
+  expect(await session.open(targetPath, input.workspaceId)).toBe(true);
+  expect(await session.open(originPath, input.workspaceId)).toBe(true);
+  workspace.selectNote(originPath);
+  await nextTick();
+  let finishPreview = () => {};
+  prepareOutbound.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishPreview = () =>
+          resolve({ token: "delayed-preview", path: outboundPath, workspaceName: null });
+      }),
+  );
+  editor.href = outboundHref;
+  clickLink();
+  await vi.waitFor(() => expect(prepareOutbound).toHaveBeenCalledOnce());
+  const targetTab = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="关闭 新笔记.markdown"]',
+  )!.previousElementSibling as HTMLButtonElement;
+  targetTab.click();
+  await nextTick();
+  expect(session.path).toBe(originPath);
+  expect(workspace.selectedPath).toBe(originPath);
+
+  finishPreview();
+  (await outboundButton("取消")).click();
+  await vi.waitFor(() => expect(outboundDialog()).toBeNull());
+  targetTab.click();
+  await vi.waitFor(() => expect(session.path).toBe(targetPath));
+  expect(workspace.selectedPath).toBe(targetPath);
+});
+
 it("shows the exact outbound file before opening and restores the source on cancel", async () => {
   editor.href = outboundHref;
   const point = editor.captureNavigationPosition();

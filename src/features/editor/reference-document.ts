@@ -1,5 +1,3 @@
-import { renderDocumentBody } from "@/features/export/document-export";
-
 export type ReferenceDocument = {
   key: string;
   title: string;
@@ -12,12 +10,13 @@ export type ReferenceDocument = {
 const maxImageReads = 64;
 
 /** Return only document content. The pane owns all interaction and styling. */
-export function renderReferenceDocument({
+export async function renderReferenceDocument({
   markdown,
   notePath,
   includeHeadingNumbers,
   readImage,
 }: ReferenceDocument): Promise<string> {
+  const { renderDocumentBody } = await import("@/features/export/document-export");
   let imageReads = 0;
   return renderDocumentBody({
     format: "reference",

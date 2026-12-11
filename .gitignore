@@ -29,3 +29,4 @@ spike/*/target/
 spike/*/src-tauri/target/
 spike/*/.vite/
 spike/*/artifacts/*.log
+docs/archive/spike/*/artifacts/*.log

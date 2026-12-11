@@ -1,6 +1,6 @@
 import type { EditorState, Text } from "@codemirror/state";
-import { markdownWritingText } from "./markdown/markdown-readable-text";
-import { tableInlinePlainText, tableLinkReferences } from "./markdown/table-inline";
+import { markdownWritingText } from "./markdown/markdown-readable-text-core";
+import { tableInlinePlainText, tableLinkReferences } from "./markdown/table-inline-parser";
 
 export interface WritingStatistics {
   readonly words: number;

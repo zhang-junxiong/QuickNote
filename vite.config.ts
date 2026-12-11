@@ -37,7 +37,7 @@ export default defineConfig({
         }
       : undefined,
     watch: {
-      ignored: ["**/src-tauri/**", "**/spike/**"],
+      ignored: ["**/src-tauri/**", "**/spike/**", "**/docs/archive/**"],
     },
   },
 });

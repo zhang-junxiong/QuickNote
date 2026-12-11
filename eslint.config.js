@@ -12,6 +12,7 @@ export default [
       "node_modules/**",
       "src-tauri/target/**",
       "spike/**",
+      "docs/archive/**",
       "coverage/**",
       "tests/e2e/**",
     ],

@@ -44,7 +44,7 @@ import {
 } from "@/features/editor/note-navigation";
 import { createReadingPoints } from "@/features/editor/reading-points";
 import { handleLocalImageShortcut } from "@/features/editor/use-editor-assets";
-import DocumentExportDialog from "@/features/export/DocumentExportDialog.vue";
+import DocumentExportDialog from "@/features/export/LazyDocumentExportDialog.vue";
 import type { ExportNoteSnapshot } from "@/features/export/export-note";
 import {
   documentPrintShortcut,

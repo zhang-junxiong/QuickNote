@@ -94,8 +94,8 @@
 ## 9. 文档更新
 
 每次里程碑完成更新：
-- `.ai/PROJECT_STATE.md`
-- `.ai/TASKS.md`
+- `docs/development/PROJECT_STATE.md`
+- `docs/development/TASKS.md`
 - `CHANGELOG.md`（有用户可见变化时）
 - 相关技术文档
 

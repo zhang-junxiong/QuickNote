@@ -1,4 +1,5 @@
 import MarkdownIt, { type Env, type Token } from "markdown-it";
+import { loadMathRenderer } from "@/features/editor/markdown/math-render";
 import { relativeAssetFromWorkspace } from "@/features/editor/markdown/asset-url";
 import { installMarkdownItCallouts } from "@/features/editor/markdown/callouts";
 import calloutStylesheet from "@/features/editor/markdown/callouts.css?inline";
@@ -12,7 +13,7 @@ import {
   resolveWorkspaceMarkdownLink,
   resolveWorkspaceRelativePath,
 } from "@/features/editor/markdown/link-utils";
-import { useMarkdownMath } from "@/features/editor/markdown/markdown-it-math";
+import { containsMathTokens, useMarkdownMath } from "@/features/editor/markdown/markdown-it-math";
 import { useMarkdownFrontMatter } from "@/features/editor/markdown/markdown-it-front-matter";
 import { useMarkdownFootnotes } from "@/features/editor/markdown/markdown-it-footnotes";
 import { useMarkdownTasks } from "@/features/editor/markdown/markdown-it-tasks";
@@ -390,6 +391,9 @@ export async function renderDocumentBody({
     parser.parse(source, environment),
     format === "pdf" && pageBreakBeforeHeadings,
   );
+  if (containsMathTokens(tokens) && !(await loadMathRenderer())) {
+    throw new Error("无法加载离线公式组件，请重试");
+  }
   const outline = documentHeadingsWithAnchors(source);
   const anchors = new Map<number, string>();
   for (const { position, href } of outline) if (href) anchors.set(position, href);

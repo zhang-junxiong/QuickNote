@@ -1,11 +1,9 @@
-use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::ocr_engine::Engine;
+use super::screenshot_cache::ScreenshotCache;
 use crate::domain::dto::SearchContentMatch;
 use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::paths::WorkspaceRoot;
@@ -43,49 +41,19 @@ pub struct SearchPage {
     bundled: bool,
 }
 
-struct CachedText {
-    workspace: String,
-    sha: [u8; 32],
-    languages: String,
-    text: String,
-}
-static CACHE: LazyLock<Mutex<VecDeque<CachedText>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
-
 fn recognize(
     root: &WorkspaceRoot,
-    id: &str,
     note: &str,
     relative: &str,
     engine: &Engine,
+    cache: &mut ScreenshotCache,
 ) -> Result<String, AppError> {
     let asset = prepare_workspace_attachment(root, note, relative)?;
     let image = read_raster(asset.bounded_file(MAX_IMAGE_BYTES, "截图")?)?;
     if !matches!(image.mime, "image/png" | "image/jpeg") {
         return Err(AppError::invalid_argument("仅支持 PNG 和 JPEG 截图"));
     }
-    let sha: [u8; 32] = Sha256::digest(&image.bytes).into();
-    if let Some(hit) = CACHE
-        .lock()
-        .map_err(|_| AppError::internal("无法读取 OCR 缓存"))?
-        .iter()
-        .find(|hit| hit.workspace == id && hit.sha == sha && hit.languages == engine.languages)
-    {
-        return Ok(hit.text.clone());
-    }
-    let text = engine.read(&image.bytes)?;
-    let mut cache = CACHE
-        .lock()
-        .map_err(|_| AppError::internal("无法更新 OCR 缓存"))?;
-    if cache.len() >= 128 {
-        cache.pop_front();
-    }
-    cache.push_back(CachedText {
-        workspace: id.to_owned(),
-        sha,
-        languages: engine.languages.clone(),
-        text: text.clone(),
-    });
-    Ok(text)
+    cache.recognize(&image.bytes, || engine.read(&image.bytes))
 }
 
 fn screenshot_path(note: &str, href: &str) -> Option<String> {
@@ -128,15 +96,19 @@ fn screenshot_path(note: &str, href: &str) -> Option<String> {
 
 pub fn search(
     resource_dir: &Path,
+    data_dir: &Path,
     root: &WorkspaceRoot,
     id: &str,
     query: &str,
     cursor: Option<SearchCursor>,
 ) -> Result<SearchPage, AppError> {
     let engine = Engine::find(resource_dir, root.path())?;
-    let mut page = search_with(root, query, cursor, &engine.languages, |note, image| {
-        recognize(root, id, note, image, &engine)
-    })?;
+    let mut cache = ScreenshotCache::open(data_dir, root.path(), id, engine.fingerprint.as_deref());
+    let result = search_with(root, query, cursor, &engine.languages, |note, image| {
+        recognize(root, note, image, &engine, &mut cache)
+    });
+    cache.flush();
+    let mut page = result?;
     page.bundled = engine.bundled;
     Ok(page)
 }
@@ -236,6 +208,71 @@ fn search_with(
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg(windows)]
+    #[test]
+    fn persisted_results_follow_actual_image_changes_and_deleted_images_do_not_hit() {
+        let trial = tempfile::tempdir().unwrap();
+        let data = trial.path().join("appdata");
+        let notes = trial.path().join("notes");
+        fs::create_dir(&data).unwrap();
+        fs::create_dir(&notes).unwrap();
+        let root = WorkspaceRoot::new(&notes).unwrap();
+        fs::write(notes.join("report.md"), "![合成截图](screen.png)").unwrap();
+        fs::write(
+            notes.join("screen.png"),
+            include_bytes!("../../../tests/e2e/bundled-ocr/input/fixture/report.png"),
+        )
+        .unwrap();
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let first = search(
+            &resources,
+            &data,
+            &root,
+            "synthetic-workspace",
+            "QN7429",
+            None,
+        )
+        .unwrap();
+        assert_eq!(first.hits.len(), 1);
+        let again = search(
+            &resources,
+            &data,
+            &root,
+            "synthetic-workspace",
+            "QN7429",
+            None,
+        )
+        .unwrap();
+        assert_eq!(again.hits.len(), 1);
+        fs::write(
+            notes.join("screen.png"),
+            include_bytes!("../../../tests/e2e/bundled-ocr/input/fixture/model.jpg"),
+        )
+        .unwrap();
+        let changed = search(
+            &resources,
+            &data,
+            &root,
+            "synthetic-workspace",
+            "设备",
+            None,
+        )
+        .unwrap();
+        assert_eq!(changed.hits.len(), 1);
+        fs::remove_file(notes.join("screen.png")).unwrap();
+        let missing = search(
+            &resources,
+            &data,
+            &root,
+            "synthetic-workspace",
+            "设备",
+            None,
+        )
+        .unwrap();
+        assert!(missing.hits.is_empty());
+        assert_eq!(missing.skipped, 1);
+        assert!(!notes.join("ocr").exists());
+    }
     #[test]
     fn original_image_ranges_utf16_and_safe_paths() {
         let dir = tempfile::tempdir().unwrap();

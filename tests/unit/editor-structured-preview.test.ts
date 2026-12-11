@@ -55,7 +55,7 @@ it("行内公式可按 Enter 定位到原公式，离开后恢复渲染；源码
   const source = "正文 $x^2$ 后半段";
   const { adapter, view } = open(source);
   const formula = view.dom.querySelector<HTMLElement>(".qn-inline-formula")!;
-  expect(formula.querySelector("math")).not.toBeNull();
+  await vi.waitFor(() => expect(formula.querySelector("math")).not.toBeNull());
   formula.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
   expect(view.state.selection.main.head).toBe(source.indexOf("x"));
   expect(view.contentDOM.textContent).toContain("$x^2$");

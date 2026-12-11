@@ -19,6 +19,7 @@ mod ocr_engine;
 pub mod open_files;
 pub(crate) mod portable_note;
 pub mod recovery;
+mod screenshot_cache;
 pub mod screenshot_search;
 pub mod search;
 pub mod storage;

@@ -66,19 +66,20 @@ UI 层不得直接访问文件系统或执行 Git。
 - Recovery store
 - Structured logging
 
-## 4. 建议仓库结构
+## 4. 当前仓库结构（简化）
 
 ```text
 QuickNote/
 ├── AGENTS.md
 ├── README.md
-├── CODEX_PROMPTS.md
+├── CONTRIBUTING.md
+├── SECURITY.md
 ├── CHANGELOG.md
-├── .ai/
-│   ├── PROJECT_STATE.md
-│   ├── DEVELOPMENT_RULES.md
-│   └── TASKS.md
+├── .github/workflows/        Windows 质量检查
 ├── docs/
+│   ├── development/          当前项目状态与任务清单
+│   ├── archive/              历史 PoC、阶段交接与旧计划
+│   ├── DEVELOPMENT_RULES.md
 │   ├── PRD.md
 │   ├── ARCHITECTURE.md
 │   ├── UI_SPEC.md

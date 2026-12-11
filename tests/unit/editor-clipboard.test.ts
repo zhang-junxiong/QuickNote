@@ -56,7 +56,9 @@ function open(source: string, onInsertClipboardImage?: () => void, origin?: Clip
   return { adapter, view };
 }
 
-it("round-trips rich clipboard MathML as editable TeX, including table formulas", () => {
+it("round-trips rich clipboard MathML as editable TeX, including table formulas", async () => {
+  const { loadMathRenderer } = await import("@/features/editor/markdown/math-render");
+  expect(await loadMathRenderer()).toBe(true);
   const inline = String.raw`$\sqrt[3]{x}$`;
   const display = [
     "$$",

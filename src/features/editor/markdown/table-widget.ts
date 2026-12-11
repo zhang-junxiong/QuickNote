@@ -1,3 +1,7 @@
+import { buildTableContextActions, type TableContextAction } from "./table-context-actions";
+export { groupTableContextActions, type TableContextAction } from "./table-context-actions";
+import { createTableWidgetView, type TableCopyScope as CopyScope } from "./table-widget-view";
+import { mathRendererReady } from "./math-render";
 import { invertedEffects, isolateHistory, redo, undo } from "@codemirror/commands";
 import { StateEffect, Text, type ChangeSpec, type EditorSelection } from "@codemirror/state";
 import { EditorView, WidgetType } from "@codemirror/view";
@@ -37,7 +41,7 @@ import { referenceKey } from "./link-utils";
 import { quicknoteMarkdownParser } from "./markdown-extensions";
 import { deleteMarkdownBlocks, selectMarkdownBlocks } from "./move-markdown-block";
 import { encodeInlineLiteralText } from "./plain-text-paste";
-import { structuralEditorShortcut, structuralShortcutLabels } from "./structural-shortcuts";
+import { structuralEditorShortcut } from "./structural-shortcuts";
 import { styleDeletionChanges, styleDeletionScopeAt, styleScopeAt } from "./style-scope";
 import {
   isAllowedTableLink,
@@ -167,27 +171,6 @@ const readingProviders = new WeakMap<
     restoreGridSelection: (selection: TableGridSelection, page: number) => void;
   }
 >();
-
-export interface TableContextAction {
-  id: string;
-  label: string;
-  disabled?: boolean;
-  shortcut?: string;
-  run: () => void;
-}
-
-export function groupTableContextActions(actions: readonly TableContextAction[]) {
-  const row = { id: "tableRows", label: "行操作", actions: [] as TableContextAction[] };
-  const column = { id: "tableColumns", label: "列操作", actions: [] as TableContextAction[] };
-  const table = { id: "tableOperations", label: "表格操作", actions: [] as TableContextAction[] };
-  for (const action of actions) {
-    const parts = action.id.split("-");
-    if (parts.includes("row")) row.actions.push(action);
-    else if (parts.includes("column")) column.actions.push(action);
-    else table.actions.push(action);
-  }
-  return [row, column, table].filter((group) => group.actions.length > 0);
-}
 
 const cellActionProviders = new WeakMap<HTMLTextAreaElement, () => TableContextAction[]>();
 const cellFormatProviders = new WeakMap<
@@ -563,7 +546,6 @@ export function focusInsertedTable(view: EditorView, start: number, row: number,
   state.pendingFocus = { start, row, col: 0, caret: 0, selectionEnd };
 }
 type CellCommit = "clean" | "changed" | "blocked";
-type CopyScope = "table" | "row" | "column";
 type FlushCell = (restoreFocus?: boolean) => boolean;
 const blockedFlushes = new Map<FlushCell, EditorView>();
 const retiredEditors = new WeakSet<EditorView>();
@@ -805,6 +787,7 @@ export function focusTableSourcePosition(
 }
 
 export class TableWidget extends WidgetType {
+  private readonly mathReady = mathRendererReady();
   constructor(
     readonly start: number,
     readonly signature: string,
@@ -817,6 +800,7 @@ export class TableWidget extends WidgetType {
   eq(other: TableWidget): boolean {
     return (
       other.start === this.start &&
+      other.mathReady === this.mathReady &&
       other.signature === this.signature &&
       other.referenceStamp === this.referenceStamp &&
       other.notePath === this.notePath
@@ -900,77 +884,24 @@ export class TableWidget extends WidgetType {
     });
     reorderControllers.set(root, reorder);
 
-    const toolbar = document.createElement("div");
-    toolbar.className = "cm-table-toolbar";
-
-    const title = document.createElement("span");
-    title.className = "cm-table-title";
-    title.textContent = "表格";
-    toolbar.appendChild(title);
-
-    const resize = document.createElement("button");
-    resize.type = "button";
-    resize.dataset.action = "resize";
-    resize.textContent = "调整尺寸";
-    resize.title = "调整表格尺寸";
-    resize.addEventListener("mousedown", (event) => event.preventDefault());
-    resize.addEventListener("click", () => resizeAt(activeRow, activeCol));
-    toolbar.appendChild(resize);
-
-    const button = (label: string, action: TableMutation, titleText: string): HTMLButtonElement => {
-      const element = document.createElement("button");
-      element.type = "button";
-      element.textContent = label;
-      element.title = titleText;
-      element.dataset.action = action;
-      element.addEventListener("mousedown", (event) => event.preventDefault());
-      element.addEventListener("click", (event) => {
-        event.preventDefault();
-        applyMutation(action);
-      });
-      return element;
-    };
-
-    toolbar.appendChild(button("+ 行", "add-row", "在当前行后新增一行"));
-    toolbar.appendChild(button("- 行", "delete-row", "删除当前行"));
-    toolbar.appendChild(button("+ 列", "add-column", "在当前列后新增一列"));
-    toolbar.appendChild(button("- 列", "delete-column", "删除当前列"));
-
-    const alignmentGroup = document.createElement("span");
-    alignmentGroup.className = "cm-table-align";
-    const alignButtons: Array<[TableAlignment, string]> = [
-      ["left", "左"],
-      ["center", "中"],
-      ["right", "右"],
-    ];
-    for (const [alignment, label] of alignButtons) {
-      const element = document.createElement("button");
-      element.type = "button";
-      element.textContent = label;
-      element.dataset.align = alignment;
-      element.title = `设置所选列${label}对齐`;
-      element.addEventListener("mousedown", (event) => event.preventDefault());
-      element.addEventListener("click", (event) => {
-        event.preventDefault();
-        applyAlignment(alignment);
-      });
-      alignmentGroup.appendChild(element);
-    }
-    toolbar.appendChild(alignmentGroup);
-
-    const selectionStatus = document.createElement("span");
-    selectionStatus.className = "cm-table-selection-status";
-    selectionStatus.hidden = true;
-    toolbar.appendChild(selectionStatus);
-
-    const gridHost = document.createElement("div");
-    gridHost.className = "cm-table-grid-host";
-    const footer = document.createElement("div");
-    footer.className = "cm-table-footer";
-
-    root.appendChild(toolbar);
-    root.appendChild(gridHost);
-    root.appendChild(footer);
+    const tableView = createTableWidgetView(root, {
+      resize: () => resizeAt(activeRow, activeCol),
+      mutate: (action) => applyMutation(action),
+      align: applyAlignment,
+      copy: (scope) => copyScope(scope, activeRow, activeCol),
+      buildInput,
+      selectGrip,
+      keepEditorFocus: () => view.contentDOM.contains(view.root.activeElement),
+      insertEdge(axis, index, action) {
+        const table = resolveTableControl();
+        if (!table) return;
+        const target = axis === "column" ? { row: 0, col: index } : { row: index, col: activeCol };
+        if (table.start === start) applyMutation(action, target);
+        else applyTableMutation(table, action, target);
+      },
+      turnPage,
+    });
+    const { toolbar, alignmentGroup, gridHost, footer, pasteStatus } = tableView;
 
     footer.addEventListener("focusout", (event) => {
       const target = event.relatedTarget;
@@ -1372,42 +1303,6 @@ export class TableWidget extends WidgetType {
       return { copyMarkdownSelection, copyMarkdownTable, copyHtmlSelection, copyHtmlTable };
     }
 
-    function copyButton(label: string, scope: CopyScope) {
-      const element = document.createElement("button");
-      element.type = "button";
-      element.textContent = label;
-      element.addEventListener("mousedown", (event) => event.preventDefault());
-      element.addEventListener("click", async () => {
-        if (element.disabled) return;
-        const copied = copyScope(scope, activeRow, activeCol);
-        if (!copied) return;
-        element.disabled = true;
-        try {
-          await copied;
-          element.textContent = "已复制";
-        } catch {
-          element.textContent = "复制失败";
-        } finally {
-          window.setTimeout(() => {
-            element.textContent = label;
-            element.disabled = false;
-          }, 1200);
-        }
-      });
-      element.setAttribute("aria-label", label);
-      return element;
-    }
-
-    toolbar.append(
-      copyButton("复制表格", "table"),
-      copyButton("复制当前行", "row"),
-      copyButton("复制当前列", "column"),
-    );
-    const pasteStatus = document.createElement("span");
-    pasteStatus.className = "cm-table-paste-status";
-    pasteStatus.setAttribute("role", "status");
-    toolbar.appendChild(pasteStatus);
-
     function pageFor(table: TableData): number {
       const stored = pageByTable.get(start) ?? 0;
       const pageCount = Math.max(1, Math.ceil((table.rows.length - 1) / PAGE_SIZE));
@@ -1419,16 +1314,13 @@ export class TableWidget extends WidgetType {
     function updateToolbar(table = currentTable()) {
       if (!table) return;
       const region = selectedRegion();
-      selectionStatus.hidden = !region;
-      selectionStatus.textContent = region ? selectionLabel(region) : "";
       const { left, right } = alignmentColumns();
       const alignment = table.alignments[left];
       const uniform = table.alignments.slice(left, right + 1).every((value) => value === alignment);
-      for (const element of alignmentGroup.querySelectorAll<HTMLButtonElement>("button")) {
-        const selected = uniform && element.dataset.align === alignment;
-        element.classList.toggle("active", selected);
-        element.setAttribute("aria-pressed", String(selected));
-      }
+      tableView.updateToolbar(
+        region ? selectionLabel(region) : "",
+        uniform ? alignment : undefined,
+      );
     }
 
     function editedCellChange(
@@ -2173,30 +2065,6 @@ export class TableWidget extends WidgetType {
       const current = () =>
         !retiredEditors.has(view) &&
         (openedDocument === view.state.doc || cellDocuments.get(input) === view.state.doc);
-      const mutate = (
-        id: TableMutation,
-        label: string,
-        unavailable = false,
-        shortcut?: string,
-      ): TableContextAction => ({
-        id,
-        label,
-        shortcut,
-        disabled: unavailable || !canEdit(),
-        run: () => {
-          if (!unavailable && current()) applyMutation(id, { row, col });
-        },
-      });
-      const copy = (scope: CopyScope, label: string): TableContextAction => ({
-        id: "copy-" + scope,
-        label,
-        run: () => {
-          if (!current()) return;
-          void copyScope(scope, row, col)?.catch(() => {
-            view.dispatch({ effects: EditorView.announce.of("无法复制表格，请检查剪贴板权限") });
-          });
-        },
-      });
       const region = selectedRegion();
       const selection = cellSelection;
       const selectStyle = prepareCellStyleSelection(input, table);
@@ -2254,150 +2122,44 @@ export class TableWidget extends WidgetType {
             },
           ]
         : [];
-      const move = (
-        id: string,
-        label: string,
-        axis: TableMoveAxis,
-        offset: number,
-        unavailable: boolean,
-        shortcut?: string,
-      ): TableContextAction => ({
-        id,
-        label,
-        shortcut,
-        disabled: unavailable || !canEdit(),
-        run: () => {
-          if (unavailable || !current()) return;
-          const index = axis === "row" ? row : col;
-          applyMove(axis, index, index + offset, row, col);
-        },
-      });
-      const paragraph = (
-        side: "before" | "after",
-        label: string,
-        shortcut?: string,
-      ): TableContextAction => ({
-        id: `paragraph-${side}`,
-        label,
-        shortcut,
-        disabled: !canEdit(),
-        run: () => {
-          if (current()) insertTableParagraph(side);
-        },
-      });
-      return [
-        {
-          id: "select-current-row",
-          label: "选择当前行",
-          shortcut: "Ctrl+L",
-          run: () => {
-            if (current()) selectTableAxis("row", row, col);
-          },
-        },
-        {
-          id: "select-current-column",
-          label: "选择当前列",
-          run: () => {
-            if (current()) selectTableAxis("column", row, col);
-          },
-        },
-        {
-          id: "select-table-block",
-          label: "选择整张表格",
-          shortcut: structuralShortcutLabels.selectBlock,
-          disabled: !block,
-          run: () => block?.("select"),
-        },
-        {
-          id: "delete-table-block",
-          label: "删除整张表格",
-          shortcut: structuralShortcutLabels.deleteBlock,
-          disabled: !block || !canEdit(),
-          run: () => block?.("delete"),
-        },
-        ...(selectStyle
-          ? [{ id: "select-style-scope", label: "选择样式范围", run: selectStyle }]
-          : []),
-        ...(deleteStyle
-          ? [
-              {
-                id: "delete-style-scope",
-                label: "删除样式范围",
-                shortcut: structuralShortcutLabels.deleteStyleScope,
-                disabled: !canEdit(),
-                run: deleteStyle,
-              },
-            ]
-          : []),
-        ...(sourceCopy
-          ? [
-              {
-                id: "copy-markdown",
-                label: "复制为 Markdown",
-                shortcut: "Ctrl+Shift+C",
-                run: copyFromMenu(sourceCopy.copyMarkdownSelection),
-              },
-              {
-                id: "copy-table-markdown",
-                label: "复制整张表格为 Markdown",
-                run: copyFromMenu(sourceCopy.copyMarkdownTable),
-              },
-              {
-                id: "copy-html-code",
-                label: "复制为 HTML 代码",
-                run: copyFromMenu(sourceCopy.copyHtmlSelection),
-              },
-              {
-                id: "copy-table-html-code",
-                label: "复制整张表格为 HTML 代码",
-                run: copyFromMenu(sourceCopy.copyHtmlTable),
-              },
-            ]
-          : []),
-        ...regionActions,
-        {
-          id: "tidy-table-source",
-          label: "整理表格源码",
-          disabled: !canEdit(),
-          run: () => {
-            if (current()) tidySourceAt(input, row, col);
-          },
-        },
-        paragraph("before", "在表格前插入段落"),
-        paragraph("after", "在表格后插入段落", "Ctrl+Shift+Enter"),
-        mutate("add-row-before", "在上方插入行", row === 0),
-        mutate("add-row", "在下方插入行", false, "Ctrl+Enter"),
-        mutate("delete-row", "删除当前行", row === 0, structuralShortcutLabels.deleteLine),
-        mutate("add-column-before", "在左侧插入列"),
-        mutate("add-column", "在右侧插入列"),
-        mutate("delete-column", "删除当前列", table.columnCount === 1),
-        move("move-row-up", "上移当前行", "row", -1, row <= 1, "Alt+↑"),
-        move(
-          "move-row-down",
-          "下移当前行",
-          "row",
-          1,
-          row === 0 || row >= table.rows.length - 1,
-          "Alt+↓",
+      return buildTableContextActions({
+        row,
+        col,
+        rowCount: table.rows.length,
+        columnCount: table.columnCount,
+        editable: canEdit(),
+        resizeShortcut: getEditorFormatShortcut(
+          "table",
+          view.state.facet(editorFormatShortcutOverrides),
         ),
-        move("move-column-left", "左移当前列", "column", -1, col <= 0),
-        move("move-column-right", "右移当前列", "column", 1, col >= table.columnCount - 1),
-        {
-          id: "resize",
-          label: "调整表格尺寸",
-          shortcut: getEditorFormatShortcut(
-            "table",
-            view.state.facet(editorFormatShortcutOverrides),
-          ),
-          disabled: !canEdit(),
-          run: () => {
-            if (current()) resizeAt(row, col, resizeSelection);
-          },
+        block,
+        selectStyle,
+        deleteStyle,
+        regionActions,
+        sourceCopy: sourceCopy && {
+          copyMarkdownSelection: copyFromMenu(sourceCopy.copyMarkdownSelection),
+          copyMarkdownTable: copyFromMenu(sourceCopy.copyMarkdownTable),
+          copyHtmlSelection: copyFromMenu(sourceCopy.copyHtmlSelection),
+          copyHtmlTable: copyFromMenu(sourceCopy.copyHtmlTable),
         },
-        copy("row", "复制当前行"),
-        copy("column", "复制当前列"),
-        copy("table", "复制整张表格"),
-      ];
+        commands: {
+          current,
+          mutate: (action) => applyMutation(action, { row, col }),
+          move(axis, offset) {
+            const index = axis === "row" ? row : col;
+            applyMove(axis, index, index + offset, row, col);
+          },
+          paragraph: insertTableParagraph,
+          selectAxis: (axis) => selectTableAxis(axis, row, col),
+          copy(scope) {
+            void copyScope(scope, row, col)?.catch(() => {
+              view.dispatch({ effects: EditorView.announce.of("无法复制表格，请检查剪贴板权限") });
+            });
+          },
+          tidy: () => tidySourceAt(input, row, col),
+          resize: () => resizeAt(row, col, resizeSelection),
+        },
+      });
     }
 
     function buildInput(rowIndex: number, colIndex: number, alignment: TableAlignment) {
@@ -3673,12 +3435,18 @@ export class TableWidget extends WidgetType {
         }
       });
 
+      const previewDocument = view.state.doc;
+      const previewSource = table?.sourceRows[rowIndex]?.[colIndex] ?? "";
       const rendered = renderTableInline(
         input.ownerDocument,
-        table?.sourceRows[rowIndex]?.[colIndex] ?? "",
-        tableLinkReferences(view.state.doc),
+        previewSource,
+        tableLinkReferences(previewDocument),
         false,
         notePath,
+        null,
+        () =>
+          !retiredEditors.has(view) &&
+          currentTable()?.sourceRows[rowIndex]?.[colIndex] === previewSource,
       );
       if (!rendered.formatted && rendered.fragment.textContent === input.value) return input;
       const host = document.createElement("div");
@@ -3738,46 +3506,10 @@ export class TableWidget extends WidgetType {
       if (!table) return;
       pageByTable.set(start, pageFor(table));
       const page = pageByTable.get(start) ?? 0;
-      const bodyStart = 1 + page * PAGE_SIZE;
-      const bodyEnd = Math.min(table.rows.length, bodyStart + PAGE_SIZE);
       updateToolbar(table);
 
       clearRowSelection();
-      gridHost.replaceChildren();
-      const tableElement = document.createElement("table");
-      tableElement.className = "cm-table-grid";
-      tableElement.style.setProperty("--cm-table-columns", String(table.columnCount));
-
-      const thead = document.createElement("thead");
-      const headerRow = document.createElement("tr");
-      headerRow.dataset.tableRow = "0";
-      headerRow.appendChild(gripGutter(table.rows.length === 1 ? 0 : undefined));
-      for (let col = 0; col < table.columnCount; col += 1) {
-        const th = document.createElement("th");
-        th.dataset.tableColumn = String(col);
-        const alignment = table.alignments[col] ?? "none";
-        th.style.textAlign = alignment;
-        th.append(buildEdgeControls("column", col), buildInput(0, col, alignment));
-        headerRow.appendChild(th);
-      }
-      thead.appendChild(headerRow);
-      tableElement.appendChild(thead);
-
-      const tbody = document.createElement("tbody");
-      for (let row = bodyStart; row < bodyEnd; row += 1) {
-        const tr = document.createElement("tr");
-        tr.dataset.tableRow = String(row);
-        tr.appendChild(gripGutter(row));
-        for (let col = 0; col < table.columnCount; col += 1) {
-          const td = document.createElement("td");
-          td.dataset.tableColumn = String(col);
-          td.appendChild(buildInput(row, col, table.alignments[col] ?? "none"));
-          tr.appendChild(td);
-        }
-        tbody.appendChild(tr);
-      }
-      tableElement.appendChild(tbody);
-      gridHost.appendChild(tableElement);
+      tableView.renderGrid(table, page, PAGE_SIZE);
       if (selectedRow !== null)
         gridHost
           .querySelector(`[data-table-row="${selectedRow}"]`)
@@ -3785,40 +3517,7 @@ export class TableWidget extends WidgetType {
       paintTableRegion(gridHost, selectedRegion() ?? null);
       syncEditability();
 
-      footer.replaceChildren();
-      const bodyRows = Math.max(0, table.rows.length - 1);
-      if (bodyRows > PAGE_SIZE) {
-        const pageCount = Math.ceil(bodyRows / PAGE_SIZE);
-        const previous = document.createElement("button");
-        previous.type = "button";
-        previous.dataset.tablePage = "previous";
-        previous.textContent = "上一页";
-        previous.disabled = page <= 0;
-        previous.addEventListener("mousedown", (event) => event.preventDefault());
-        previous.addEventListener("click", (event) => {
-          event.preventDefault();
-          if (page > 0) turnPage(page - 1, "previous");
-        });
-
-        const label = document.createElement("span");
-        label.className = "cm-table-page";
-        label.textContent = `第 ${bodyStart}–${bodyEnd - 1} 行 / 共 ${bodyRows} 行`;
-
-        const next = document.createElement("button");
-        next.type = "button";
-        next.dataset.tablePage = "next";
-        next.textContent = "下一页";
-        next.disabled = page >= pageCount - 1;
-        next.addEventListener("mousedown", (event) => event.preventDefault());
-        next.addEventListener("click", (event) => {
-          event.preventDefault();
-          if (page < pageCount - 1) turnPage(page + 1, "next");
-        });
-
-        footer.appendChild(previous);
-        footer.appendChild(label);
-        footer.appendChild(next);
-      }
+      tableView.renderPager(table, page, PAGE_SIZE);
     }
 
     function resolveTableControl(): TableData | null {
@@ -3862,66 +3561,6 @@ export class TableWidget extends WidgetType {
       if (!table) return;
       if (axis === "row") selectTableAxis("row", index, activeCol, table.start);
       else selectTableAxis("column", 0, index, table.start);
-    }
-
-    function buildGrip(axis: TableMoveAxis, index: number) {
-      const grip = document.createElement("button");
-      grip.type = "button";
-      grip.tabIndex = -1;
-      grip.className = `cm-table-grip cm-table-grip-${axis}`;
-      grip.dataset.tableMoveAxis = axis;
-      grip.dataset.tableMoveIndex = String(index);
-      const item = axis === "row" ? `第 ${index} 行` : `第 ${index + 1} 列`;
-      grip.title = `点击选择${item}，拖动可移动`;
-      grip.setAttribute("aria-label", `选择${item}`);
-      grip.addEventListener("click", (event) => {
-        if (!event.detail) selectGrip(axis, index);
-      });
-      return grip;
-    }
-
-    function buildEdgeControls(axis: TableMoveAxis, index: number) {
-      const column = axis === "column";
-      const action = column ? "add-column-before" : index === 0 ? "add-row" : "add-row-before";
-      const label = column
-        ? `在第 ${index + 1} 列左侧插入列`
-        : index === 0
-          ? "在表头下方插入行"
-          : `在第 ${index} 行上方插入行`;
-      const group = document.createElement("div");
-      group.className = "cm-table-edge-controls";
-      const add = document.createElement("button");
-      add.type = "button";
-      add.tabIndex = -1;
-      add.className = "cm-table-insert-edge";
-      add.dataset.tableInsert = action;
-      add.textContent = "+";
-      add.title = label;
-      add.setAttribute("aria-label", label);
-      add.addEventListener("mousedown", (event) => {
-        if (event.button === 0 && view.contentDOM.contains(view.root.activeElement))
-          event.preventDefault();
-      });
-      add.addEventListener("click", (event) => {
-        event.preventDefault();
-        if (!add.isConnected) return;
-        const table = resolveTableControl();
-        if (!table) return;
-        const target = column ? { row: 0, col: index } : { row: index, col: activeCol };
-        if (table.start === start) applyMutation(action, target);
-        else applyTableMutation(table, action, target);
-      });
-      group.appendChild(add);
-      if (column || index > 0) group.appendChild(buildGrip(axis, index));
-      return group;
-    }
-
-    function gripGutter(row?: number) {
-      const gutter = document.createElement("th");
-      gutter.className = "cm-table-reorder-gutter";
-      if (row === undefined) gutter.setAttribute("aria-hidden", "true");
-      else gutter.appendChild(buildEdgeControls("row", row));
-      return gutter;
     }
 
     function showPage(page: number, table: TableData) {

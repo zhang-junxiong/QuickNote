@@ -1,8 +1,27 @@
+//! Existing selective-sync regression coverage.
+
+use super::changes::remote_folders;
+use super::execute_confirmed;
+use super::preview;
+use super::preview::local_head;
+use super::repository::git_ok;
+use super::repository::git_show_bytes;
+use super::Resolutions;
+use super::SyncOptions;
+use super::NETWORK_TIMEOUT;
+use crate::domain::dto::SyncPreview;
+use crate::domain::dto::SyncResult;
+use crate::domain::error::AppError;
+use crate::filesystem::paths::display_path;
+use crate::git::payload;
+use crate::git::scope;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
 use std::fs;
 
 use crate::services::workspace_registry::WorkspaceRegistry;
-
-use super::*;
 
 struct Device {
     root: PathBuf,

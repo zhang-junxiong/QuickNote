@@ -176,7 +176,7 @@
 ## 5. 24 样本逐项结果
 
 24 个样本全部“完全一致”。明细见导出的
-[`cm06-roundtrip-2026-11-20T08-58-02-643Z.md`](../spike/codemirror-poc06/artifacts/cm06-roundtrip-2026-11-20T08-58-02-643Z.md)。
+[`cm06-roundtrip-2026-11-20T08-58-02-643Z.md`](archive/spike/codemirror-poc06/artifacts/cm06-roundtrip-2026-11-20T08-58-02-643Z.md)。
 
 | 样本组 | 覆盖内容 | 结果 |
 |---|---|---|
@@ -221,25 +221,25 @@
 | DPI-04 | 200% | 640×450 | 2.0 | 551px | 通过 |
 
 200% 下 WebView2 的 CDP 截图返回空白，已改用系统级窗口截图
-[`09-dpi-200-os.png`](../spike/codemirror-poc06/artifacts/09-dpi-200-os.png) 作为证据；界面、按钮、结果表均正常放大。
+[`09-dpi-200-os.png`](archive/spike/codemirror-poc06/artifacts/09-dpi-200-os.png) 作为证据；界面、按钮、结果表均正常放大。
 
 ## 8. 截图与证据清单
 
 | 文件 | 内容 |
 |---|---|
-| [`01-start.png`](../spike/codemirror-poc06/artifacts/01-start.png) | 应用启动 |
-| [`02-roundtrip.png`](../spike/codemirror-poc06/artifacts/02-roundtrip.png) | 24/24 往返结果与完整性 |
-| [`03-table.png`](../spike/codemirror-poc06/artifacts/03-table.png) | 表格源码 + Widget + 增删行列 |
-| [`04-image.png`](../spike/codemirror-poc06/artifacts/04-image.png) | 图片显示、尺寸、安全拒绝 |
-| [`05-code.png`](../spike/codemirror-poc06/artifacts/05-code.png) | 代码块语言标识与高亮 |
-| [`06-perf-1mb.png`](../spike/codemirror-poc06/artifacts/06-perf-1mb.png) | 1MB 文档 |
-| [`07-perf-tables.png`](../spike/codemirror-poc06/artifacts/07-perf-tables.png) | 200 个表格 |
-| [`08-perf-images.png`](../spike/codemirror-poc06/artifacts/08-perf-images.png) | 500 个图片引用 |
-| [`09-dpi-100/125/150/200.png`](../spike/codemirror-poc06/artifacts/) | DPI 截图（200% 为空白，见下） |
-| [`09-dpi-200-os.png`](../spike/codemirror-poc06/artifacts/09-dpi-200-os.png) | 200% 系统级截图 |
-| [`10-interaction.png`](../spike/codemirror-poc06/artifacts/10-interaction.png) | 行内渲染与交互页 |
-| [`11-image-drop.png`](../spike/codemirror-poc06/artifacts/11-image-drop.png) | 拖放导入后 |
-| [`12-code-edit.png`](../spike/codemirror-poc06/artifacts/12-code-edit.png) | 代码块内编辑 |
+| [`01-start.png`](archive/spike/codemirror-poc06/artifacts/01-start.png) | 应用启动 |
+| [`02-roundtrip.png`](archive/spike/codemirror-poc06/artifacts/02-roundtrip.png) | 24/24 往返结果与完整性 |
+| [`03-table.png`](archive/spike/codemirror-poc06/artifacts/03-table.png) | 表格源码 + Widget + 增删行列 |
+| [`04-image.png`](archive/spike/codemirror-poc06/artifacts/04-image.png) | 图片显示、尺寸、安全拒绝 |
+| [`05-code.png`](archive/spike/codemirror-poc06/artifacts/05-code.png) | 代码块语言标识与高亮 |
+| [`06-perf-1mb.png`](archive/spike/codemirror-poc06/artifacts/06-perf-1mb.png) | 1MB 文档 |
+| [`07-perf-tables.png`](archive/spike/codemirror-poc06/artifacts/07-perf-tables.png) | 200 个表格 |
+| [`08-perf-images.png`](archive/spike/codemirror-poc06/artifacts/08-perf-images.png) | 500 个图片引用 |
+| [`09-dpi-100/125/150/200.png`](archive/spike/codemirror-poc06/artifacts) | DPI 截图（200% 为空白，见下） |
+| [`09-dpi-200-os.png`](archive/spike/codemirror-poc06/artifacts/09-dpi-200-os.png) | 200% 系统级截图 |
+| [`10-interaction.png`](archive/spike/codemirror-poc06/artifacts/10-interaction.png) | 行内渲染与交互页 |
+| [`11-image-drop.png`](archive/spike/codemirror-poc06/artifacts/11-image-drop.png) | 拖放导入后 |
+| [`12-code-edit.png`](archive/spike/codemirror-poc06/artifacts/12-code-edit.png) | 代码块内编辑 |
 
 机器可读证据：`core-drive.json`、`interaction-drive.json`、`perf-drive.json`、`extra-drive.json`、`code-edit-drive.json`。
 

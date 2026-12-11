@@ -1,11 +1,10 @@
 import { StateField, type EditorState, type Range } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { scanMarkdownMath } from "./math-syntax";
-import { renderMath } from "./math-render";
+import { mathRendererReady, renderMath, renderMathAsync } from "./math-render";
 import { renderMermaidDiagram } from "./diagram-render";
 import { quicknoteMarkdownParser } from "./markdown-extensions";
 import { flushActiveTableEdit } from "./table-widget";
-import "katex/dist/katex.min.css";
 import "./structured-preview.css";
 
 type PreviewRange = {
@@ -190,12 +189,28 @@ class PreviewWidget extends WidgetType {
         view.requestMeasure();
       });
     } else {
-      const html = renderMath(range.source, !inline);
-      if (html === null) {
-        this.showProblem(body, "公式无法渲染");
-      } else {
-        body.innerHTML = html;
-      }
+      body.textContent = range.source;
+      const showMath = (html: string | null) => {
+        body.textContent = "";
+        if (html === null) this.showProblem(body, "公式无法渲染");
+        else body.innerHTML = html;
+      };
+      if (mathRendererReady()) showMath(renderMath(range.source, !inline));
+      else
+        void renderMathAsync(range.source, !inline).then((html) => {
+          if (
+            !root.isConnected ||
+            !previewSources(view.state)[inline ? "inline" : "blocks"].some(
+              (candidate) =>
+                candidate.from === range.from &&
+                candidate.to === range.to &&
+                candidate.source === range.source,
+            )
+          )
+            return;
+          showMath(html);
+          view.requestMeasure();
+        });
     }
     return root;
   }

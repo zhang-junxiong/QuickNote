@@ -90,3 +90,14 @@ jobs:
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test --locked
+
+      # Local Windows accounts may lack CreateSymbolicLink privilege. Keep this
+      # guard mandatory on the hosted Windows runner rather than silently skipping it.
+      - name: Windows file symlink guard
+        working-directory: src-tauri
+        run: |
+          $symlinkTestName = 'services::screenshot_cache::tests::linked_cache_file_is_not_read_or_replaced'
+          $listedTests = cargo test --locked --lib -- --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($listedTests -notcontains ($symlinkTestName + ': test')) { throw 'Required symlink test was not found' }
+          cargo test --locked --lib $symlinkTestName -- --ignored --exact --nocapture
