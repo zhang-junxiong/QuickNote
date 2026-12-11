@@ -49,6 +49,27 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Hosted Windows can expose TEMP via an 8.3 alias (RUNNER~1). Ordinary
+      # fixtures need a real path; explicit alias/junction rejection tests remain.
+      - name: Prepare canonical test temporary directory
+        run: |
+          @'
+          import os
+          import tempfile
+          from pathlib import Path
+          original = Path(tempfile.gettempdir())
+          target = Path(os.environ['RUNNER_TEMP']) / 'quicknote-tests'
+          target.mkdir(parents=True, exist_ok=True)
+          resolved = target.resolve(strict=True)
+          print(f'Default temporary directory: {original}')
+          print(f'Default resolved directory: {original.resolve(strict=True)}')
+          print(f'Test temporary directory: {resolved}')
+          assert resolved.is_dir() and resolved == resolved.resolve(strict=True)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+              output.write(f'TEMP={resolved}\nTMP={resolved}\n')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Install Rust toolchain
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt --component clippy
 
