@@ -79,12 +79,15 @@ function breakProse(separator: string, listParagraphsOnly = false): Command {
     const tree = syntaxTree(state);
     const breaks = new Map<number, string>();
     for (const range of state.selection.ranges) {
+      const line = state.doc.lineAt(range.from);
+      // Pasted or handwritten Chinese enumeration stays compact without changing its text.
+      const lineBreak = /^[ \t]*\d+、/.test(line.text) ? "\n" : separator;
       for (const side of [1, -1] as const) {
         let node = tree.resolveInner(range.from, side);
         while (node.parent && node.name !== "Paragraph") node = node.parent;
         if (node.name !== "Paragraph" || range.to > node.to) continue;
         if (!listParagraphsOnly && node.parent?.name === "Document") {
-          breaks.set(range.from, separator);
+          breaks.set(range.from, lineBreak);
           break;
         }
         // Enter in a separate paragraph within an item must keep its content
@@ -96,7 +99,7 @@ function breakProse(separator: string, listParagraphsOnly = false): Command {
         ) {
           const indent = state.sliceDoc(first.from, node.from);
           if (/^[ \t]+$/.test(indent)) {
-            breaks.set(range.from, separator + indent);
+            breaks.set(range.from, lineBreak + indent);
             break;
           }
         }
