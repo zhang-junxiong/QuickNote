@@ -2,7 +2,7 @@
 
 本项目从 M1 起记录用户可见变化与里程碑交付。技术验证阶段（Phase 0 / 0.5 / 0.6）的详细证据见 `docs/TECH_SPIKE_REPORT.md`、`docs/TECH_SPIKE_PHASE_05_REPORT.md`、`docs/TECH_SPIKE_PHASE_06_REPORT.md`。
 
-## [Unreleased]
+## [0.1.29] - 2026-12-11
 
 - 公式渲染、导出界面与对照阅读按需加载，保留离线使用；修复首次脚注公式导出与冷态表格公式复制的边界。
 - 大文档字数统计使用独立的纯文本解析依赖，修复生产 Worker 中的 DOM 引用错误，减少 Worker 资源体积。
