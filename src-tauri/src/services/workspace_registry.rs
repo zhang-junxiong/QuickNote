@@ -1657,10 +1657,14 @@ mod tests {
         let record = registry.add(&root).expect("注册");
         let preview = registry.delete_preview(&record.id).expect("预览");
         assert!(!preview.can_delete);
-        assert!(preview
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("删除预览不完整")));
+        assert!(
+            preview
+                .warnings
+                .iter()
+                .any(|warning| warning == "目录包含链接条目，删除预览无法核实完整范围：link.md"),
+            "链接应触发范围阻断，实际警告：{:?}",
+            preview.warnings
+        );
         assert!(registry
             .delete_permanently(&record.id, &preview.root, &preview.delete_token, true)
             .is_err());
