@@ -1,6 +1,6 @@
 # QuickNote 应用内更新
 
-在主窗口「设置 → 软件更新」点击「检查更新」。发现新版本时，页面显示版本和更新说明。用户确认后，QuickNote 下载 Windows x64 NSIS 安装包、验证更新签名及签名绑定的版本，再协调主窗口、快记与外部文档窗口保存。全部窗口确认可退出后，启动安装器。
+在主窗口「设置 → 更新与关于」点击「检查更新」。发现新版本时，页面显示版本和更新说明。用户确认后，QuickNote 下载 Windows x64 NSIS 安装包、验证更新签名及签名绑定的版本，再协调主窗口、快记与外部文档窗口保存。全部窗口确认可退出后，启动安装器。
 
 普通本地构建保留这个入口，页面显示「未配置更新渠道」。启用更新的发行包需内置维护者的公钥和固定 HTTPS 清单地址。用户首次从现有版本迁移时，需要手动安装一次启用了更新渠道的版本。后续构建保持同一签名公钥和清单地址，版本号递增。
 
@@ -8,7 +8,7 @@
 
 1. 维护者在本机安全目录保存更新签名密钥，备份私钥和密码。首次可用 Tauri 签名工具生成。公钥可以随客户端分发。
 2. 启动本地构建会话，为 Tauri 注入私钥的文件路径和密码。使用工具或安全存储向当前进程提供密码。
-3. 默认频道使用公开的 [QuickNote-Releases](https://github.com/zhang-junxiong/QuickNote-Releases)，发行标签采用 `v<version>`。源码仍在私有仓库。使用其他试验频道时，可用 `-ManifestUrl` 和 `-AssetBaseUrl` 指定无需登录的 HTTPS 地址。
+3. 默认频道使用公开的 [QuickNote-Releases](https://github.com/zhang-junxiong/QuickNote-Releases)，发行标签采用 `v<version>`。[源码仓库](https://github.com/zhang-junxiong/QuickNote) 与安装包分开维护。使用其他试验频道时，可用 `-ManifestUrl` 和 `-AssetBaseUrl` 指定无需登录的 HTTPS 地址。
 4. 从仓库根目录在 Windows x64 上运行构建脚本。
 
 ```powershell
