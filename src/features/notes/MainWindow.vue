@@ -10,6 +10,7 @@ import { useOpenFilesStore } from "@/stores/open-files";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { useToastStore } from "@/stores/toast";
 import AppIcon from "@/components/ui/AppIcon.vue";
+import ActionMenu from "@/components/ui/ActionMenu.vue";
 import VaultDialog from "@/features/vault/VaultDialog.vue";
 import EditorPane from "@/features/editor/EditorPane.vue";
 import WritingStatisticsButton from "@/features/editor/WritingStatisticsButton.vue";
@@ -800,7 +801,7 @@ function createNote() {
   noteList.value?.promptCreate();
 }
 
-async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
+async function openWorkspaceTool(path: "/wiki" | "/ai") {
   if (!finishTableEdit()) return;
   if (!(await session.flushUntilClean())) {
     toast.error(session.saveError?.message ?? "请先保存当前笔记");
@@ -848,7 +849,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
       <div class="topbar-spacer" />
 
       <button
-        class="icon-btn"
+        class="btn btn-ghost quick-open-trigger"
         type="button"
         :disabled="!workspace.configured || switchingWorkspace || openingFolder"
         aria-label="快速打开笔记"
@@ -856,21 +857,22 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
         @click="openQuickOpen"
       >
         <AppIcon name="search" />
+        <span>快速打开</span>
+        <kbd>Ctrl+P</kbd>
       </button>
-      <button
-        class="btn"
-        type="button"
-        :disabled="!session.path"
-        :aria-pressed="revealOutline"
-        title="文档大纲（Ctrl+Shift+1）"
-        @mousedown.left.prevent
-        @click="toggleOutline"
+      <ActionMenu
+        label="工具"
+        :disabled="switchingWorkspace || openingFolder || session.exitLocked"
       >
-        大纲
-      </button>
-
+        <button type="button" role="menuitem" title="打开 Wiki" @click="openWorkspaceTool('/wiki')">
+          <AppIcon name="file" :size="15" />Wiki 知识库
+        </button>
+        <button type="button" role="menuitem" title="打开 AI" @click="openWorkspaceTool('/ai')">
+          <AppIcon name="sparkles" :size="15" />AI 助手
+        </button>
+      </ActionMenu>
       <button
-        class="btn"
+        class="btn btn-primary create-note"
         :disabled="!workspace.configured || switchingWorkspace || openingFolder"
         title="新建 Markdown 笔记"
         @click="createNote"
@@ -878,11 +880,6 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
         <AppIcon name="plus" />
         新建
       </button>
-      <button class="btn" title="打开 Wiki" @click="openWorkspaceTool('/wiki')">
-        <AppIcon name="file" />
-        Wiki
-      </button>
-      <button class="btn" title="打开 AI" @click="openWorkspaceTool('/ai')">AI</button>
     </header>
 
     <div v-if="visibleWorkspaceError" class="app-error">
@@ -994,6 +991,8 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
       <EditorPane
         id="note-editor"
         ref="editorPane"
+        :outline-open="revealOutline"
+        @toggle-outline="toggleOutline"
         :track-outline="
           outlineDocumentKey !== null &&
           (compactLayout ? visibleCompactPane === 'editor' : revealOutline)
@@ -1009,7 +1008,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
         {{ workspace.configured ? "工作区已连接" : "未配置工作区" }}
       </span>
       <span class="status-item status-note-count">{{ workspace.notes.length }} 篇笔记</span>
-      <span v-if="session.path" class="status-item">
+      <span v-if="session.path" class="status-item save-badge">
         <span class="save-dot" :class="session.saveState" />
         {{ saveLabel }}
       </span>
@@ -1019,12 +1018,14 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
         v-model="session.writingStatisticsMetric"
         :statistics="writingStatistics"
       />
-      <span v-if="workspace.selectedPath" class="status-item mono status-path">
+      <span
+        v-if="workspace.selectedPath"
+        class="status-item mono status-path"
+        :title="workspace.selectedPath"
+      >
         {{ workspace.selectedPath }}
       </span>
       <span class="status-spacer" />
-      <span class="status-item status-secondary">GitHub / Gitee 手动同步</span>
-      <span class="status-item status-secondary mono">{{ app.quickCaptureShortcut }}</span>
       <WindowZoomIndicator />
       <span class="status-item">v{{ app.version }}</span>
     </footer>
@@ -1112,8 +1113,35 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
 }
 
 .note-list-toggle[aria-expanded="true"] {
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
+  color: var(--color-text);
+}
+
+.note-list-toggle {
+  color: var(--color-text-muted);
+  padding-inline: 7px;
+}
+
+.quick-open-trigger {
+  padding: 5px 9px;
+  color: var(--color-text-muted);
+  background: var(--color-surface-muted);
+  min-width: clamp(150px, 16vw, 238px);
+}
+
+.quick-open-trigger kbd {
+  margin-left: auto;
+  font-size: 11px;
+  font-family: var(--font-ui);
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.create-note {
+  min-height: 32px;
+  padding: 5px 12px;
 }
 
 .app-error {
@@ -1322,8 +1350,15 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
     scrollbar-width: thin;
   }
 
-  .topbar-spacer {
+  .quick-open-trigger span,
+  .quick-open-trigger kbd {
     display: none;
+  }
+
+  .quick-open-trigger {
+    min-width: 30px;
+    padding-inline: 7px;
+    background: transparent;
   }
 
   .statusbar {
@@ -1331,7 +1366,6 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
     white-space: nowrap;
   }
 
-  .status-secondary,
   .status-path {
     display: none;
   }
@@ -1343,25 +1377,6 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
   .compact-layout :deep(.sidebar-section),
   .compact-layout :deep(.document-outline) {
     flex: 1 0 auto;
-  }
-
-  .compact-layout :deep(.editor-toolbar) {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: thin;
-  }
-
-  .compact-layout :deep(.editor-toolbar > *) {
-    flex-shrink: 0;
-  }
-}
-
-@media (max-width: 700px) and (min-height: 341px) {
-  .topbar {
-    height: auto;
-    min-height: 40px;
-    flex-wrap: wrap;
-    padding-block: var(--space-1);
   }
 }
 
@@ -1379,14 +1394,6 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
 
   .statusbar {
     height: 22px;
-  }
-
-  .compact-layout :deep(.editor-header) {
-    padding-block: 4px;
-  }
-
-  .compact-layout :deep(.editor-title-block .mono) {
-    display: none;
   }
 }
 </style>

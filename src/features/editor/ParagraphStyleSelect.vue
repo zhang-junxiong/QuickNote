@@ -12,7 +12,7 @@ function choose(event: Event) {
 </script>
 
 <template>
-  <label class="paragraph-style">
+  <label class="paragraph-style" :title="current?.label ?? '段落样式'">
     <span aria-hidden="true">{{ current?.label ?? "段落样式" }} ▾</span>
     <select
       aria-label="段落样式"

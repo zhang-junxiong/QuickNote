@@ -55,8 +55,19 @@ async function search(term, filename, note, expectedImage) {
   await until(
     () =>
       js(() => {
+        const actions = document.querySelector('button[aria-label="列表操作"]');
+        if (!actions || actions.disabled || !actions.getClientRects().length) return false;
+        if (actions.getAttribute("aria-expanded") !== "true") actions.click();
+        return true;
+      }),
+    "open note list actions",
+  );
+  await until(
+    () =>
+      js(() => {
         const b = [...document.querySelectorAll("button")].find(
-          (e) => e.textContent.trim() === "搜索截图文字" && !e.disabled,
+          (e) =>
+            e.textContent.trim() === "搜索截图文字" && !e.disabled && e.getClientRects().length,
         );
         if (!b) return false;
         b.click();

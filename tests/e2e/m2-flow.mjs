@@ -249,7 +249,8 @@ const trashTarget = await invoke("note_create", {
   content: "# 回收站测试\n",
 });
 await invoke("note_trash", { relativePath: trashTarget.value.relativePath });
-await page.locator(".sidebar-nav button", { hasText: "回收站" }).click();
+await page.locator(".sidebar-nav").getByRole("button", { name: "更多", exact: true }).click();
+await page.getByRole("menuitem", { name: /^回收站/ }).click();
 await page.waitForSelector(".trash-item");
 const trashText = await page.locator(".trash-item").first().innerText();
 await page.locator(".trash-item .btn").first().click();

@@ -7,6 +7,7 @@ import { noteService } from "@/services/note.service";
 import { rebaseNoteLinks } from "./markdown/rebase-note-links";
 
 const props = defineProps<{
+  menuItem?: boolean;
   path: string;
   workspaceId: string;
   workspaceRoot: string;
@@ -43,7 +44,15 @@ function close() {
   if (saving.value) return;
   ++request;
   visible.value = false;
-  void nextTick(() => trigger.value?.focus());
+  void nextTick(() => {
+    const button = trigger.value;
+    if (props.menuItem)
+      button
+        ?.closest(".action-menu")
+        ?.querySelector<HTMLButtonElement>(".action-menu-trigger")
+        ?.focus();
+    else button?.focus();
+  });
 }
 onBeforeUnmount(() => {
   ++request;
@@ -157,6 +166,7 @@ async function restore() {
 <template>
   <button
     ref="trigger"
+    :role="menuItem ? 'menuitem' : undefined"
     class="btn btn-ghost"
     type="button"
     title="查看这篇笔记的本机历史版本"

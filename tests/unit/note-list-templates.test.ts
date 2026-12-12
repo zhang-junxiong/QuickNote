@@ -12,6 +12,7 @@ const customPath = "自定义模板.md";
 const created = vi.fn();
 const opened = vi.fn();
 let app: App;
+let list: InstanceType<typeof NoteListPane>;
 let workspace: ReturnType<typeof useWorkspaceStore>;
 let session: ReturnType<typeof useNoteSessionStore>;
 let diskTemplate: string;
@@ -50,7 +51,7 @@ beforeEach(() => {
   app = createApp(NoteListPane, { onCreatedFromTemplate: created, onOpenedNote: opened }).use(
     pinia,
   );
-  app.mount(host);
+  list = app.mount(host) as InstanceType<typeof NoteListPane>;
 });
 
 afterEach(() => {
@@ -75,8 +76,7 @@ function preview() {
 }
 
 async function show() {
-  document.querySelector<HTMLButtonElement>('button[title="新建笔记"]')!.click();
-  await nextTick();
+  await list.promptCreate();
   const title = form().querySelector("input")!;
   title.value = "测试会议";
   title.dispatchEvent(new Event("input", { bubbles: true }));

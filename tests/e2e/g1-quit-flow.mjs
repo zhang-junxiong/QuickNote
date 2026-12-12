@@ -67,7 +67,7 @@ try {
 
   // 对话框在 body 下，旧版仅冻结 #app 会让它在全局退出期间仍可提交。
   await main.goto(`${base.href}#/`);
-  await main.getByRole("button", { name: "新建笔记", exact: true }).click();
+  await main.locator('.topbar button[title="新建 Markdown 笔记"]').click();
   const dialog = main.locator('[role="dialog"][aria-label="新建笔记"]');
   const title = "退出等待期间的笔记";
   const note = path.join(workspace, "Inbox", `${title}.md`);

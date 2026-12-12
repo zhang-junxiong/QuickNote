@@ -6,6 +6,7 @@ import DocumentTabs from "./DocumentTabs.vue";
 import { useEditorDocumentTabs } from "./use-editor-document-tabs";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
+import ActionMenu from "@/components/ui/ActionMenu.vue";
 import DocumentExportDialog from "@/features/export/LazyDocumentExportDialog.vue";
 import type { ExportNoteSnapshot } from "@/features/export/export-note";
 import {
@@ -69,8 +70,9 @@ import { handleLocalImageShortcut, useEditorAssets } from "./use-editor-assets";
 import type { EditorWritingView } from "./writing-view";
 import type { WritingStatisticsSnapshot } from "./writing-statistics";
 
-const props = defineProps<{ trackOutline?: boolean }>();
+const props = defineProps<{ trackOutline?: boolean; outlineOpen?: boolean }>();
 const emit = defineEmits<{
+  "toggle-outline": [];
   statistics: [snapshot: WritingStatisticsSnapshot, documentKey: string];
   outlinePosition: [
     reading: {
@@ -259,38 +261,6 @@ function canInsertFile() {
 const title = computed(() => {
   if (!session.path) return "未选择笔记";
   return workspace.selectedSummary?.title ?? session.title;
-});
-
-const saveLabel = computed(() => {
-  switch (session.saveState) {
-    case "dirty":
-      return "未保存";
-    case "saving":
-      return "正在保存…";
-    case "saved":
-      return "已保存";
-    case "error":
-      return "保存失败";
-    case "conflict":
-      return "保存已暂停";
-    default:
-      return "只读";
-  }
-});
-
-const saveTone = computed(() => {
-  switch (session.saveState) {
-    case "saved":
-      return "ok";
-    case "error":
-    case "conflict":
-      return "danger";
-    case "dirty":
-    case "saving":
-      return "pending";
-    default:
-      return "";
-  }
 });
 
 const pinned = computed(() => workspace.selectedSummary?.pinned === true);
@@ -1489,84 +1459,68 @@ onBeforeUnmount(() => {
       @activate="activateTab"
       @close="closeTab"
       @reopen="reopenClosedTab"
-    />
-    <header class="editor-header">
-      <div class="editor-title-block">
-        <div class="editor-title-row">
-          <h2>{{ title }}</h2>
-          <button
-            v-if="workspace.selectedPath"
-            class="pin-toggle"
-            :class="{ active: pinned }"
-            type="button"
-            :title="pinned ? '取消置顶' : '置顶笔记'"
-            @click="togglePin"
-          >
-            ★
-          </button>
-        </div>
-        <p v-if="workspace.selectedPath" class="muted mono">
-          {{ workspace.selectedPath }}
-        </p>
-        <p v-else class="muted">从文件夹树或笔记列表打开一篇笔记</p>
-      </div>
-      <div class="editor-header-actions">
-        <BacklinksButton
-          v-if="
-            session.path &&
-            session.workspaceId === workspace.currentWorkspaceId &&
-            session.workspaceRoot === workspace.root &&
-            !session.loading
-          "
-          :key="'backlinks:' + editorDocumentKey"
-          :path="session.path"
-        />
-        <NoteHistory
-          v-if="
-            session.path &&
-            session.workspaceId &&
-            session.workspaceRoot &&
-            session.workspaceId === workspace.currentWorkspaceId &&
-            session.workspaceRoot === workspace.root &&
-            !session.loading &&
-            !session.exitLocked &&
-            !session.moveLocked
-          "
-          :key="editorDocumentKey"
-          :path="session.path"
-          :workspace-id="session.workspaceId"
-          :workspace-root="session.workspaceRoot"
-          :current="session.content"
-          :prepare="commitTableInput"
-          @restored="workspace.refreshNotes()"
-        />
-        <span v-if="workspace.selectedPath" class="save-badge" :class="saveTone">
-          <span class="save-dot" />
-          {{ saveLabel }}
-        </span>
+    >
+      <template v-if="session.path && !session.loading">
         <button
-          v-if="workspace.selectedPath"
-          class="btn btn-ghost"
+          class="icon-btn save-action"
           type="button"
           title="保存（Ctrl+S）"
+          aria-label="保存"
+          :disabled="session.exitLocked || tabEditingLocked"
+          @mousedown.left.prevent
           @click="saveNow"
         >
-          保存
+          <AppIcon name="save" :size="16" />
         </button>
-        <button
-          v-if="session.path && !session.loading"
-          class="btn btn-ghost"
-          type="button"
-          title="另存为（Ctrl+Shift+S）"
-          :disabled="session.exitLocked"
-          @click="openSaveAs"
+        <ActionMenu
+          :key="editorDocumentKey"
+          label="文档"
+          :disabled="session.exitLocked || tabEditingLocked"
         >
-          另存为
-        </button>
-      </div>
-    </header>
+          <div class="document-location" :title="session.path">{{ session.path }}</div>
+          <hr />
+          <button type="button" role="menuitem" title="另存为（Ctrl+Shift+S）" @click="openSaveAs">
+            另存为<kbd aria-hidden="true">Ctrl+Shift+S</kbd>
+          </button>
+          <button v-if="workspace.selectedPath" type="button" role="menuitem" @click="togglePin">
+            {{ pinned ? "取消置顶" : "置顶笔记" }}
+          </button>
+          <BacklinksButton
+            v-if="
+              session.workspaceId === workspace.currentWorkspaceId &&
+              session.workspaceRoot === workspace.root
+            "
+            :path="session.path"
+            menu-item
+          />
+          <NoteHistory
+            v-if="
+              session.workspaceId &&
+              session.workspaceRoot &&
+              session.workspaceId === workspace.currentWorkspaceId &&
+              session.workspaceRoot === workspace.root &&
+              !session.moveLocked &&
+              !session.exitLocked
+            "
+            menu-item
+            :path="session.path"
+            :workspace-id="session.workspaceId"
+            :workspace-root="session.workspaceRoot"
+            :current="session.content"
+            :prepare="commitTableInput"
+            @restored="workspace.refreshNotes()"
+          />
+          <hr />
+          <button type="button" role="menuitem" @click="openDocumentExport()">导出</button>
+          <button type="button" role="menuitem" @click="openDocumentExport('print')">
+            打印<kbd aria-hidden="true">{{ documentPrintShortcut }}</kbd>
+          </button>
+        </ActionMenu>
+      </template>
+    </DocumentTabs>
 
     <div
+      v-if="session.path || referenceOpen"
       class="editor-toolbar"
       aria-label="编辑器工具栏"
       @focusin="rememberToolbarFocus"
@@ -1600,6 +1554,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           :class="{ active: mode === 'inline' }"
+          :aria-pressed="mode === 'inline'"
           title="行内渲染（Ctrl+/ 切换）"
           @mousedown.left.prevent
           @click="setMode('inline')"
@@ -1609,6 +1564,7 @@ onBeforeUnmount(() => {
         <button
           type="button"
           :class="{ active: mode === 'source' }"
+          :aria-pressed="mode === 'source'"
           title="显示 Markdown 源码（Ctrl+/ 切换）"
           @mousedown.left.prevent
           @click="setMode('source')"
@@ -1627,123 +1583,107 @@ onBeforeUnmount(() => {
         "
         @choose="editor?.setParagraphStyle($event)"
       />
-      <button
-        class="btn btn-ghost toolbar-action"
-        type="button"
-        :disabled="!linkPicker"
-        title="插入链接（Ctrl+K）"
-        @mousedown.left.prevent
-        @click="editor?.insertLinkFromToolbar()"
-      >
-        插入链接
-      </button>
-      <button
-        class="btn btn-ghost toolbar-action"
-        type="button"
-        :disabled="!session.path || session.loading || session.exitLocked"
-        :title="`插入表格或调整当前表格尺寸（${getEditorFormatShortcut('table', app.editorFormatShortcuts)}）`"
-        @mousedown.left.prevent
-        @click="editor?.insertTableFromToolbar()"
-      >
-        插入表格
-      </button>
-      <button
-        class="btn btn-ghost toolbar-action"
-        type="button"
-        :disabled="!workspace.selectedPath"
-        title="粘贴剪贴板图片"
-        @click="insertClipboardImage"
-      >
-        粘贴图片
-      </button>
-      <button
-        class="btn btn-ghost toolbar-action"
-        type="button"
-        :disabled="!session.path || session.loading || session.exitLocked || pickingImage"
-        title="插入本地图片（Ctrl+Shift+I）"
-        @mousedown.prevent
-        @click="pickLocalImages"
-      >
-        插入图片
-      </button>
-      <button
-        v-if="session.path && !session.loading"
-        class="btn btn-ghost toolbar-action"
-        type="button"
-        title="编辑命令（Ctrl+Shift+P）"
-        @mousedown.left.prevent
-        @click="editor?.showCommandPalette(true)"
-      >
-        编辑命令
-      </button>
-      <button
-        v-if="session.path && !session.loading"
-        class="btn btn-ghost toolbar-action"
-        type="button"
-        title="编辑帮助（F1）"
-        @click="editor?.showHelp()"
-      >
-        编辑帮助
-      </button>
-      <button
-        v-if="session.path && !session.loading"
-        class="btn btn-ghost toolbar-action"
-        type="button"
-        :disabled="session.exitLocked"
-        @click="openDocumentExport()"
-      >
-        导出
-      </button>
-      <button
-        v-if="session.path && !session.loading"
-        class="btn btn-ghost toolbar-action"
-        type="button"
-        :disabled="session.exitLocked"
-        :title="`打印笔记（${documentPrintShortcut}）`"
-        @click="openDocumentExport('print')"
-      >
-        打印
-      </button>
-      <button
-        v-if="(session.path && !session.loading) || referenceOpen"
-        class="btn btn-ghost toolbar-action"
-        type="button"
-        :disabled="session.exitLocked"
-        :aria-pressed="referenceOpen"
-        :title="`对照阅读（${referenceSplitShortcut}）`"
-        @click="toggleReference"
-      >
-        对照阅读
-      </button>
-      <div
-        v-if="session.path && !session.loading"
-        class="mode-switch"
-        role="group"
-        aria-label="写作视图"
+      <span class="toolbar-divider" aria-hidden="true" />
+      <ActionMenu
+        :key="'insert:' + editorDocumentKey"
+        label="插入"
+        align="start"
+        :disabled="
+          !session.path ||
+          session.loading ||
+          session.exitLocked ||
+          session.moveLocked ||
+          tabEditingLocked
+        "
       >
         <button
           type="button"
-          :class="{ active: writingView.focus }"
-          :aria-pressed="writingView.focus"
-          :disabled="session.exitLocked"
-          title="专注模式（F8），淡化其他行"
-          @mousedown.prevent
+          role="menuitem"
+          :disabled="!linkPicker"
+          @click="editor?.insertLinkFromToolbar()"
+        >
+          插入链接<kbd aria-hidden="true">{{
+            getEditorFormatShortcut("link", app.editorFormatShortcuts)
+          }}</kbd>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          title="插入表格或调整当前表格尺寸"
+          @click="editor?.insertTableFromToolbar()"
+        >
+          插入表格<kbd aria-hidden="true">{{
+            getEditorFormatShortcut("table", app.editorFormatShortcuts)
+          }}</kbd>
+        </button>
+        <hr />
+        <button type="button" role="menuitem" :disabled="pickingImage" @click="pickLocalImages">
+          插入图片<kbd aria-hidden="true">Ctrl+Shift+I</kbd>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!workspace.selectedPath"
+          @click="insertClipboardImage"
+        >
+          粘贴图片
+        </button>
+      </ActionMenu>
+      <ActionMenu
+        label="视图"
+        align="start"
+        :active="outlineOpen || referenceOpen || writingView.focus || writingView.typewriter"
+        :disabled="session.exitLocked || session.loading || tabEditingLocked"
+      >
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          :aria-checked="!!outlineOpen"
+          :disabled="!session.path"
+          @click="emit('toggle-outline')"
+        >
+          文档大纲<kbd aria-hidden="true">Ctrl+Shift+1</kbd>
+        </button>
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          :aria-checked="referenceOpen"
+          @click="toggleReference"
+        >
+          对照阅读<kbd aria-hidden="true">{{ referenceSplitShortcut }}</kbd>
+        </button>
+        <hr />
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          :aria-checked="writingView.focus"
+          :disabled="!session.path"
           @click="toggleWritingView('focus')"
         >
-          专注
+          专注模式<kbd aria-hidden="true">F8</kbd>
         </button>
         <button
           type="button"
-          :class="{ active: writingView.typewriter }"
-          :aria-pressed="writingView.typewriter"
-          :disabled="session.exitLocked"
-          title="打字机模式（F9），让输入位置保持在视区中间"
-          @mousedown.prevent
+          role="menuitemcheckbox"
+          :aria-checked="writingView.typewriter"
+          :disabled="!session.path"
           @click="toggleWritingView('typewriter')"
         >
-          打字机
+          打字机模式<kbd aria-hidden="true">F9</kbd>
         </button>
-      </div>
+      </ActionMenu>
+      <ActionMenu
+        label="更多"
+        icon-only
+        :disabled="!session.path || session.loading || session.exitLocked || tabEditingLocked"
+      >
+        <button type="button" role="menuitem" @click="editor?.showCommandPalette(true)">
+          编辑命令<kbd aria-hidden="true">Ctrl+Shift+P</kbd>
+        </button>
+        <button type="button" role="menuitem" @click="editor?.showHelp()">
+          编辑帮助<kbd aria-hidden="true">F1</kbd>
+        </button>
+      </ActionMenu>
     </div>
 
     <div v-if="session.conflict" class="banner danger">
@@ -1919,6 +1859,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .editor-pane {
+  container: editor-pane / inline-size;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -1926,118 +1867,32 @@ onBeforeUnmount(() => {
   background: var(--color-surface);
 }
 
-.editor-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-4);
-  padding: var(--space-4) var(--space-5) var(--space-3);
-  border-bottom: 1px solid var(--color-border);
-}
-
-.editor-title-block {
-  flex: 1 1 12rem;
-  min-width: 0;
-}
-
-.editor-title-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.editor-title-block h2 {
-  margin: 0;
-  overflow: hidden;
-  font-size: 18px;
-  font-weight: 650;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pin-toggle {
-  border: 0;
-  background: transparent;
-  color: var(--color-border);
-  font-size: 17px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.pin-toggle.active,
-.pin-toggle:hover {
-  color: var(--color-accent);
-}
-
-.editor-title-block p {
-  margin: 4px 0 0;
-  overflow: hidden;
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.editor-header-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-2);
-  min-width: 0;
-  max-width: 100%;
-  white-space: nowrap;
-}
-
-.save-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
+.document-location {
+  max-width: min(280px, 70vw);
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
   color: var(--color-text-muted);
-  font-size: 11px;
-  white-space: nowrap;
+  font-size: 12px;
 }
-
-.save-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentcolor;
-  opacity: 0.6;
+.save-action {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
 }
-
-.save-badge.ok {
-  border-color: color-mix(in srgb, var(--color-success) 40%, transparent);
-  color: var(--color-success);
-}
-
-.save-badge.pending {
-  border-color: color-mix(in srgb, var(--color-warning) 40%, transparent);
-  color: var(--color-warning);
-}
-
-.save-badge.danger {
-  border-color: var(--color-danger-border);
-  color: var(--color-danger);
-}
-
 .editor-toolbar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px var(--space-5);
+  flex-shrink: 0;
+  gap: 5px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-muted);
+  background: var(--color-surface);
   white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
-
-.editor-toolbar .italic {
-  font-style: italic;
+.editor-toolbar > * {
+  flex-shrink: 0;
 }
 
 .reading-navigation {
@@ -2076,25 +1931,56 @@ onBeforeUnmount(() => {
   color: #ffffff;
 }
 
-.toolbar-action {
-  min-height: 28px;
-  padding: 4px 9px;
-  font-size: 12px;
-}
-
-.toolbar-btn {
-  width: auto;
-  min-width: 30px;
-  padding: 0 8px;
-  font-size: 12px;
-  white-space: nowrap;
-}
-
 .toolbar-divider {
   width: 1px;
   height: 18px;
   margin: 0 4px;
   background: var(--color-border);
+}
+
+@container editor-pane (max-width: 470px) {
+  .editor-toolbar {
+    gap: 2px;
+    padding-inline: 6px;
+  }
+  .toolbar-divider {
+    display: none;
+  }
+  .reading-navigation .icon-btn {
+    width: 22px;
+    padding: 0;
+  }
+  .mode-switch button {
+    padding-inline: 7px;
+  }
+  .editor-toolbar :deep(.action-menu-trigger) {
+    gap: 2px;
+    padding-inline: 5px;
+  }
+  .editor-toolbar :deep(.paragraph-style) {
+    flex: 0 1 auto;
+    min-width: 0;
+    padding-inline: 5px;
+  }
+  .editor-toolbar :deep(.paragraph-style span) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@container editor-pane (max-width: 343px) {
+  .editor-toolbar :deep(.action-menu-trigger .menu-caret) {
+    display: none;
+  }
+  .editor-toolbar :deep(.action-menu-trigger.icon-only) {
+    width: 24px;
+  }
+  .mode-switch button {
+    padding-inline: 4px;
+  }
+  .reading-navigation:has(button:disabled + button:disabled) {
+    display: none;
+  }
 }
 
 .banner {

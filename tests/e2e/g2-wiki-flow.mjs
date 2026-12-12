@@ -88,7 +88,8 @@ try {
 
   // 真机 UI 创建父 Wiki，子 Wiki 以同一 IPC 注册，两个都使用正常发布流程。
   await page.goto(new URL("/#/", page.url()).href);
-  await page.getByRole("button", { name: "Wiki", exact: true }).click();
+  await page.getByRole("button", { name: "工具", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Wiki 知识库", exact: true }).click();
   await page.getByRole("heading", { name: "Wiki", exact: true }).waitFor();
   await page.getByRole("button", { name: "新建 Wiki" }).click();
   const scope = page.getByRole("dialog", { name: "新建目录 Wiki" });
@@ -210,7 +211,8 @@ try {
   }
   pass("W2-01 Windows Wiki 中文检索、普通 Markdown 文件、从界面跳回原笔记");
 
-  await page.getByRole("button", { name: "Wiki", exact: true }).click();
+  await page.getByRole("button", { name: "工具", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Wiki 知识库", exact: true }).click();
   await page.locator(".wiki-browser button").filter({ hasText: /^资料/ }).first().click();
   await page.locator(".wiki-browser .wiki-list-item").filter({ hasText: "INDEX.md" }).click();
   const heldSource = path.join(fixture, "备存的原稿.md");

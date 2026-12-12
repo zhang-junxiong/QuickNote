@@ -192,12 +192,15 @@ try {
   await page.goto(notesRoute.href);
   await page.reload();
 
-  const aiButton = page.getByRole("button", { name: "AI", exact: true });
+  const openAi = async () => {
+    await page.getByRole("button", { name: "工具", exact: true }).click();
+    await page.getByRole("menuitem", { name: "AI 助手", exact: true }).click();
+  };
   const tab = (name) =>
     page.getByRole("navigation", { name: "AI 功能" }).getByRole("button", { name });
   const question = page.getByRole("textbox", { name: "问题或关键词" });
   const ask = page.getByRole("button", { name: "向 OpenAI 提问", exact: true });
-  await aiButton.click();
+  await openAi();
   await question.fill(query);
   assert.equal(await ask.isDisabled(), true);
   await tab("设置").click();
@@ -301,7 +304,7 @@ try {
   assert.deepEqual((await status()).settings.budget, expectedBudget);
   await page.goto(notesRoute.href);
   await page.reload();
-  await aiButton.click();
+  await openAi();
   await tab("设置").click();
   assert.equal(await singleExact.inputValue(), "0.061234");
   assert.equal(await dailyExact.inputValue(), "0.373517");
@@ -383,7 +386,7 @@ try {
   assert.deepEqual(remoteRequests, []);
   console.log("PASS A5-01 Windows 无 Wiki 两个入口、本地原稿检索零出网、合成问答引用可跳转原文");
 
-  await aiButton.click();
+  await openAi();
   await tab("设置").click();
   const clear = page.getByRole("button", { name: "清除全局 Key", exact: true });
   await enabled(clear);

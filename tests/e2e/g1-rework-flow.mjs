@@ -274,6 +274,7 @@ const importWindowReady = await waitFor(() => externalPages().length > 0, {
 const importPage = externalPages()[0] ?? null;
 record("外部窗口出现导入入口", importWindowReady && Boolean(importPage));
 if (importPage) {
+  await importPage.getByRole("button", { name: "导入到工作区" }).click();
   await importPage.waitForSelector(".external-workspace", { timeout: 15000 });
   const options = await importPage.locator(".external-workspace option").allInnerTexts();
   record("外部窗口可选择目标工作区", options.length >= 1, options);
@@ -289,7 +290,7 @@ if (importPage) {
   await importPage.locator(".external-parent").selectOption("Inbox/导入");
 
   // 提交前预览：取消不得写入任何文件。
-  await importPage.getByRole("button", { name: "导入到工作区" }).click();
+  await importPage.getByRole("button", { name: "预览导入" }).click();
   const previewVisible = await waitFor(
     async () => (await importPage.locator(".import-preview").count()) > 0,
     { label: "导入预览面板" },
@@ -325,6 +326,7 @@ if (importPage) {
   }
 
   await importPage.getByRole("button", { name: "导入到工作区" }).click();
+  await importPage.getByRole("button", { name: "预览导入" }).click();
   await waitFor(async () => (await importPage.locator(".import-preview").count()) > 0, {
     label: "再次打开导入预览",
   });
@@ -366,6 +368,7 @@ if (importPage) {
 
     // 同名再次导入：预览显示重名处理，确认后生成不覆盖的新文件。
     await importPage.getByRole("button", { name: "导入到工作区" }).click();
+    await importPage.getByRole("button", { name: "预览导入" }).click();
     const duplicatePreview = await waitFor(
       async () => (await importPage.locator(".import-preview").count()) > 0,
       { label: "重名导入预览" },
@@ -386,8 +389,9 @@ if (importPage) {
     record("重复导入重名时保留两个文件", duplicateImported);
 
     // 选择「工作区根目录」必须写入实际根目录，而不是默认 Inbox。
-    await importPage.locator(".external-parent").selectOption("");
     await importPage.getByRole("button", { name: "导入到工作区" }).click();
+    await importPage.locator(".external-parent").selectOption("");
+    await importPage.getByRole("button", { name: "预览导入" }).click();
     await waitFor(async () => (await importPage.locator(".import-preview").count()) > 0, {
       label: "根目录导入预览",
     });
@@ -418,10 +422,11 @@ if (importPage) {
       { label: "并发预览外部窗口" },
     );
     if (stalePage) {
+      await stalePage.getByRole("button", { name: "导入到工作区" }).click();
       await stalePage.waitForSelector(".external-workspace", { timeout: 15000 });
       await stalePage.locator(".external-workspace").selectOption(idA);
       await stalePage.locator(".external-parent").selectOption("Inbox/预览");
-      await stalePage.getByRole("button", { name: "导入到工作区" }).click();
+      await stalePage.getByRole("button", { name: "预览导入" }).click();
       await waitFor(
         async () => (await stalePage.locator(".import-preview").count()) > 0,
         { label: "并发预览面板" },
@@ -446,6 +451,7 @@ if (importPage) {
       await stalePage.locator(".import-preview").getByRole("button", { name: "取消" }).click();
       fs.unlinkSync(staleTarget);
       await stalePage.getByRole("button", { name: "导入到工作区" }).click();
+      await stalePage.getByRole("button", { name: "预览导入" }).click();
       await waitFor(
         async () => (await stalePage.locator(".import-preview").count()) > 0,
         { label: "重新预览" },
@@ -469,10 +475,11 @@ if (importPage) {
       { label: "附件失败外部窗口" },
     );
     if (failurePage) {
+      await failurePage.getByRole("button", { name: "导入到工作区" }).click();
       await failurePage.waitForSelector(".external-workspace", { timeout: 15000 });
       await failurePage.locator(".external-workspace").selectOption(idB);
       await failurePage.locator(".external-parent").selectOption("");
-      await failurePage.getByRole("button", { name: "导入到工作区" }).click();
+      await failurePage.getByRole("button", { name: "预览导入" }).click();
       await waitFor(
         async () => (await failurePage.locator(".import-preview").count()) > 0,
         { label: "附件失败预览" },
@@ -499,6 +506,7 @@ if (importPage) {
       await failurePage.locator(".import-preview").getByRole("button", { name: "取消" }).click();
       fs.unlinkSync(path.join(workspaceB, "assets", "imported"));
       await failurePage.getByRole("button", { name: "导入到工作区" }).click();
+      await failurePage.getByRole("button", { name: "预览导入" }).click();
       await waitFor(
         async () => (await failurePage.locator(".import-preview").count()) > 0,
         { label: "修复后重新预览" },

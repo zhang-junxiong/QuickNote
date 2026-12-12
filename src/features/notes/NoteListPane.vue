@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import ActionMenu from "@/components/ui/ActionMenu.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
@@ -913,36 +914,47 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
         >
           {{ emptyTrashBusy ? "处理中…" : "清空回收站" }}
         </button>
-        <button
-          v-if="
-            workspace.configured && !['trash', 'recovery', 'search'].includes(workspace.viewMode)
-          "
-          type="button"
-          class="icon-btn"
-          title="批量移动笔记"
-          aria-label="批量移动笔记"
-          :aria-pressed="selectingNotes"
-          @click="selectingNotes ? stopSelecting() : (selectingNotes = true)"
+        <ActionMenu
+          v-if="workspace.configured"
+          :key="`${workspace.currentWorkspaceId}:${workspace.root}`"
+          label="列表操作"
+          icon-only
+          :disabled="session.exitLocked"
         >
-          <AppIcon name="check" />
-        </button>
-        <button
-          class="icon-btn"
-          :disabled="!workspace.configured || workspace.notesLoading"
-          title="刷新工作区"
-          @click="refresh"
-        >
-          <AppIcon name="refresh" />
-        </button>
-        <button
-          v-if="workspace.viewMode !== 'trash'"
-          class="icon-btn"
-          :disabled="!workspace.configured"
-          title="新建笔记"
-          @click="promptCreate"
-        >
-          <AppIcon name="plus" />
-        </button>
+          <button role="menuitem" type="button" :disabled="workspace.notesLoading" @click="refresh">
+            <AppIcon name="refresh" :size="15" />刷新工作区
+          </button>
+          <button
+            v-if="!['trash', 'recovery', 'search'].includes(workspace.viewMode)"
+            type="button"
+            role="menuitem"
+            :disabled="!selectingNotes && workspace.visibleNotes.length === 0"
+            @click="selectingNotes ? stopSelecting() : (selectingNotes = true)"
+          >
+            <AppIcon name="check" :size="15" />{{
+              selectingNotes ? "取消批量移动" : "批量移动笔记"
+            }}
+          </button>
+          <hr v-if="canSearchScreenshots" />
+          <button
+            v-if="canSearchScreenshots"
+            role="menuitem"
+            type="button"
+            :disabled="session.exitLocked"
+            @click="screenshotOpen = true"
+          >
+            <AppIcon name="search" :size="15" />搜索截图文字
+          </button>
+          <button
+            v-if="workspace.viewMode === 'search' && !invalidSearch"
+            role="menuitem"
+            type="button"
+            :disabled="rebuilding"
+            @click="rebuildIndex"
+          >
+            <AppIcon name="list" :size="15" />{{ rebuilding ? "重建中…" : "重建搜索索引" }}
+          </button>
+        </ActionMenu>
       </div>
     </header>
 
@@ -995,29 +1007,16 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
       </div>
     </div>
 
-    <div v-if="canSearchScreenshots" class="index-row">
-      <button
-        class="link-btn"
-        type="button"
-        :disabled="session.exitLocked"
-        @click="screenshotOpen = true"
-      >
-        搜索截图文字
-      </button>
-      <ScreenshotSearch
-        v-if="screenshotOpen && workspace.currentWorkspaceId && workspace.root"
-        :workspace-id="workspace.currentWorkspaceId"
-        :root="workspace.root"
-        :initial-query="searchInput"
-        @open="openScreenshot"
-        @close="screenshotOpen = false"
-      />
-    </div>
-    <div v-if="workspace.viewMode === 'search' && !invalidSearch" class="index-row">
-      <button class="link-btn" type="button" :disabled="rebuilding" @click="rebuildIndex">
-        {{ rebuilding ? "重建中…" : "重建搜索索引" }}
-      </button>
-    </div>
+    <ScreenshotSearch
+      v-if="
+        canSearchScreenshots && screenshotOpen && workspace.currentWorkspaceId && workspace.root
+      "
+      :workspace-id="workspace.currentWorkspaceId"
+      :root="workspace.root"
+      :initial-query="searchInput"
+      @open="openScreenshot"
+      @close="screenshotOpen = false"
+    />
 
     <div v-if="!workspace.configured" class="pane-empty">
       <AppIcon name="folder" class="empty-icon" />
@@ -1401,11 +1400,10 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
 
 .pane-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-4) var(--space-4) var(--space-3);
-  border-bottom: 1px solid var(--color-border);
+  padding: var(--space-3) var(--space-3) 0 var(--space-4);
 }
 
 .pane-title {
@@ -1427,6 +1425,7 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
 
 .pane-actions {
   display: flex;
+  align-items: center;
   flex-shrink: 0;
   gap: 4px;
 }
@@ -1492,25 +1491,6 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
 .search-option[aria-pressed="true"] {
   border-color: var(--color-accent);
   background: var(--color-accent-soft);
-  color: var(--color-accent);
-}
-
-.index-row {
-  display: flex;
-  justify-content: flex-end;
-  margin: -6px var(--space-3) var(--space-2);
-}
-
-.link-btn {
-  border: 0;
-  background: transparent;
-  color: var(--color-text-muted);
-  font-size: 12px;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.link-btn:hover:not(:disabled) {
   color: var(--color-accent);
 }
 

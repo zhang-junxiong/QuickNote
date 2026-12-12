@@ -11,7 +11,9 @@ import {
   watch,
 } from "vue";
 import { useRoute } from "vue-router";
+import ActionMenu from "@/components/ui/ActionMenu.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
+import BaseDialog from "@/components/ui/BaseDialog.vue";
 import MarkdownEditor from "@/features/editor/MarkdownEditor.vue";
 import ReferenceSplit from "@/features/editor/ReferenceSplit.vue";
 import type { ReferenceDocument } from "@/features/editor/reference-document";
@@ -97,6 +99,11 @@ const workspaces = ref<WorkspaceRecord[]>([]);
 const importTargetId = ref<string | null>(null);
 const importParent = ref("");
 const importFolders = ref<string[]>([]);
+const choosingImport = ref(false);
+const importButton = ref<HTMLButtonElement | null>(null);
+const workspacePicker = ref<HTMLSelectElement | null>(null);
+const previewCancel = ref<HTMLButtonElement | null>(null);
+const foldersLoading = ref(false);
 const importing = ref(false);
 /** 提交前预览：目标目录、重名处理与附件变化；取消时不写入任何文件。 */
 const importPreview = ref<ImportPreview | null>(null);
@@ -167,6 +174,7 @@ const canOpenDocumentDialog = computed(
     !!name.value &&
     !loading.value &&
     !saving.value &&
+    !choosingImport.value &&
     !importing.value &&
     !importPreview.value &&
     !quitLocked.value &&
@@ -218,6 +226,7 @@ const canApplyAnchor = computed(
     !quickHeadingSearch.value &&
     !pickingImage.value &&
     !quitLocked.value &&
+    !choosingImport.value &&
     !importPreview.value &&
     !exportSnapshot.value &&
     !closePromptOpen.value &&
@@ -513,6 +522,11 @@ watch(
 );
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.key === "Escape" && importPreview.value && !importing.value && !event.isComposing) {
+    event.preventDefault();
+    cancelImport();
+    return;
+  }
   if (isDocumentPrintShortcut(event)) {
     if (!canUseEditorActions.value || editorMenuOpen()) return;
     event.preventDefault();
@@ -693,24 +707,32 @@ async function loadWorkspaces() {
   }
 }
 
-/** 读取目标工作区内已存在的文件夹，供导入时选择真实目标目录。 */
-async function loadImportFolders(workspaceId: string | null) {
-  importParent.value = "";
+// Only scan the chosen destination while the picker is visible. A late scan
+// from an earlier selection must not populate the current folder dropdown.
+watch([importTargetId, choosingImport], async ([workspaceId, open], [previousId], onCleanup) => {
+  if (workspaceId !== previousId) importParent.value = "";
+  if (!open || !workspaceId) return;
+  let stale = false;
+  onCleanup(() => {
+    stale = true;
+  });
+  foldersLoading.value = true;
   importFolders.value = [];
-  if (!workspaceId) return;
   try {
     const scan = await workspaceService.scan(workspaceId);
+    if (stale) return;
     importFolders.value = scan.entries
       .filter((entry) => entry.isDir)
       .map((entry) => entry.relativePath)
       .sort((left, right) => left.localeCompare(right, "zh-CN"));
+    if (!importFolders.value.includes(importParent.value)) importParent.value = "";
   } catch (error) {
+    if (stale) return;
+    importParent.value = "";
     toast.error(`无法读取目标目录：${normalizeApiError(error).message}`);
+  } finally {
+    if (!stale) foldersLoading.value = false;
   }
-}
-
-watch(importTargetId, (value) => {
-  void loadImportFolders(value);
 });
 
 /**
@@ -805,8 +827,21 @@ async function finishSave(writes: Promise<boolean>): Promise<boolean> {
   }
 }
 
+function chooseImportTarget() {
+  if (!canUseEditorActions.value || !importTargetId.value || !flushActiveTableEdit()) return;
+  choosingImport.value = true;
+  void nextTick(() => workspacePicker.value?.focus());
+}
+
 async function importToWorkspace() {
-  if (!documentId.value || importing.value || pickingImage.value) return;
+  if (
+    !documentId.value ||
+    !choosingImport.value ||
+    importing.value ||
+    foldersLoading.value ||
+    quitLocked.value
+  )
+    return;
   const target = importTargetId.value;
   if (!target) {
     toast.error("请先选择一个目标工作区");
@@ -820,7 +855,10 @@ async function importToWorkspace() {
       target,
       importParent.value,
     );
+    if (disposed || quitLocked.value) return;
+    choosingImport.value = false;
     importPreview.value = preview;
+    void nextTick(() => previewCancel.value?.focus());
   } catch (error) {
     toast.error(`无法生成导入预览：${normalizeApiError(error).message}`);
   } finally {
@@ -829,7 +867,10 @@ async function importToWorkspace() {
 }
 
 function cancelImport() {
+  if (importing.value) return;
+  choosingImport.value = false;
   importPreview.value = null;
+  void nextTick(() => importButton.value?.focus());
 }
 
 async function confirmImport() {
@@ -848,6 +889,7 @@ async function confirmImport() {
       toast.info(warning);
     }
     importPreview.value = null;
+    void nextTick(() => importButton.value?.focus());
   } catch (error) {
     toast.error(`导入失败：${normalizeApiError(error).message}`);
   } finally {
@@ -900,8 +942,19 @@ onMounted(async () => {
     const { getCurrentWindow } = await import("@tauri-apps/api/window");
     const current = getCurrentWindow();
     unlistenClose = await current.onCloseRequested(async (event) => {
-      if (quitLocked.value || saving.value || exportSnapshot.value || pickingImage.value) {
+      if (
+        quitLocked.value ||
+        saving.value ||
+        exportSnapshot.value ||
+        pickingImage.value ||
+        importing.value
+      ) {
         event.preventDefault();
+        return;
+      }
+      if (choosingImport.value) {
+        event.preventDefault();
+        cancelImport();
         return;
       }
       if (flushActiveTableEdit() === false) {
@@ -982,101 +1035,95 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="external-shell">
+  <div class="external-shell" :inert="choosingImport">
     <header class="external-header">
       <div class="external-title">
-        <strong>{{ name || "外部文档" }}</strong>
-        <code class="external-path">{{ path }}</code>
+        <strong :title="name">{{ name || "外部文档" }}</strong>
+        <div class="external-location">
+          <span>外部文档 · 保存到原文件</span>
+          <code class="external-path" :title="path">{{ path }}</code>
+        </div>
       </div>
       <div class="external-actions">
-        <select
-          v-if="workspaces.length > 0"
-          v-model="importTargetId"
-          class="external-workspace"
-          title="导入目标工作区"
-        >
-          <option v-for="item in workspaces" :key="item.id" :value="item.id">
-            {{ item.name }}
-          </option>
-        </select>
-        <select
-          v-if="importTargetId"
-          v-model="importParent"
-          class="external-parent"
-          title="导入目标子目录"
-        >
-          <option value="">（工作区根目录）</option>
-          <option v-for="folder in importFolders" :key="folder" :value="folder">
-            {{ folder }}
-          </option>
-        </select>
         <span class="external-state" :class="{ dirty }">{{ dirty ? "未保存" : "已保存" }}</span>
-        <div class="external-mode" role="group" aria-label="编辑模式">
-          <button
-            type="button"
-            :class="{ active: mode === 'inline' }"
-            title="行内渲染（Ctrl+/ 切换）"
-            @mousedown.left.prevent
-            @click="setMode('inline')"
-          >
-            行内
-          </button>
-          <button
-            type="button"
-            :class="{ active: mode === 'source' }"
-            title="显示 Markdown 源码（Ctrl+/ 切换）"
-            @mousedown.left.prevent
-            @click="setMode('source')"
-          >
-            源码
-          </button>
-        </div>
         <button
+          type="button"
           class="btn"
           :disabled="(!dirty && !saving) || pickingImage || quitLocked"
+          title="保存到原文件（Ctrl+S）"
           @click="save"
         >
           保存
         </button>
         <button
-          class="btn"
-          type="button"
-          :disabled="!canUseEditorActions"
-          @click="openDocumentExport()"
-        >
-          导出
-        </button>
-        <button
-          class="btn"
-          type="button"
-          :disabled="!canUseEditorActions"
-          :title="`打印笔记（${documentPrintShortcut}）`"
-          @click="openDocumentExport('print')"
-        >
-          打印
-        </button>
-        <button
+          ref="importButton"
           class="btn btn-ghost"
           type="button"
-          :disabled="!canUseEditorActions && !referenceOpen"
-          :aria-pressed="referenceOpen"
-          :title="`对照阅读（${referenceSplitShortcut}）`"
-          @click="toggleReference"
-        >
-          对照阅读
-        </button>
-        <button
-          class="btn btn-ghost"
-          :disabled="!importTargetId || importing || pickingImage"
-          title="把该文件复制到选定的工作区"
-          @click="importToWorkspace"
+          :disabled="!importTargetId || !canUseEditorActions"
+          :title="
+            importTargetId
+              ? '选择工作区和文件夹，预览后复制原文件'
+              : '请先在主窗口打开一个笔记文件夹'
+          "
+          aria-haspopup="dialog"
+          @click="chooseImportTarget"
         >
           导入到工作区
         </button>
       </div>
     </header>
 
-    <p class="external-hint">外部文档，保存时写回原 Markdown 文件。</p>
+    <BaseDialog
+      v-if="choosingImport"
+      :open="true"
+      title="导入到工作区"
+      :dismissible="!importing"
+      @close="cancelImport"
+    >
+      <div class="import-choice">
+        <p>复制「{{ name }}」和引用的附件，保留原文件。</p>
+        <p v-if="dirty" class="import-caution">当前有未保存的更改。导入使用磁盘上已保存的版本。</p>
+        <label
+          >目标工作区
+          <select
+            ref="workspacePicker"
+            v-model="importTargetId"
+            class="external-workspace"
+            title="导入目标工作区"
+            :disabled="importing"
+          >
+            <option v-for="item in workspaces" :key="item.id" :value="item.id">
+              {{ item.name }} · {{ item.root }}
+            </option>
+          </select>
+        </label>
+        <label
+          >目标文件夹
+          <select
+            v-model="importParent"
+            class="external-parent"
+            title="导入目标子目录"
+            :disabled="importing || foldersLoading"
+          >
+            <option value="">{{ foldersLoading ? "正在读取文件夹…" : "工作区根目录" }}</option>
+            <option v-for="folder in importFolders" :key="folder" :value="folder">
+              {{ folder }}
+            </option>
+          </select>
+        </label>
+      </div>
+      <template #footer>
+        <button type="button" class="btn" :disabled="importing" @click="cancelImport">取消</button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="!importTargetId || foldersLoading || importing || quitLocked"
+          @click="importToWorkspace"
+        >
+          {{ importing ? "正在预览…" : "预览导入" }}
+        </button>
+      </template>
+    </BaseDialog>
 
     <p v-if="closePromptOpen" class="external-warn" role="alert">
       该文件有未保存的内容。
@@ -1122,7 +1169,15 @@ onBeforeUnmount(() => {
         <li v-for="warning in importPreview.warnings" :key="warning">{{ warning }}</li>
       </ul>
       <div class="import-preview-actions">
-        <button class="btn" type="button" :disabled="importing" @click="cancelImport">取消</button>
+        <button
+          ref="previewCancel"
+          class="btn"
+          type="button"
+          :disabled="importing"
+          @click="cancelImport"
+        >
+          取消
+        </button>
         <button class="btn btn-primary" type="button" :disabled="importing" @click="confirmImport">
           {{ importing ? "导入中…" : "确认导入" }}
         </button>
@@ -1159,91 +1214,143 @@ onBeforeUnmount(() => {
       >
         <AppIcon name="chevron" :size="15" />
       </button>
+      <div class="external-mode" role="group" aria-label="编辑模式">
+        <button
+          type="button"
+          :class="{ active: mode === 'inline' }"
+          :aria-pressed="mode === 'inline'"
+          title="行内渲染（Ctrl+/ 切换）"
+          @mousedown.left.prevent
+          @click="setMode('inline')"
+        >
+          行内
+        </button>
+        <button
+          type="button"
+          :class="{ active: mode === 'source' }"
+          :aria-pressed="mode === 'source'"
+          title="显示 Markdown 源码（Ctrl+/ 切换）"
+          @mousedown.left.prevent
+          @click="setMode('source')"
+        >
+          源码
+        </button>
+      </div>
       <ParagraphStyleSelect
         :current="editor?.paragraphStyle"
         :disabled="!canUseEditorActions"
         @choose="editor?.setParagraphStyle($event)"
       />
-      <button
-        class="btn btn-ghost"
-        type="button"
-        :aria-expanded="outlineOpen"
-        title="文档大纲（Ctrl+Shift+1）"
-        :disabled="!canNavigateReading"
-        @mousedown.left.prevent
-        @click="toggleOutline"
+      <span class="toolbar-divider" aria-hidden="true" />
+      <ActionMenu label="插入" align="start" :disabled="!canUseEditorActions">
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canUseEditorActions"
+          @click="editor?.insertLinkFromToolbar()"
+        >
+          插入链接<kbd aria-hidden="true">{{
+            getEditorFormatShortcut("link", app.editorFormatShortcuts)
+          }}</kbd>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canUseEditorActions"
+          title="插入表格或调整当前表格尺寸"
+          @click="editor?.insertTableFromToolbar()"
+        >
+          插入表格<kbd aria-hidden="true">{{
+            getEditorFormatShortcut("table", app.editorFormatShortcuts)
+          }}</kbd>
+        </button>
+        <hr />
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canUseEditorActions"
+          @click="pickLocalImages"
+        >
+          插入图片<kbd aria-hidden="true">Ctrl+Shift+I</kbd>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canUseEditorActions"
+          @click="pasteClipboardImage"
+        >
+          粘贴图片
+        </button>
+      </ActionMenu>
+      <ActionMenu
+        label="视图"
+        align="start"
+        :active="outlineOpen || referenceOpen"
+        :disabled="!canNavigateReading && !canUseEditorActions && !referenceOpen"
       >
-        大纲
-      </button>
-      <button
-        class="btn btn-ghost"
-        type="button"
-        title="定位文档标题（Ctrl+P）"
-        :disabled="!canNavigateReading"
-        @mousedown.left.prevent
-        @click="openQuickHeadingSearch"
-      >
-        定位标题
-      </button>
-      <button
-        class="btn btn-ghost"
-        type="button"
-        :disabled="!canUseEditorActions"
-        :title="`插入表格或调整当前表格尺寸（${getEditorFormatShortcut('table', app.editorFormatShortcuts)}）`"
-        @mousedown.left.prevent
-        @click="editor?.insertTableFromToolbar()"
-      >
-        插入表格
-      </button>
-      <button
-        class="btn btn-ghost"
-        type="button"
-        :disabled="!canUseEditorActions"
-        title="插入链接（Ctrl+K）"
-        @mousedown.left.prevent
-        @click="editor?.insertLinkFromToolbar()"
-      >
-        插入链接
-      </button>
-      <button
-        class="btn btn-ghost"
-        type="button"
-        :disabled="!canUseEditorActions"
-        title="插入本地图片（Ctrl+Shift+I）"
-        @mousedown.left.prevent
-        @click="pickLocalImages"
-      >
-        插入图片
-      </button>
-      <button
-        class="btn btn-ghost"
-        type="button"
-        :disabled="!canUseEditorActions"
-        @mousedown.left.prevent
-        @click="pasteClipboardImage"
-      >
-        粘贴图片
-      </button>
-      <button
-        class="btn btn-ghost"
-        type="button"
-        :disabled="!canUseEditorActions"
-        title="编辑命令（Ctrl+Shift+P）"
-        @mousedown.left.prevent
-        @click="editor?.showCommandPalette(true)"
-      >
-        编辑命令
-      </button>
-      <button
-        class="btn btn-ghost"
-        type="button"
-        :disabled="!canUseEditorActions"
-        title="使用说明（F1）"
-        @mousedown.left.prevent
-        @click="editor?.showHelp()"
-      >
-        使用说明
-      </button>
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          :aria-checked="outlineOpen"
+          :disabled="!canNavigateReading"
+          @click="toggleOutline"
+        >
+          文档大纲<kbd aria-hidden="true">Ctrl+Shift+1</kbd>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canNavigateReading"
+          @click="openQuickHeadingSearch"
+        >
+          定位标题<kbd aria-hidden="true">Ctrl+P</kbd>
+        </button>
+        <hr />
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          :aria-checked="referenceOpen"
+          :disabled="!canUseEditorActions && !referenceOpen"
+          @click="toggleReference"
+        >
+          对照阅读<kbd aria-hidden="true">{{ referenceSplitShortcut }}</kbd>
+        </button>
+      </ActionMenu>
+      <ActionMenu label="更多" icon-only :disabled="!canUseEditorActions" align="end">
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canUseEditorActions"
+          @click="openDocumentExport()"
+        >
+          导出
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canUseEditorActions"
+          @click="openDocumentExport('print')"
+        >
+          打印<kbd aria-hidden="true">{{ documentPrintShortcut }}</kbd>
+        </button>
+        <hr />
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canUseEditorActions"
+          @click="editor?.showCommandPalette(true)"
+        >
+          编辑命令<kbd aria-hidden="true">Ctrl+Shift+P</kbd>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!canUseEditorActions"
+          @click="editor?.showHelp()"
+        >
+          编辑帮助<kbd aria-hidden="true">F1</kbd>
+        </button>
+      </ActionMenu>
     </div>
     <div v-if="!loading" class="external-reading-area">
       <div
@@ -1332,10 +1439,13 @@ onBeforeUnmount(() => {
   color: var(--color-text);
 }
 
-.external-header {
+.external-header,
+.external-actions,
+.external-location {
   display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 .external-title {
@@ -1346,57 +1456,69 @@ onBeforeUnmount(() => {
   gap: 2px;
 }
 
-.external-path {
-  overflow: hidden;
-  max-width: 100%;
+.external-location {
   color: var(--color-text-muted);
   font-size: 12px;
+  white-space: nowrap;
+}
+
+.external-title strong,
+.external-path {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .external-actions {
-  display: flex;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-2);
-  margin-left: auto;
+  flex-shrink: 0;
 }
 
-@media (max-width: 820px) {
+@media (max-width: 560px) {
   .external-header {
-    flex-direction: column;
-    align-items: stretch;
+    flex-wrap: wrap;
   }
-
+  .external-title {
+    flex-basis: 100%;
+  }
   .external-actions {
-    justify-content: flex-start;
-    margin-left: 0;
+    width: 100%;
+    gap: var(--space-1);
+  }
+  .external-state {
+    margin-right: auto;
   }
 }
 
-.external-workspace {
-  max-width: 190px;
-  padding: 5px 8px;
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: var(--color-surface-muted);
-  color: var(--color-text-muted);
-  font: inherit;
-  font-size: 12px;
+.import-choice,
+.import-choice label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  font-size: 13px;
 }
 
-.external-parent {
-  width: 150px;
-  padding: 5px 8px;
+.import-choice p {
+  margin: 0;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.import-choice .import-caution {
+  color: var(--color-warning);
+}
+
+.import-choice label {
+  gap: var(--space-1);
+}
+
+.import-choice select {
+  min-width: 0;
+  padding: 7px 8px;
   border: 1px solid var(--color-border);
-  border-radius: 999px;
-  background: var(--color-surface-muted);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
   color: var(--color-text);
-  font: inherit;
-  font-size: 12px;
+  text-overflow: ellipsis;
 }
 
 .external-state {
@@ -1421,6 +1543,7 @@ onBeforeUnmount(() => {
 
 .external-warn {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   margin: 0;
@@ -1480,9 +1603,48 @@ onBeforeUnmount(() => {
 .external-toolbar {
   display: flex;
   min-width: 0;
-  flex-wrap: wrap;
+  flex-shrink: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
   align-items: center;
   gap: var(--space-1);
+}
+.external-toolbar > * {
+  flex-shrink: 0;
+}
+.toolbar-divider {
+  width: 1px;
+  height: 16px;
+  margin-inline: 3px;
+  background: var(--color-border);
+}
+.external-toolbar :deep(.paragraph-style > span) {
+  max-width: 10em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .external-toolbar {
+    gap: 2px;
+  }
+  .toolbar-divider {
+    display: none;
+  }
+  .external-toolbar > .icon-btn {
+    width: 24px;
+    height: 28px;
+  }
+  .external-toolbar :deep(.paragraph-style > span) {
+    max-width: 5em;
+  }
+  .external-toolbar :deep(.action-menu-trigger) {
+    padding-inline: 5px;
+  }
+  .external-toolbar .external-mode button {
+    padding-inline: 6px;
+  }
 }
 
 .external-mode {
@@ -1514,6 +1676,9 @@ onBeforeUnmount(() => {
 .import-preview {
   display: flex;
   flex-direction: column;
+  min-height: 0;
+  max-height: min(50vh, 370px);
+  overflow-y: auto;
   gap: var(--space-2);
   padding: var(--space-3);
   border: 1px solid var(--color-border);
@@ -1524,6 +1689,8 @@ onBeforeUnmount(() => {
 
 .import-preview-head {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: baseline;
   justify-content: space-between;
   gap: var(--space-3);

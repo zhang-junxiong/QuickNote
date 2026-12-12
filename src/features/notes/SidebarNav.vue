@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
+import ActionMenu from "@/components/ui/ActionMenu.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import PromptDialog from "@/components/ui/PromptDialog.vue";
 import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
@@ -50,6 +51,7 @@ const folderList = ref<HTMLElement | null>(null);
 const outlinePanel = ref<InstanceType<typeof DocumentOutline> | null>(null);
 const folderRevealRequest = ref(0);
 const folderPicker = ref<HTMLSelectElement | null>(null);
+const secondaryView = computed(() => ["trash", "recovery"].includes(workspace.viewMode));
 const notesByFolder = computed(() => {
   const groups = new Map<string, NoteSummary[]>();
   for (const note of workspace.notes) {
@@ -197,53 +199,69 @@ defineExpose({ focusFileTree, focusOutline });
       </button>
       <button
         class="nav-item"
-        :class="{ active: workspace.viewMode === 'trash' }"
-        title="回收站"
-        @click="selectNotes('trash')"
-      >
-        <AppIcon name="trash" />
-        <span class="nav-label">回收站</span>
-        <span class="nav-count">{{ workspace.trashItems.length }}</span>
-      </button>
-      <button
-        class="nav-item"
-        :class="{ active: workspace.viewMode === 'recovery' }"
-        title="恢复中心"
-        @click="selectNotes('recovery')"
-      >
-        <AppIcon name="clock" />
-        <span class="nav-label">恢复中心</span>
-        <span class="nav-count">{{ workspace.recoveryDrafts.length }}</span>
-      </button>
-      <button
-        class="nav-item"
         type="button"
-        title="工作区待办"
+        title="打开今日笔记"
         :disabled="!workspace.configured"
-        @click="emit('show-tasks')"
+        @click="emit('open-daily')"
       >
-        <AppIcon name="check" /><span class="nav-label">待办事项</span>
+        <AppIcon name="edit" /><span class="nav-label">今日笔记</span>
       </button>
-      <div class="daily-link">
+      <ActionMenu
+        :key="folderTreeKey"
+        class="nav-more"
+        label="更多"
+        :icon-only="collapsed"
+        :active="secondaryView"
+        align="start"
+      >
+        <template #trigger>
+          <AppIcon name="more" :size="17" />
+          <template v-if="!collapsed">
+            <span>更多</span>
+            <span v-if="secondaryView" class="current-view">{{ workspace.viewTitle }}</span>
+            <AppIcon class="nav-chevron" name="chevron" :size="13" />
+          </template>
+        </template>
         <button
-          class="nav-item"
+          role="menuitem"
           type="button"
-          title="打开今日笔记"
+          title="工作区待办"
           :disabled="!workspace.configured"
-          @click="emit('open-daily')"
+          @click="emit('show-tasks')"
         >
-          <AppIcon name="edit" /><span class="nav-label">今日笔记</span>
+          <AppIcon name="check" :size="15" />待办事项
         </button>
         <button
-          v-if="!collapsed && workspace.configured"
-          class="icon-btn"
+          type="button"
+          role="menuitem"
           title="每日笔记设置"
-          aria-label="每日笔记设置"
+          :disabled="!workspace.configured"
           @click="emit('daily-settings')"
         >
-          <AppIcon name="settings" :size="14" />
+          <AppIcon name="settings" :size="15" />每日笔记设置
         </button>
-      </div>
+        <hr />
+        <button
+          type="button"
+          role="menuitem"
+          title="回收站"
+          :aria-current="workspace.viewMode === 'trash' ? 'page' : undefined"
+          @click="selectNotes('trash')"
+        >
+          <AppIcon name="trash" :size="15" />回收站
+          <span class="menu-count">{{ workspace.trashItems.length }}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          title="恢复中心"
+          :aria-current="workspace.viewMode === 'recovery' ? 'page' : undefined"
+          @click="selectNotes('recovery')"
+        >
+          <AppIcon name="clock" :size="15" />恢复中心
+          <span class="menu-count">{{ workspace.recoveryDrafts.length }}</span>
+        </button>
+      </ActionMenu>
       <button
         v-if="collapsed"
         class="nav-item"
@@ -405,18 +423,11 @@ defineExpose({ focusFileTree, focusOutline });
 </template>
 
 <style scoped>
-.daily-link {
-  display: flex;
-  align-items: center;
-}
-.daily-link .nav-item {
-  flex: 1;
-}
 .sidebar {
   display: flex;
   min-height: 0;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
   padding: var(--space-3);
   border-right: 1px solid var(--color-border);
   background: var(--color-surface-muted);
@@ -439,12 +450,13 @@ defineExpose({ focusFileTree, focusOutline });
   overflow-y: auto;
 }
 
-.nav-item {
+.nav-item,
+.nav-more :deep(.action-menu-trigger) {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 9px 10px;
+  padding: 7px 10px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -457,12 +469,16 @@ defineExpose({ focusFileTree, focusOutline });
   cursor: pointer;
 }
 
-.nav-item:hover {
+.nav-item:hover,
+.nav-more :deep(.action-menu-trigger:hover) {
   background: var(--color-surface);
   color: var(--color-text);
 }
 
-.nav-item.active {
+.nav-item.active,
+.nav-more :deep(.action-menu-trigger.active),
+.nav-more :deep(.action-menu-trigger[aria-expanded="true"]),
+.nav-more [aria-current="page"] {
   background: var(--color-accent-soft);
   color: var(--color-accent);
   font-weight: 600;
@@ -474,6 +490,22 @@ defineExpose({ focusFileTree, focusOutline });
   flex-shrink: 0;
 }
 
+.nav-more {
+  width: 100%;
+}
+.nav-more :deep(.action-menu-trigger) {
+  justify-content: flex-start;
+  line-height: 1.55;
+}
+.nav-chevron {
+  margin-left: auto;
+  transform: rotate(90deg);
+}
+.current-view {
+  color: var(--color-accent);
+  font-size: 12px;
+}
+.menu-count,
 .nav-count {
   margin-left: auto;
   color: var(--color-text-muted);
@@ -588,9 +620,11 @@ defineExpose({ focusFileTree, focusOutline });
   display: none;
 }
 
-.sidebar.collapsed .nav-item {
+.sidebar.collapsed .nav-item,
+.sidebar.collapsed .nav-more :deep(.action-menu-trigger) {
   justify-content: center;
-  padding: 10px 0;
+  padding: 8px 0;
+  width: 100%;
 }
 
 .sidebar.collapsed .sidebar-section {

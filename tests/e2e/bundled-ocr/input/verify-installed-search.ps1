@@ -40,7 +40,7 @@ function Save-Screen($name) {
     } finally {$graphics.Dispose();$image.Dispose()}
 }
 function Open-Notes {
-    if(Entry 'Button' '搜索截图文字'){return}
+    if(Entry 'Button' '列表操作'){return}
     Invoke-Ui (Button '打开文件夹')
     $dialog=Wait-Ui {(Windows)|Where-Object {$_.Current.Name -like '*笔记根目录*'}|Select-Object -First 1} 'folder picker'
     $filename=Wait-Ui {$dialog.FindAll($scope::Descendants,$all)|Where-Object {$_.Current.AutomationId -eq '1152'}|Select-Object -First 1} 'folder input'
@@ -51,7 +51,8 @@ function Open-Notes {
     Invoke-Ui (Button '使用此文件夹')
 }
 function Search-Image($term,$file,$note,$image,$dimensions,$step) {
-    Invoke-Ui (Button '搜索截图文字')
+    Invoke-Ui (Button '列表操作')
+    Invoke-Ui (Wait-Ui {Entry 'MenuItem' '搜索截图文字'} 'screenshot search menu item')
     $field=Wait-Ui {Entry 'Edit' '截图关键词'} 'search field'
     $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($term)
     Invoke-Ui (Button '搜索')

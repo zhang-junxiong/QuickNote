@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { computed } from "vue";
+import AppIcon from "@/components/ui/AppIcon.vue";
 import type { EditorTab } from "./use-editor-document-tabs";
 
-defineProps<{ tabs: readonly EditorTab[]; canReopen: boolean; locked: boolean }>();
+const props = defineProps<{ tabs: readonly EditorTab[]; canReopen: boolean; locked: boolean }>();
+const mixedSources = computed(() => new Set(props.tabs.map((tab) => tab.workspaceId)).size > 1);
 const emit = defineEmits<{
   activate: [tab: EditorTab];
   close: [tab: EditorTab];
@@ -19,12 +22,20 @@ const emit = defineEmits<{
           class="doc-tab"
           :class="{ active: tab.active }"
           :aria-selected="tab.active"
-          :title="tab.workspaceName ? `${tab.label} · ${tab.workspaceName}` : tab.label"
+          :title="
+            [tab.workspaceName, tab.relativePath ?? tab.absolutePath ?? tab.label]
+              .filter(Boolean)
+              .join(' · ')
+          "
           @click="emit('activate', tab)"
         >
           <span v-if="tab.dirty" class="doc-tab-dot" />
           <span class="doc-tab-label">{{ tab.label }}</span>
-          <span v-if="tab.workspaceName" class="doc-tab-ws">{{ tab.workspaceName }}</span>
+          <span
+            v-if="tab.workspaceName && (mixedSources || tab.kind === 'external')"
+            class="doc-tab-ws"
+            >{{ tab.workspaceName }}</span
+          >
         </button>
         <button
           type="button"
@@ -39,14 +50,17 @@ const emit = defineEmits<{
       </div>
     </div>
     <button
-      class="btn btn-ghost doc-tab-reopen"
+      v-if="canReopen"
+      class="icon-btn doc-tab-reopen"
       type="button"
+      aria-label="重开标签"
       title="重新打开关闭的标签（Ctrl+Shift+T）"
       :disabled="!canReopen || locked"
       @click="emit('reopen')"
     >
-      重开标签
+      <AppIcon name="reopen" :size="15" />
     </button>
+    <slot />
   </div>
 </template>
 
@@ -54,18 +68,24 @@ const emit = defineEmits<{
 .doc-tab-strip {
   display: flex;
   flex-shrink: 0;
+  align-items: center;
   gap: 4px;
-  padding: 6px var(--space-4) 0;
+  padding: 0 9px 0 12px;
+  min-width: 0;
+  min-height: 39px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface-muted);
 }
 
 .doc-tabs {
   display: flex;
+  align-self: stretch;
+  padding-top: 5px;
   flex: 1;
   gap: 4px;
   min-width: 0;
   overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .doc-tab-reopen {
@@ -140,7 +160,10 @@ const emit = defineEmits<{
 .doc-tab-ws {
   padding: 1px 5px;
   border-radius: 999px;
-  background: rgb(0 0 0 / 6%);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--color-accent-soft);
   font-size: 11px;
 }
 

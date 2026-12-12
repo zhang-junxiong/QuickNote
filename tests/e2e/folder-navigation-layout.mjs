@@ -116,6 +116,21 @@ async function checkNoteListLayout(page, width) {
   const list = page.locator("#note-list");
   const editor = page.locator("#note-editor");
   const sidebar = page.locator("#note-navigation");
+  const more = sidebar.getByRole("button", { name: "更多", exact: true });
+  const actions = list.getByRole("button", { name: "列表操作", exact: true });
+  async function checkListActions() {
+    assert.equal(await list.locator('button[title="新建笔记"]').count(), 0);
+    assert.equal(await page.getByRole("menuitem", { name: "搜索截图文字" }).count(), 0);
+    await actions.click();
+    await page.getByRole("menuitem", { name: "刷新工作区" }).waitFor();
+    await page.getByRole("menuitem", { name: "搜索截图文字" }).waitFor();
+    await page.screenshot({ path: path.join(evidence, `list-actions-${width}.png`) });
+    await page.getByRole("menuitem", { name: "批量移动笔记" }).click();
+    await list.locator(".batch-actions").waitFor();
+    assert.equal(await actions.getAttribute("aria-expanded"), "false");
+    await list.locator(".batch-actions").getByRole("button", { name: "取消" }).click();
+    assert.equal(await list.locator(".batch-actions").count(), 0);
+  }
   if (width <= 700) {
     assert.equal(await toggle.count(), 0);
     const panes = page.getByRole("navigation", { name: "窄窗口面板" });
@@ -125,6 +140,13 @@ async function checkNoteListLayout(page, width) {
     assert.deepEqual(paneNames, ["导航", "笔记", "正文"]);
     await panes.getByRole("button", { name: "笔记" }).click();
     await list.waitFor();
+    await checkListActions();
+    await panes.getByRole("button", { name: "导航" }).click();
+    await more.click();
+    await page.getByRole("menuitem", { name: /^回收站/ }).click();
+    await list.getByRole("heading", { name: "回收站", exact: true }).waitFor();
+    await panes.getByRole("button", { name: "导航" }).click();
+    await sidebar.locator('button[title="全部笔记"]').click();
     await panes.getByRole("button", { name: "正文" }).click();
     await editor.waitFor();
     return;
@@ -142,6 +164,12 @@ async function checkNoteListLayout(page, width) {
   };
   const paneWidth = (element) => element.evaluate((el) => el.getBoundingClientRect().width);
   await state(true);
+  await checkListActions();
+  await more.click();
+  await page.getByRole("menuitem", { name: "待办事项" }).waitFor();
+  await page.screenshot({ path: path.join(evidence, `sidebar-more-${width}.png`) });
+  await page.keyboard.press("Escape");
+  assert.equal(await more.getAttribute("aria-expanded"), "false");
   const initialWidth = await paneWidth(editor);
   const listWidth = await paneWidth(list);
   const treeWidth = await paneWidth(sidebar);
@@ -156,6 +184,12 @@ async function checkNoteListLayout(page, width) {
   await page.getByRole("button", { name: "收起侧栏（Ctrl+Shift+L）", exact: true }).click();
   await state(false);
   assert.ok((await paneWidth(sidebar)) < treeWidth);
+  await more.focus();
+  await page.keyboard.press("ArrowDown");
+  await page.getByRole("menuitem", { name: "待办事项" }).waitFor();
+  await page.getByRole("menuitem", { name: "每日笔记设置" }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.ok(await more.evaluate((el) => document.activeElement === el));
   await page.getByRole("button", { name: "展开侧栏（Ctrl+Shift+L）", exact: true }).click();
   await state(false);
   assert.equal(await paneWidth(sidebar), treeWidth);
@@ -183,7 +217,14 @@ async function checkNoteListLayout(page, width) {
     ["回收站", "trash"],
     ["恢复中心", "recovery"],
   ]) {
-    await sidebar.locator(`button[title="${title}"]`).click();
+    if (mode !== "recent") {
+      await more.click();
+      await page.getByRole("menuitem", { name: new RegExp("^" + title) }).click();
+      assert.equal(await more.getAttribute("aria-expanded"), "false");
+      assert.ok((await more.textContent()).includes(title));
+    } else {
+      await sidebar.locator(`button[title="${title}"]`).click();
+    }
     await state(true);
     assert.equal(await page.evaluate(() => qa.workspace.viewMode), mode);
     if (mode !== "recovery") {
@@ -412,6 +453,7 @@ try {
       rootAndNestedFiles: true,
       nativeEnterOpens: true,
       nestedSelection: true,
+      sidebarAndListMenus: true,
       createChildTarget: true,
       sidebarCollapseAndNavigation: true,
       noteListLayout:

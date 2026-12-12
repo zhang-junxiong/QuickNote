@@ -15,6 +15,10 @@ export type IconName =
   | "file"
   | "panel"
   | "list"
+  | "more"
+  | "save"
+  | "reopen"
+  | "sparkles"
   | "lock"
   | "refresh"
   | "edit"
@@ -62,6 +66,13 @@ const icons: Record<IconName, string[]> = {
   panel: ["M4 5h16v14H4z", "M9.5 5v14"],
   lock: ["M7 10V7a5 5 0 0 1 10 0v3", "M5 10h14v11H5z", "M12 14v3"],
   list: ["M4 6h1m4 0h11", "M4 12h1m4 0h11", "M4 18h1m4 0h11"],
+  more: [
+    "M5 12h.01M12 12h.01M19 12h.01",
+    "M5 11a1 1 0 1 0 .01 0M12 11a1 1 0 1 0 .01 0M19 11a1 1 0 1 0 .01 0",
+  ],
+  save: ["M4 4h13l3 3v13H4z", "M8 4v6h8V4", "M8 20v-6h8v6"],
+  reopen: ["M4 5v6h6", "M4 11a8 8 0 1 1 2 7"],
+  sparkles: ["M10 4l2.1 6L18 12l-5.9 2L10 20l-2.1-6L2 12l5.9-2z", "M19 2v6M16 5h6"],
   refresh: ["M20 12a8 8 0 1 1-2.3-5.6", "M20 3.5v5h-5"],
   edit: ["M4 20h4l10-10-4-4L4 16z", "M13.5 5.5l4 4"],
   alert: ["M12 3.5l9 16.5H3z", "M12 9v4.5", "M12 17h.01"],

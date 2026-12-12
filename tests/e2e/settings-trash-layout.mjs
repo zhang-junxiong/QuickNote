@@ -209,22 +209,32 @@ try {
 
     await page.evaluate(() => qa.router.push("/trash"));
     await page.getByRole("heading", { name: "回收站", exact: true }).waitFor();
-    const screenshotSearch = page.getByRole("button", { name: "搜索截图文字", exact: true });
+    const listActions = page.getByRole("button", { name: "列表操作", exact: true });
+    const screenshotSearch = page.getByRole("menuitem", { name: "搜索截图文字", exact: true });
+    await listActions.click();
+    await page.getByRole("menuitem", { name: "刷新工作区" }).waitFor();
     assert.equal(await screenshotSearch.count(), 0, "trash has no screenshot search entry");
+    await page.keyboard.press("Escape");
     await page.evaluate(() => {
       qa.workspace.viewMode = "folder";
     });
+    await listActions.click();
     await screenshotSearch.click();
     await page.getByRole("textbox", { name: "截图关键词" }).waitFor();
     await page.evaluate(() => {
       qa.workspace.viewMode = "recovery";
     });
     await page.getByRole("textbox", { name: "截图关键词" }).waitFor({ state: "hidden" });
+    await listActions.click();
+    await page.getByRole("menuitem", { name: "刷新工作区" }).waitFor();
     assert.equal(await screenshotSearch.count(), 0, "recovery has no screenshot search entry");
+    await page.keyboard.press("Escape");
     await page.evaluate(() => {
       qa.workspace.viewMode = "folder";
     });
+    await listActions.click();
     await screenshotSearch.waitFor();
+    await page.keyboard.press("Escape");
     assert.equal(await page.getByRole("textbox", { name: "截图关键词" }).count(), 0);
     await page.evaluate(() => {
       qa.workspace.viewMode = "trash";

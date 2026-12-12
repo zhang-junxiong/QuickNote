@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp, nextTick, type App } from "vue";
+import { createApp, type App } from "vue";
 import NoteListPane from "@/features/notes/NoteListPane.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { NoteDocument } from "@/types/api";
@@ -17,6 +17,7 @@ vi.mock("@/stores/note-session", () => ({ useNoteSessionStore: () => session }))
 
 const root = "C:/notes-a";
 const nested = "会议/例会";
+let list: InstanceType<typeof NoteListPane>;
 
 function createDialogField<T extends HTMLElement>(selector: string): T {
   const field = document.querySelector<T>(`[aria-label="新建笔记"] ${selector}`);
@@ -25,8 +26,7 @@ function createDialogField<T extends HTMLElement>(selector: string): T {
 }
 
 async function openCreateDialog() {
-  document.querySelector<HTMLButtonElement>('button[title="新建笔记"]')?.click();
-  await nextTick();
+  await list.promptCreate();
   return createDialogField<HTMLSelectElement>("select");
 }
 
@@ -81,7 +81,7 @@ describe("新建笔记的保存位置", () => {
     document.body.append(host);
     app = createApp(NoteListPane);
     app.use(pinia);
-    app.mount(host);
+    list = app.mount(host) as InstanceType<typeof NoteListPane>;
   });
 
   afterEach(() => {

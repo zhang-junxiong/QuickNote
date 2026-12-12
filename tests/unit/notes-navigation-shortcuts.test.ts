@@ -196,20 +196,26 @@ describe("工作区导航快捷键", () => {
   });
 
   it("进入 Wiki 前保留未提交表格和保存失败的笔记", async () => {
-    const button = document.querySelector<HTMLButtonElement>('button[title="打开 Wiki"]')!;
+    const openWiki = async () => {
+      document.querySelector<HTMLButtonElement>('.topbar button[aria-label="工具"]')!.click();
+      await nextTick();
+      document
+        .querySelector<HTMLButtonElement>('.topbar [role="menu"] button[title="打开 Wiki"]')!
+        .click();
+    };
     const flush = vi.spyOn(session, "flushUntilClean").mockResolvedValue(false);
     flushTable.mockReturnValue(false);
-    button.click();
+    await openWiki();
     await nextTick();
     expect(flush).not.toHaveBeenCalled();
     expect(router.currentRoute.value.path).toBe("/");
     flushTable.mockReturnValue(true);
-    button.click();
+    await openWiki();
     await nextTick();
     expect(flush).toHaveBeenCalledOnce();
     expect(router.currentRoute.value.path).toBe("/");
     flush.mockResolvedValue(true);
-    button.click();
+    await openWiki();
     await vi.waitFor(() => expect(router.currentRoute.value.path).toBe("/wiki"));
   });
 
@@ -639,6 +645,15 @@ describe("工作区导航快捷键", () => {
     await nextTick();
     const list = document.querySelector<HTMLElement>("#note-list")!;
     for (const label of ["回收站", "恢复中心", "置顶笔记", "最近编辑", "全部笔记"]) {
+      if (label === "回收站" || label === "恢复中心") {
+        document
+          .querySelector<HTMLButtonElement>('.sidebar-nav button[aria-label="更多"]')!
+          .click();
+        await nextTick();
+        expect(
+          document.querySelector(`.sidebar-nav [role="menu"] [title="${label}"]`),
+        ).not.toBeNull();
+      }
       document.querySelector<HTMLButtonElement>(`.sidebar [title="${label}"]`)!.click();
       await nextTick();
       expect(list.style.display).not.toBe("none");

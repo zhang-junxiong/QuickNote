@@ -519,7 +519,8 @@ const assetsDir = path.join(workspaceDir, "assets", "images");
 const assetsBefore = fs.readdirSync(assetsDir).length;
 await page.locator(".cm-content").click();
 await page.keyboard.press("Control+End");
-await page.getByRole("button", { name: "粘贴图片", exact: true }).click();
+await page.locator(".editor-toolbar").getByRole("button", { name: "插入", exact: true }).click();
+await page.getByRole("menuitem", { name: "粘贴图片", exact: true }).click();
 await page.waitForTimeout(1600);
 disk = fs.readFileSync(path.join(workspaceDir, "Inbox", "渲染测试.md"), "utf8");
 const assetsAfter = fs.readdirSync(assetsDir).length;
@@ -594,7 +595,8 @@ await invoke("recovery_put", {
   content: "# 恢复测试\n\n恢复草稿内容\n",
   baseRevision: normalStat.value.revision,
 });
-await page.locator(".sidebar-nav button", { hasText: "恢复中心" }).click();
+await page.locator(".sidebar-nav").getByRole("button", { name: "更多", exact: true }).click();
+await page.getByRole("menuitem", { name: /^恢复中心/ }).click();
 await page.waitForSelector(".recovery-item");
 const recoveryText = await page.locator(".recovery-item").first().innerText();
 await page.waitForTimeout(4500);
@@ -614,7 +616,8 @@ await invoke("recovery_put", {
   content: "# 第二条草稿\n",
   baseRevision: normalStat2.value.revision,
 });
-await page.locator(".sidebar-nav button", { hasText: "恢复中心" }).click();
+await page.locator(".sidebar-nav").getByRole("button", { name: "更多", exact: true }).click();
+await page.getByRole("menuitem", { name: /^恢复中心/ }).click();
 await page.waitForSelector(".recovery-item");
 await page.locator(".recovery-item .recovery-actions .btn").first().click();
 await page.waitForTimeout(600);
