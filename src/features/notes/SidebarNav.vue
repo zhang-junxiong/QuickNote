@@ -30,9 +30,11 @@ const emit = defineEmits<{
   "change-folder": [event: Event];
   "open-note": [relativePath: string];
   "show-tasks": [];
+  "open-vault": [];
   "open-daily": [];
   "daily-settings": [];
   "show-note-list": [];
+  "select-folder": [];
   "jump-to-heading": [index: number];
   "outline-focus-origin": [previous: EventTarget | null];
   "move-outline-section": [request: OutlineSectionMove, markdown: string, documentKey: string];
@@ -348,7 +350,7 @@ defineExpose({ focusFileTree, focusOutline });
           :notes-by-folder="notesByFolder"
           :reveal-request="folderRevealRequest"
           @create-child="promptFolder"
-          @select-folder="emit('show-note-list')"
+          @select-folder="emit('select-folder')"
           @open-note="emit('open-note', $event)"
         />
         <NoteTreeItem
@@ -368,6 +370,17 @@ defineExpose({ focusFileTree, focusOutline });
     </div>
 
     <div class="sidebar-footer">
+      <button
+        class="nav-item"
+        type="button"
+        title="密码保险库"
+        aria-label="密码保险库"
+        :disabled="!workspace.configured || folderBusy"
+        @click="emit('open-vault')"
+      >
+        <AppIcon name="lock" />
+        <span class="nav-label">密码保险库</span>
+      </button>
       <RouterLink class="nav-item" to="/sync" title="云同步" @click.capture="guardNavigation">
         <AppIcon name="sync" />
         <span class="nav-label">云同步</span>
@@ -585,7 +598,7 @@ defineExpose({ focusFileTree, focusOutline });
 }
 
 /* 矮窗口中让整栏自然滚动，避免固定导航把文件树挤到零高度。 */
-@media (max-height: 720px) {
+@media (max-height: 760px) {
   .sidebar {
     overflow-y: auto;
     scrollbar-width: thin;

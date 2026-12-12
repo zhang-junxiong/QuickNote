@@ -184,15 +184,23 @@ async fn prepare(context: &TeamContext<'_>) -> Result<Prepared, AppError> {
     let remote_all = objects.scoped_files(&pack.head, &context.binding.remote_directory)?;
     let mut remote_notes = BTreeMap::new();
     let mut body_size = 0usize;
-    let note_count = remote_all.keys().filter(|path| is_markdown(path)).count();
-    if note_count > MAX_FILES {
+    let primary_count = remote_all
+        .keys()
+        .filter(|path| team_files::primary_file(path))
+        .count();
+    if primary_count > MAX_FILES {
         return Err(over_limit());
     }
     // Only ask for body objects identified by paths inside the pinned tree.
-    // Remote note bodies are needed to discover relative attachments.
-    for (path, oid) in remote_all.iter().filter(|(path, _)| is_markdown(path)) {
+    // Read notes to discover relative attachments, and check the encrypted
+    // root vault before presenting a plan that could replace a local vault.
+    for (path, oid) in remote_all
+        .iter()
+        .filter(|(path, _)| team_files::primary_file(path))
+    {
         let body = read_remote(&transport, &objects, oid).await?;
         count_bytes(&mut body_size, body.len())?;
+        crate::git::payload::check_vault_file(path, &body)?;
         remote_notes.insert(path.clone(), body);
     }
     let candidates = team_files::remote_candidates(&remote_notes, &baseline)?;
@@ -209,7 +217,7 @@ async fn prepare(context: &TeamContext<'_>) -> Result<Prepared, AppError> {
     let remote: Files = remote_all
         .into_iter()
         .filter(|(path, _)| {
-            is_markdown(path) || candidates.contains(path) || local.contains_key(path)
+            team_files::primary_file(path) || candidates.contains(path) || local.contains_key(path)
         })
         .collect();
     let mut local_ids = BTreeMap::new();
@@ -671,6 +679,21 @@ mod tests {
         );
         assert!(plan.conflicts.is_empty());
         assert_eq!(plan.next.len(), 3);
+    }
+
+    #[test]
+    fn vault_conflicts_stay_binary_and_never_schedule_a_replacement() {
+        use crate::services::vault::VAULT_FILE;
+        let baseline = files(&[(VAULT_FILE, "base")]);
+        let local = files(&[(VAULT_FILE, "mine")]);
+        for remote in [files(&[(VAULT_FILE, "theirs")]), Files::new()] {
+            let plan = make_plan(&baseline, &local, &remote);
+            assert!(plan.download.is_empty() && plan.upload.is_empty());
+            assert_eq!(plan.conflicts.len(), 1);
+            assert!(plan.conflicts[0].is_binary);
+        }
+        let plan = make_plan(&Files::new(), &Files::new(), &local);
+        assert_eq!(plan.download[VAULT_FILE].as_deref(), Some("mine"));
     }
 
     #[test]

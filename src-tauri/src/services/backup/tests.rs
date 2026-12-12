@@ -74,6 +74,32 @@ fn creates_backup_with_manifest_and_hashes() {
 }
 
 #[test]
+fn vault_backup_roundtrips_ciphertext_without_key_files() {
+    use crate::services::vault::VAULT_FILE;
+
+    let (holder, root) = workspace();
+    let ciphertext = payload::vault_fixture();
+    std::fs::write(root.path().join(VAULT_FILE), ciphertext).unwrap();
+    let key = "Inbox/unlock.KEYX";
+    std::fs::write(root.path().join(key), b"fake-key-file").unwrap();
+    let output = holder.path().join("vault.zip");
+    create_backup(&root, &output, false, None).unwrap();
+    let manifest = read_manifest_of(&output);
+    assert!(manifest.entries.iter().any(|row| row.path == VAULT_FILE));
+    assert!(!manifest.entries.iter().any(|row| row.path == key));
+    assert!(is_sensitive_history_path(key));
+    assert!(validate_entry_path(key).is_err());
+    let target = holder.path().join("restored");
+    std::fs::create_dir_all(&target).unwrap();
+    let restored = PathBuf::from(restore(&output, &target, "notes").unwrap().path);
+    assert_eq!(
+        std::fs::read(restored.join(VAULT_FILE)).unwrap(),
+        ciphertext
+    );
+    assert!(!restored.join(key).exists());
+}
+
+#[test]
 fn backup_rejects_registered_non_ascii_lineage_before_creating_output() {
     use crate::services::workspace_registry::WorkspaceRegistry;
 

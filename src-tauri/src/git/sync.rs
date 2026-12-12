@@ -17,6 +17,7 @@ const DEFAULT_IGNORE: &str = concat!(
     "*.log\n",
     ".env\n",
     "*.key\n",
+    "*.keyx\n",
     "*.pem\n",
 );
 

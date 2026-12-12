@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::paths::WorkspaceRoot;
+use crate::git::payload;
 use crate::git::team_objects::{is_public_path, validate_scope, MAX_BLOB_BYTES};
 
 use super::note_images::{self, AssetLink};
@@ -16,6 +17,11 @@ const MAX_TREE_ENTRIES: usize = 20_000;
 const MAX_TEAM_FILES: usize = 5_000;
 const MAX_LOCAL_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PATH_UNITS: usize = 4096;
+
+/// Only the vault at the binding root is managed without a Markdown link.
+pub(super) fn primary_file(path: &str) -> bool {
+    is_markdown(path) || path.eq_ignore_ascii_case(super::vault::VAULT_FILE)
+}
 
 pub(super) fn collect_local(
     root: &WorkspaceRoot,
@@ -55,7 +61,7 @@ pub(super) fn collect_local(
             verify_entry(&path, &metadata, root)?;
             if metadata.is_dir() {
                 directories.push((path, relative));
-            } else if metadata.is_file() && is_markdown(&relative) {
+            } else if metadata.is_file() && primary_file(&relative) {
                 read_file(&mut files, &mut total_bytes, relative, &path)?;
             }
         }
@@ -81,7 +87,7 @@ pub(super) fn remote_candidates(
     baseline: &BTreeMap<String, String>,
 ) -> Result<BTreeSet<String>, AppError> {
     let mut attachments = BTreeSet::new();
-    for path in baseline.keys().filter(|path| !is_markdown(path)) {
+    for path in baseline.keys().filter(|path| !primary_file(path)) {
         if is_public_path(path) {
             check_relative(path)?;
             insert_attachment(&mut attachments, path.clone())?;
@@ -237,6 +243,7 @@ fn read_file(
     if bytes.len() > max {
         return Err(limit_error());
     }
+    payload::check_vault_file(&relative, &bytes)?;
     *total += bytes.len();
     if files.insert(relative, bytes).is_some() {
         return Err(alias_error());
@@ -281,7 +288,7 @@ pub(super) fn attachment_path(note: &str, target: &str) -> Option<String> {
         }
     }
     let relative = parts.join("/");
-    if is_markdown(&relative) || check_relative(&relative).is_err() {
+    if primary_file(&relative) || check_relative(&relative).is_err() {
         return None;
     }
     Some(relative)
@@ -319,6 +326,31 @@ mod tests {
             .join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
         fs::create_dir_all(destination.parent().unwrap()).unwrap();
         fs::write(destination, bytes).unwrap();
+    }
+
+    #[test]
+    fn vault_is_managed_only_at_root_and_never_enrolls_a_key_file() {
+        use crate::services::vault::VAULT_FILE;
+
+        let (_folder, root) = workspace();
+        let ciphertext = payload::vault_fixture();
+        put(&root, VAULT_FILE, ciphertext);
+        put(&root, "other.kdbx", b"unrelated");
+        put(&root, &format!("sub/{VAULT_FILE}"), b"unrelated");
+        put(&root, "unlock.keyx", b"private key file");
+        let initial = collect_local(&root, &BTreeMap::new()).unwrap();
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[VAULT_FILE], ciphertext);
+        // A link to the already managed vault must not cause duplicate reads.
+        let note = format!("[Vault]({VAULT_FILE})\n[Key](unlock.keyx)");
+        put(&root, "note.md", note.as_bytes());
+        let prior = BTreeMap::from([(VAULT_FILE.to_owned(), "previous".to_string())]);
+        let current = collect_local(&root, &prior).unwrap();
+        assert_eq!(current.len(), 2);
+        assert_eq!(current[VAULT_FILE], ciphertext);
+        assert!(!current.contains_key("unlock.keyx"));
+        put(&root, VAULT_FILE, b"impostor");
+        assert!(collect_local(&root, &prior).is_err());
     }
 
     #[test]

@@ -126,6 +126,18 @@ pub fn conflict_detail(
         return Err(out_of_scope());
     }
     let revision = conflict_revision(root, branch, path)?;
+    if path.to_ascii_lowercase().ends_with(".kdbx") {
+        return Ok(ConflictDetail {
+            revision: Some(revision),
+            path: path.to_owned(),
+            local_content: None,
+            remote_content: None,
+            base_content: None,
+            is_binary: true,
+            local_label: "本地版本".to_owned(),
+            remote_label: format!("绑定的远端 {branch}"),
+        });
+    }
     let local_bytes = payload::worktree_bytes(root, path, 64 * 1024 * 1024)?;
     let remote_bytes = remote_file_for_resolution(root, branch, path)?;
     let base_bytes =
@@ -164,7 +176,7 @@ pub fn remote_file_for_resolution(
     if path_match.is_empty() {
         return Ok(None);
     }
-    git_show_bytes(root, &head, path)?
-        .map(Some)
-        .ok_or_else(stale_preview)
+    let bytes = git_show_bytes(root, &head, path)?.ok_or_else(stale_preview)?;
+    payload::check_vault_file(path, &bytes)?;
+    Ok(Some(bytes))
 }

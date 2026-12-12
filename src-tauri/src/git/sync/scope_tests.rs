@@ -136,6 +136,84 @@ fn assert_remote(remote: &Path, path: &str, bytes: &[u8]) {
 }
 
 #[test]
+fn vault_sync_roundtrips_ciphertext_and_preserves_both_sides_of_a_conflict() {
+    use crate::services::vault::{test_vault_bytes, VAULT_FILE};
+
+    let temp = tempfile::tempdir().unwrap();
+    let remote = seed_shared_branch(temp.path());
+    let mut a = Device::register(temp.path(), "vault-a");
+    let mut b = Device::register(temp.path(), "vault-b");
+    let whole = scoped_options(&remote, "whole", &[]);
+    a.sync(&whole);
+    let initial = payload::vault_fixture();
+    fs::write(a.root.join(VAULT_FILE), initial).unwrap();
+    a.write("Inbox/never-sync.keyx", "synthetic-key");
+    let plan = a.plan(&whole);
+    assert!(plan
+        .local_changes
+        .iter()
+        .any(|row| row.path == VAULT_FILE && row.is_binary));
+    assert!(!plan
+        .local_changes
+        .iter()
+        .any(|row| row.path.ends_with(".keyx")));
+    assert!(a.execute(&whole, &plan).unwrap().pushed);
+    assert_remote(&remote, VAULT_FILE, initial);
+    assert!(
+        git_show_bytes(&remote, "refs/heads/main", "Inbox/never-sync.keyx")
+            .unwrap()
+            .is_none()
+    );
+    let plan = b.plan(&whole);
+    assert!(
+        plan.initial_pull
+            && plan
+                .remote_changes
+                .iter()
+                .any(|row| row.path == VAULT_FILE && row.is_binary)
+    );
+    b.execute(&whole, &plan).unwrap();
+    assert_eq!(fs::read(b.root.join(VAULT_FILE)).unwrap(), initial);
+
+    // A clean, tracked vault must not be removed by a scope contraction.
+    let folders = vec!["Alpha".to_string()];
+    let blocked =
+        crate::services::sync::set_folder_scope(&b.root, temp.path(), "device-b", Some(folders))
+            .unwrap_err();
+    assert!(blocked.message.contains("保险库"));
+    assert_eq!(fs::read(b.root.join(VAULT_FILE)).unwrap(), initial);
+    let mut selected = Device::register(temp.path(), "selected");
+    let selected_options = scoped_options(&remote, "selected", &["Alpha"]);
+    let plan = selected.plan(&selected_options);
+    assert!(!plan.remote_changes.iter().any(|row| row.path == VAULT_FILE));
+    selected.execute(&selected_options, &plan).unwrap();
+    assert!(!selected.root.join(VAULT_FILE).exists());
+    assert_remote(&remote, VAULT_FILE, initial);
+
+    let alice = test_vault_bytes("alice-vault");
+    let bob = test_vault_bytes("bob-vault");
+    fs::write(a.root.join(VAULT_FILE), &alice).unwrap();
+    fs::write(b.root.join(VAULT_FILE), &bob).unwrap();
+    assert!(a.sync(&whole).pushed);
+    let plan = b.plan(&whole);
+    assert!(!plan.can_auto_sync);
+    assert!(plan
+        .conflicts
+        .iter()
+        .any(|row| row.path == VAULT_FILE && row.is_binary));
+    let detail = super::conflict_detail(&b.root, "main", VAULT_FILE, None).unwrap();
+    assert!(
+        detail.is_binary
+            && detail.local_content.is_none()
+            && detail.remote_content.is_none()
+            && detail.base_content.is_none()
+    );
+    assert!(b.execute(&whole, &plan).is_err());
+    assert_eq!(fs::read(b.root.join(VAULT_FILE)).unwrap(), bob);
+    assert_remote(&remote, VAULT_FILE, &alice);
+}
+
+#[test]
 fn remote_folder_listing_handles_trees_over_the_text_output_limit() {
     let temp = tempfile::tempdir().unwrap();
     let device = Device::register(temp.path(), "large-tree");

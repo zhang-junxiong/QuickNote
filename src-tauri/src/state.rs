@@ -361,6 +361,7 @@ pub struct AppState {
     pub note_locks: NoteWriteRegistry,
     pub cloud: Arc<CloudService>,
     pub ai: crate::services::ai_runtime::AiRuntime,
+    pub(crate) vault: crate::services::vault::Vault,
     pub pending_open_files: Mutex<Vec<String>>,
     pending_note_links: Mutex<PendingReading<WorkspaceOpenRequest>>,
     external_docs: Mutex<HashMap<String, ExternalDocEntry>>,
@@ -423,6 +424,7 @@ impl AppState {
             note_locks: NoteWriteRegistry::default(),
             cloud,
             ai,
+            vault: Default::default(),
             pending_open_files: Mutex::new(Vec::new()),
             pending_note_links: Mutex::new(PendingReading::default()),
             external_docs: Mutex::new(HashMap::new()),
@@ -992,6 +994,7 @@ impl AppState {
     }
 
     fn apply_current_workspace(&self, record: &WorkspaceRecordDto) {
+        self.vault.lock_all();
         if let Err(error) =
             self.update_config(|config| config.workspace_root = Some(record.root.clone()))
         {
@@ -1000,6 +1003,7 @@ impl AppState {
     }
 
     fn sync_config_to_current(&self) {
+        self.vault.lock_all();
         let current = self.current_workspace();
         if let Err(error) =
             self.update_config(|config| config.workspace_root = current.map(|record| record.root))

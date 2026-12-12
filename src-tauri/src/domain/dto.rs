@@ -68,6 +68,8 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    #[serde(default)]
+    pub note_list_collapsed: bool,
     #[serde(default = "default_editor_font_size")]
     pub editor_font_size: u32,
     #[serde(default)]
@@ -118,6 +120,7 @@ impl Default for AppConfig {
             workspace_root: None,
             theme: default_theme(),
             sidebar_collapsed: false,
+            note_list_collapsed: false,
             editor_font_size: DEFAULT_EDITOR_FONT_SIZE,
             editor_auto_pair_brackets: false,
             editor_auto_pair_markdown: false,
@@ -167,6 +170,7 @@ where
 pub struct ConfigPatch {
     pub theme: Option<String>,
     pub sidebar_collapsed: Option<bool>,
+    pub note_list_collapsed: Option<bool>,
     pub editor_font_size: Option<u32>,
     pub editor_auto_pair_brackets: Option<bool>,
     pub editor_auto_pair_markdown: Option<bool>,

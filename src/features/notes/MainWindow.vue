@@ -10,6 +10,7 @@ import { useOpenFilesStore } from "@/stores/open-files";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { useToastStore } from "@/stores/toast";
 import AppIcon from "@/components/ui/AppIcon.vue";
+import VaultDialog from "@/features/vault/VaultDialog.vue";
 import EditorPane from "@/features/editor/EditorPane.vue";
 import WritingStatisticsButton from "@/features/editor/WritingStatisticsButton.vue";
 import type { WritingStatisticsSnapshot } from "@/features/editor/writing-statistics";
@@ -51,6 +52,13 @@ const quickHeadingNavigation =
   shallowRef<ReturnType<InstanceType<typeof EditorPane>["prepareHeadingNavigation"]>>(null);
 const quickOpening = ref(false);
 const taskTarget = ref<{ id: string; root: string } | null>(null);
+const vaultTarget = ref<{ id: string; root: string } | null>(null);
+function openVault() {
+  const { currentWorkspaceId, root } = workspace;
+  if (currentWorkspaceId && root && !session.exitLocked && finishTableEdit()) {
+    vaultTarget.value = { id: currentWorkspaceId, root };
+  }
+}
 const daily = ref<InstanceType<typeof DailyNoteActions> | null>(null);
 function showTasks() {
   if (workspace.currentWorkspaceId && workspace.root && finishTableEdit())
@@ -111,6 +119,12 @@ watch(
 const sidebarCollapsed = computed(
   () => app.sidebarCollapsed && !revealOutline.value && !compactLayout.value,
 );
+// 列表专属视图可临时展开，不覆盖用户选定的桌面布局。
+const listRevealed = ref(false);
+const noteListCollapsed = computed(
+  () =>
+    !compactLayout.value && workspace.configured && app.noteListCollapsed && !listRevealed.value,
+);
 const outlineDocumentKey = computed(() =>
   session.path && !session.loading
     ? JSON.stringify([session.workspaceId, session.workspaceRoot, session.path])
@@ -153,6 +167,8 @@ watch(
 let refreshTimer: number | null = null;
 
 watch([() => workspace.currentWorkspaceId, () => workspace.root], () => {
+  vaultTarget.value = null;
+  listRevealed.value = false;
   quickOpenTarget.value = null;
   quickHeadingNavigation.value = null;
   quickOpenFocus = null;
@@ -279,6 +295,7 @@ async function openTreeNote(relativePath: string) {
     workspace.selectNote(relativePath);
     const separator = relativePath.lastIndexOf("/");
     workspace.selectFolder(separator < 0 ? null : relativePath.slice(0, separator));
+    listRevealed.value = false;
     if (compactLayout.value) compactPane.value = "editor";
     await nextTick();
     if (currentSession()) await editorPane.value?.focus();
@@ -679,11 +696,29 @@ function showCompactNotes() {
   if (compactLayout.value && selectCompactPane("notes")) void noteList.value?.focusArticleList();
 }
 
+function toggleNoteList() {
+  if (listRevealed.value) {
+    listRevealed.value = false;
+    return;
+  }
+  void app.toggleNoteList();
+}
+
+function revealNoteList() {
+  if (compactLayout.value) showCompactNotes();
+  else if (app.noteListCollapsed) listRevealed.value = true;
+}
+
+function selectTreeFolder() {
+  listRevealed.value = false;
+  showCompactNotes();
+}
+
 async function showWorkspaceSearch() {
   if (compactLayout.value) {
     if (!selectCompactPane("notes")) return;
     await nextTick();
-  }
+  } else if (noteListCollapsed.value) listRevealed.value = true;
   await noteList.value?.focusSearch();
 }
 
@@ -701,6 +736,7 @@ async function showArticles() {
   if (switchingWorkspace.value || openingFolder.value || !finishTableEdit()) return;
   outlineOpen.value = false;
   compactPane.value = "notes";
+  if (noteListCollapsed.value) listRevealed.value = true;
   if (workspace.viewMode === "trash" || workspace.viewMode === "recovery") {
     workspace.selectFolder(workspace.selectedFolder);
   }
@@ -775,7 +811,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :inert="!!vaultTarget">
     <header class="topbar">
       <div class="brand">
         <span class="brand-mark">Q</span>
@@ -794,6 +830,19 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
         @click="toggleSidebar"
       >
         <AppIcon name="panel" />
+      </button>
+      <button
+        v-if="!compactLayout && workspace.configured"
+        class="btn btn-ghost note-list-toggle"
+        type="button"
+        aria-controls="note-list"
+        :aria-expanded="!noteListCollapsed"
+        :aria-label="noteListCollapsed ? '展开笔记列表' : '收起笔记列表'"
+        :title="noteListCollapsed ? '展开笔记列表（Ctrl+Shift+2）' : '收起笔记列表'"
+        @click="toggleNoteList"
+      >
+        <AppIcon name="list" :size="16" />
+        笔记列表
       </button>
 
       <div class="topbar-spacer" />
@@ -900,7 +949,11 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
     </nav>
     <div
       class="main-grid"
-      :class="{ 'sidebar-collapsed': sidebarCollapsed, 'compact-layout': compactLayout }"
+      :class="{
+        'sidebar-collapsed': sidebarCollapsed,
+        'note-list-collapsed': noteListCollapsed,
+        'compact-layout': compactLayout,
+      }"
       :data-compact-pane="visibleCompactPane"
     >
       <SidebarNav
@@ -920,14 +973,17 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
         @change-folder="onWorkspaceChange"
         @open-note="openTreeNote"
         @show-tasks="showTasks"
+        @open-vault="openVault"
         @open-daily="daily?.openToday()"
         @daily-settings="daily?.settings()"
-        @show-note-list="showCompactNotes"
+        @show-note-list="revealNoteList"
+        @select-folder="selectTreeFolder"
         @jump-to-heading="jumpToOutlineHeading"
         @outline-focus-origin="editorPane?.rememberOutlineOrigin($event)"
         @move-outline-section="moveOutlineSection"
       />
       <NoteListPane
+        v-show="!noteListCollapsed"
         id="note-list"
         ref="noteList"
         @opened-note="showCompactEditor"
@@ -972,6 +1028,12 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
       <WindowZoomIndicator />
       <span class="status-item">v{{ app.version }}</span>
     </footer>
+    <VaultDialog
+      v-if="vaultTarget"
+      :workspace-id="vaultTarget.id"
+      :root="vaultTarget.root"
+      @close="vaultTarget = null"
+    />
     <WorkspaceTasksDialog
       v-if="taskTarget"
       :target="taskTarget"
@@ -1049,6 +1111,11 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
   flex: 1;
 }
 
+.note-list-toggle[aria-expanded="true"] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
 .app-error {
   display: flex;
   align-items: center;
@@ -1119,14 +1186,20 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
 }
 
 .main-grid {
+  --sidebar-width: 208px;
+  --list-width: 286px;
   display: grid;
   flex: 1;
   min-height: 0;
-  grid-template-columns: 208px 286px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) var(--list-width) minmax(0, 1fr);
 }
 
 .main-grid.sidebar-collapsed {
-  grid-template-columns: 64px 286px minmax(0, 1fr);
+  --sidebar-width: 64px;
+}
+
+.main-grid.note-list-collapsed {
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
 }
 
 .compact-panes {
@@ -1229,11 +1302,12 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/workspaces") {
   }
 
   .main-grid {
-    grid-template-columns: 180px 252px minmax(0, 1fr);
+    --sidebar-width: 180px;
+    --list-width: 252px;
   }
 
   .main-grid.sidebar-collapsed {
-    grid-template-columns: 60px 252px minmax(0, 1fr);
+    --sidebar-width: 60px;
   }
 
   .status-path {

@@ -295,6 +295,7 @@ impl TeamObjectRepo {
                     return Err(pack_error());
                 }
                 let bytes = self.blob(oid)?;
+                payload::check_vault_file(relative, &bytes)?;
                 if payload::known_secret(&bytes) {
                     return Err(scope_error(
                         "上传内容可能包含密钥或令牌，请检查文件后重新预览",
@@ -686,6 +687,57 @@ mod tests {
         );
         assert_eq!(target.blob_ids().unwrap(), BTreeSet::from([alice, next]));
     }
+    #[test]
+    fn vault_scoped_push_rejects_plaintext_and_does_not_fetch_sibling_blobs() {
+        use crate::services::vault::VAULT_FILE;
+
+        let (root, source, head, _alice, bob) = fixture();
+        git(source.path(), &["update-ref", "refs/heads/main", &head]).unwrap();
+        let remote = url::Url::from_directory_path(source.path()).unwrap();
+        let target = TeamObjectRepo::new(root.path()).unwrap();
+        target
+            .accept_metadata_pack(
+                pack(&source, &head, &["--revs", "--filter=blob:none"]),
+                &head,
+            )
+            .unwrap();
+        let bad = target.hash_blob(b"synthetic plain text".to_vec()).unwrap();
+        assert!(target
+            .commit_scope(
+                &head,
+                "teams/alice",
+                &BTreeMap::from([(VAULT_FILE.into(), Some(bad.clone()))]),
+            )
+            .is_err());
+        assert!(target
+            .commit_scope(
+                &head,
+                "teams/alice",
+                &BTreeMap::from([("unlock.KEYX".into(), Some(bad))]),
+            )
+            .is_err());
+        let ciphertext = payload::vault_fixture();
+        let oid = target.hash_blob(ciphertext.to_vec()).unwrap();
+        let commit = target
+            .commit_scope(
+                &head,
+                "teams/alice",
+                &BTreeMap::from([(VAULT_FILE.into(), Some(oid.clone()))]),
+            )
+            .unwrap();
+        target
+            .push_ref(remote.as_str(), "main", &head, &commit, None)
+            .unwrap();
+        let actual = source.scoped_files(&commit, "teams/alice").unwrap();
+        assert_eq!(actual[VAULT_FILE], oid);
+        assert_eq!(source.blob(&oid).unwrap(), ciphertext);
+        assert_eq!(
+            source.scoped_files(&commit, "teams/alice2").unwrap()["note.md"],
+            bob
+        );
+        assert!(!target.blob_ids().unwrap().contains(&bob));
+    }
+
     #[test]
     fn fast_forward_push_works_without_sibling_contents_and_rejects_rewind() {
         let (root, source, head, alice, bob) = fixture();

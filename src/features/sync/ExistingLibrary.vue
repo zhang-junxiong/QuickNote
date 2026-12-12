@@ -289,7 +289,8 @@ async function bindAndPreview() {
             本机只检出所选目录及共享附件。Git 对象按整库传输。
           </p>
           <p v-else-if="scope === 'folder'">
-            所选 Gitee 目录直接对应本地文件夹，只同步目录内的笔记和引用的附件。
+            所选 Gitee 目录对应本地文件夹。同步范围包括笔记、引用的附件和该目录下的 QuickNote
+            加密保险库。
           </p>
           <div class="actions">
             <button

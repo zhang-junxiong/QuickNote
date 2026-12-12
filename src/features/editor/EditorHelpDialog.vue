@@ -592,7 +592,8 @@ onMounted(() => {
                   <kbd>Ctrl+Shift+S</kbd> 将当前编辑内容另存为一篇笔记。
                 </p>
                 <p>
-                  <kbd>Ctrl+Shift+2</kbd> 聚焦笔记列表，<kbd>Ctrl+Shift+3</kbd>
+                  点顶栏「笔记列表」可单独收起或展开中间栏，重启后保留选择。
+                  <kbd>Ctrl+Shift+2</kbd> 显示并聚焦笔记列表，<kbd>Ctrl+Shift+3</kbd>
                   展开文件夹树并聚焦当前目录。
                 </p>
                 <p>

@@ -122,6 +122,7 @@ fn blocks_sensitive_paths() {
     assert!(is_blocked_path("logs/app.log"));
     assert!(is_blocked_path(".quicknote/cache.json"));
     assert!(is_blocked_path("token.key"));
+    assert!(is_blocked_path("Inbox/unlock.KEYX"));
     assert!(is_blocked_path("notes.md.tmp"));
     assert!(!is_blocked_path("Inbox/note.md"));
     assert!(!is_blocked_path("assets/images/a.png"));
@@ -1163,6 +1164,31 @@ fn assert_mixed_save_both(expect_rename: bool) {
         "# 下一次正常同步\n"
     );
     assert!(!root.join(".git/MERGE_HEAD").exists());
+}
+
+#[test]
+fn vault_plaintext_and_earlier_impostor_commits_are_not_pushed() {
+    use crate::services::vault::VAULT_FILE;
+
+    assert!(test_git());
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("local");
+    let remote = temp.path().join("remote.git");
+    init_bare(&remote);
+    init_repo(&root);
+    write(
+        &root.join(VAULT_FILE),
+        "synthetic plaintext hidden under reserved name",
+    );
+    let error = do_sync(&root, &remote, &Resolutions::new()).unwrap_err();
+    assert!(error.message.contains("保险库"));
+    commit_all(&root, "bad vault");
+    fs::remove_file(root.join(VAULT_FILE)).unwrap();
+    write(&root.join("ordinary.md"), "# Legitimate");
+    commit_all(&root, "drop bad vault");
+    let error = do_sync(&root, &remote, &Resolutions::new()).unwrap_err();
+    assert!(error.message.contains("保险库"));
+    assert!(local_head(&remote).is_none());
 }
 
 #[test]

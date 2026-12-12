@@ -127,6 +127,9 @@ pub fn apply_patch(config: &mut AppConfig, patch: &ConfigPatch) {
     if let Some(collapsed) = patch.sidebar_collapsed {
         config.sidebar_collapsed = collapsed;
     }
+    if let Some(collapsed) = patch.note_list_collapsed {
+        config.note_list_collapsed = collapsed;
+    }
     if let Some(size) = patch.editor_font_size {
         config.editor_font_size = size;
     }
@@ -199,6 +202,30 @@ mod tests {
         assert_eq!(config.theme, "dark");
         assert!(config.sidebar_collapsed);
         assert_eq!(config.editor_font_size, 15);
+    }
+
+    #[test]
+    fn note_list_and_sidebar_persist_independently_from_legacy_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, r#"{"sidebarCollapsed":true,"theme":"dark"}"#).unwrap();
+        let mut config = load(&path);
+        assert!(config.sidebar_collapsed);
+        assert!(!config.note_list_collapsed);
+        for (patch, expected) in [
+            (r#"{"noteListCollapsed":true}"#, (true, true)),
+            (r#"{"sidebarCollapsed":false}"#, (false, true)),
+            (r#"{"noteListCollapsed":false}"#, (false, false)),
+        ] {
+            apply_patch(&mut config, &serde_json::from_str(patch).unwrap());
+            save(&path, &config).unwrap();
+            config = load(&path);
+            assert_eq!(
+                (config.sidebar_collapsed, config.note_list_collapsed),
+                expected
+            );
+            assert_eq!(config.theme, "dark");
+        }
     }
 
     #[test]

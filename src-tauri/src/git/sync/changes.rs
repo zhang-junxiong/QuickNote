@@ -304,7 +304,7 @@ pub(super) fn remote_all_files(root: &Path, branch: &str) -> Result<Vec<SyncChan
             path: path.to_string(),
             kind: "added".to_string(),
             direction: "remote-to-local".to_string(),
-            is_binary: false,
+            is_binary: is_binary_extension(path),
             old_path: None,
         })
         .collect())
@@ -314,7 +314,7 @@ pub(super) fn is_binary_extension(path: &str) -> bool {
     let lower = path.to_lowercase();
     [
         ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".pdf", ".zip", ".7z", ".rar",
-        ".exe", ".dll", ".so", ".dylib", ".mp3", ".mp4", ".mov", ".woff", ".woff2",
+        ".exe", ".dll", ".so", ".dylib", ".mp3", ".mp4", ".mov", ".woff", ".woff2", ".kdbx",
     ]
     .iter()
     .any(|extension| lower.ends_with(extension))

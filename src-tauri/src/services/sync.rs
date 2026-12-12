@@ -79,6 +79,17 @@ pub(crate) fn set_folder_scope(
     if folders == previous {
         return Ok(previous);
     }
+    // Sparse checkout would remove a clean tracked vault. In a new workspace,
+    // creating the same exclusion would instead block the first upload.
+    if previous.is_none()
+        && folders.is_some()
+        && root.join(super::vault::VAULT_FILE).try_exists()?
+    {
+        return Err(AppError::new(
+            ErrorCode::GitMergeConflict,
+            "选择部分目录会排除本机根目录的密码保险库。请保留全部目录同步，或在另一空目录接入所选目录。",
+        ));
+    }
     let bytes =
         serde_json::to_vec(&folders).map_err(|_| AppError::internal("无法保存本机同步目录设置"))?;
     if initialized {

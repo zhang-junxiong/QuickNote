@@ -28,6 +28,8 @@ pub fn show_main_window(app: &AppHandle) {
 
 pub fn hide_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        app.state::<AppState>().vault.lock_all();
+        let _ = window.emit("quicknote-vault-locked", ());
         let _ = window.hide();
     }
 }
@@ -111,6 +113,7 @@ pub fn request_quit(app: &AppHandle) {
     let labels = editing_window_labels(app);
 
     if labels.is_empty() {
+        app.state::<AppState>().vault.shutdown();
         app.exit(0);
         return;
     }
@@ -196,9 +199,11 @@ pub fn quit_ready(
         {
             Some(QuitReadyAction::Exit) => {
                 log::info!("所有窗口已完成保存，退出 QuickNote");
+                app.state::<AppState>().vault.shutdown();
                 app.exit(0);
             }
             Some(QuitReadyAction::Install(ready)) => {
+                state.vault.shutdown();
                 if ready.send(()).is_err() && state.quit.cancel(generation) {
                     notify_quit_cancelled(app, generation, "更新请求已结束");
                 }

@@ -82,6 +82,7 @@ pub(super) fn is_private_file_name(name: &str) -> bool {
     lower == ".env"
         || lower.starts_with(".env.")
         || lower.ends_with(".key")
+        || lower.ends_with(".keyx")
         || lower.ends_with(".pem")
         || lower.ends_with(".pfx")
         || lower.ends_with(".p12")

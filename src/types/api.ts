@@ -22,6 +22,8 @@ export const ERROR_CODES = [
   "GIT_REPOSITORY_BUSY",
   "GIT_TIMEOUT",
   "CREDENTIAL_STORE_UNAVAILABLE",
+  "VAULT_LOCKED",
+  "VAULT_CHANGED",
   "CLIPBOARD_UNAVAILABLE",
   "CLIPBOARD_NO_IMAGE",
   "UNSUPPORTED_FILE_TYPE",
@@ -68,6 +70,7 @@ export interface AppConfig {
   workspaceRoot: string | null;
   theme: string;
   sidebarCollapsed: boolean;
+  noteListCollapsed?: boolean;
   editorFontSize: number;
   editorAutoPairBrackets?: boolean;
   editorAutoPairMarkdown?: boolean;
@@ -90,6 +93,7 @@ export interface AppConfig {
 export interface ConfigPatch {
   theme?: ThemeMode;
   sidebarCollapsed?: boolean;
+  noteListCollapsed?: boolean;
   editorFontSize?: number;
   editorAutoPairBrackets?: boolean;
   editorAutoPairMarkdown?: boolean;

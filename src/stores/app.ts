@@ -72,6 +72,9 @@ export const useAppStore = defineStore("app", () => {
   let zoomQueue = Promise.resolve();
   let latestZoomRequest = 0;
   const sidebarCollapsed = ref(false);
+  const noteListCollapsed = ref(false);
+  let noteListWrites = Promise.resolve();
+  let noteListRevision = 0;
   const quickCaptureShortcut = ref(DEFAULT_QUICK_CAPTURE_SHORTCUT);
   const editorFormatShortcuts = ref<EditorFormatShortcuts>({});
   const shortcutSettingsBusy = ref(false);
@@ -167,6 +170,8 @@ export const useAppStore = defineStore("app", () => {
         requestedZoom = isWindowZoom(config.windowZoom) ? config.windowZoom : WINDOW_ZOOM_DEFAULT;
       }
       sidebarCollapsed.value = config.sidebarCollapsed;
+      // 同步页面会再次读取配置，不覆盖本次运行中用户刚选的布局。
+      if (!noteListRevision) noteListCollapsed.value = config.noteListCollapsed === true;
       if (
         shortcutRevision === shortcutSettingsRevision &&
         request === editorPreferencesRead &&
@@ -225,6 +230,23 @@ export const useAppStore = defineStore("app", () => {
   async function toggleSidebar() {
     sidebarCollapsed.value = !sidebarCollapsed.value;
     await updateConfig({ sidebarCollapsed: sidebarCollapsed.value });
+  }
+
+  function toggleNoteList(): Promise<void> {
+    const collapsed = !noteListCollapsed.value;
+    noteListCollapsed.value = collapsed;
+    const revision = ++noteListRevision;
+    // 立即响应点击，但按顺序保存，避免快速开合后旧值最后落盘。
+    noteListWrites = noteListWrites.then(async () => {
+      try {
+        await configService.update({ noteListCollapsed: collapsed });
+      } catch (error) {
+        if (revision === noteListRevision) {
+          toast.error(`未能保存笔记列表布局，本次仍有效（${normalizeApiError(error).message}）`);
+        }
+      }
+    });
+    return noteListWrites;
   }
 
   async function setEditorFontSize(size: number) {
@@ -402,6 +424,7 @@ export const useAppStore = defineStore("app", () => {
     windowZoom,
     windowZoomBusy: computed(() => pendingZoom.value > 0),
     sidebarCollapsed,
+    noteListCollapsed,
     quickCaptureShortcut,
     editorFormatShortcuts,
     shortcutSettingsBusy,
@@ -411,6 +434,7 @@ export const useAppStore = defineStore("app", () => {
     setTheme,
     cycleTheme,
     toggleSidebar,
+    toggleNoteList,
     setEditorFontSize,
     setEditorAutoPair,
     setEditorChineseTyping,

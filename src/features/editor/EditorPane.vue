@@ -1508,7 +1508,7 @@ onBeforeUnmount(() => {
         <p v-if="workspace.selectedPath" class="muted mono">
           {{ workspace.selectedPath }}
         </p>
-        <p v-else class="muted">从中间列表选择一篇笔记开始编辑</p>
+        <p v-else class="muted">从文件夹树或笔记列表打开一篇笔记</p>
       </div>
       <div class="editor-header-actions">
         <BacklinksButton
@@ -1825,7 +1825,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-else-if="!workspace.selectedPath" class="editor-empty">
         <h3>开始记录</h3>
-        <p class="muted">从中间列表选择一篇笔记，或新建一篇 Markdown 笔记。</p>
+        <p class="muted">从左侧打开笔记，按 Ctrl+P 快速查找，或新建一篇 Markdown 笔记。</p>
       </div>
       <div v-else-if="session.loading" class="editor-empty">正在读取笔记…</div>
       <div v-else-if="!session.path" class="editor-empty">

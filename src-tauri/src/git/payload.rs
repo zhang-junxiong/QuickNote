@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::paths::validate_relative;
+use crate::services::vault::{is_vault_payload, VAULT_FILE};
 use crate::services::wiki_model::{
     open_bounded_regular_file, portable_revision, verify_bounded_regular_file, wiki_link,
     WikiDocument, WikiManifest, WikiRelease,
@@ -99,7 +100,7 @@ pub(super) fn is_blocked_path(path: &str) -> bool {
             )
             || part.starts_with("id_rsa")
             || part.starts_with("id_ed25519")
-            || [".key", ".pem", ".pfx", ".p12", ".log", ".tmp"]
+            || [".key", ".keyx", ".pem", ".pfx", ".p12", ".log", ".tmp"]
                 .iter()
                 .any(|suffix| part.ends_with(suffix))
         {
@@ -216,11 +217,30 @@ fn checked_metadata(path: &str, bytes: &[u8]) -> Result<(), AppError> {
     Ok(())
 }
 
+/// The reserved vault name must never be a way to upload plaintext. This
+/// structural check does not unlock the vault or replace authenticated opening.
+pub(crate) fn check_vault_file(path: &str, bytes: &[u8]) -> Result<(), AppError> {
+    if path.eq_ignore_ascii_case(VAULT_FILE) && (path != VAULT_FILE || !is_vault_payload(bytes)) {
+        return Err(AppError::new(
+            ErrorCode::GitMergeConflict,
+            "保险库文件名称或加密格式不正确，已停止同步。请先检查密码保险库。",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn vault_fixture() -> &'static [u8] {
+    static ENCRYPTED: OnceLock<Vec<u8>> = OnceLock::new();
+    ENCRYPTED.get_or_init(|| crate::services::vault::test_vault_bytes("sync-vault"))
+}
+
 fn checked_content(path: Option<&str>, bytes: &[u8]) -> Result<(), AppError> {
     if known_secret(bytes) {
         return Err(blocked());
     }
     if let Some(path) = path {
+        check_vault_file(path, bytes)?;
         if path == IDENTITY_PATH {
             lineage(bytes)?;
         } else {
@@ -539,6 +559,7 @@ fn add_checked_path(
     }
     let paths = objects.entry(id.to_string()).or_default();
     if path == IDENTITY_PATH
+        || path.eq_ignore_ascii_case(VAULT_FILE)
         || wiki_namespace(path).is_some_and(|inside| inside.starts_with("metadata/"))
     {
         paths.insert(path.to_string());

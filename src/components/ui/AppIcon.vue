@@ -14,6 +14,8 @@ export type IconName =
   | "moon"
   | "file"
   | "panel"
+  | "list"
+  | "lock"
   | "refresh"
   | "edit"
   | "alert"
@@ -58,6 +60,8 @@ const icons: Record<IconName, string[]> = {
   moon: ["M20.5 14.3A8.8 8.8 0 0 1 9.7 3.5a8.8 8.8 0 1 0 10.8 10.8z"],
   file: ["M6 3h8l4 4v14H6z", "M14 3v4.5h4.5"],
   panel: ["M4 5h16v14H4z", "M9.5 5v14"],
+  lock: ["M7 10V7a5 5 0 0 1 10 0v3", "M5 10h14v11H5z", "M12 14v3"],
+  list: ["M4 6h1m4 0h11", "M4 12h1m4 0h11", "M4 18h1m4 0h11"],
   refresh: ["M20 12a8 8 0 1 1-2.3-5.6", "M20 3.5v5h-5"],
   edit: ["M4 20h4l10-10-4-4L4 16z", "M13.5 5.5l4 4"],
   alert: ["M12 3.5l9 16.5H3z", "M12 9v4.5", "M12 17h.01"],

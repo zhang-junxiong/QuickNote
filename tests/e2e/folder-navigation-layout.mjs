@@ -30,7 +30,7 @@ for(const status of statuses){
  for(const relativePath of paths) documents.set(status.id+':'+relativePath,{relativePath,content:'# '+status.name+'\n\n合成正文 '+relativePath,revision:'r1',modifiedAt:null});
 }
 let active=statuses[0];let registered=statuses.slice(0,2);let revision=1;
-const config={theme:'light',editorFontSize:15,sidebarCollapsed:false,editorFormatShortcuts:{},quickCaptureShortcut:'Ctrl+Shift+N'};
+const config={theme:'light',editorFontSize:15,sidebarCollapsed:false,noteListCollapsed:false,editorFormatShortcuts:{},quickCaptureShortcut:'Ctrl+Shift+N'};
 window.qa={calls:[],unexpected:[],documents,drafts,statuses,longPath,failWrites:false,failures:[],config};
 function entries(id){return directories.get(id).map(relativePath=>({relativePath,name:relativePath.split('/').at(-1),isDir:true,modifiedAt:null,size:0}));}
 window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback:()=>1,unregisterCallback:()=>{},invoke:async(command,args={})=>{
@@ -45,7 +45,7 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
  case 'workspace_set_root':active=statuses.find(s=>s.root===args.path);if(!active)throw Error('Unknown synthetic root');if(!registered.some(s=>s.id===active.id))registered.push(active);return active;
  case 'workspace_scan':return {root:statuses.find(s=>s.id===id).root,entries:entries(id),warnings:[],truncated:false};
  case 'folder_create':{if(args.expectedWorkspaceRoot!==statuses.find(s=>s.id===id).root)throw Error('Wrong folder root');const relativePath=(args.parent?args.parent+'/':'')+args.name;directories.get(id).push(relativePath);return relativePath;}
- case 'trash_list':case 'open_note_links_take':return [];
+ case 'trash_list':case 'open_note_links_take':case 'note_templates_list':return [];
  case 'recovery_list':return [...drafts.values()];
  case 'recovery_get':return drafts.get(key)??null;
  case 'recovery_put':drafts.set(key,args);return null;
@@ -110,6 +110,116 @@ async function noOverflow(page) {
     "sidebar horizontal overflow",
   );
 }
+
+async function checkNoteListLayout(page, width) {
+  const toggle = page.locator(".topbar .note-list-toggle");
+  const list = page.locator("#note-list");
+  const editor = page.locator("#note-editor");
+  const sidebar = page.locator("#note-navigation");
+  if (width <= 700) {
+    assert.equal(await toggle.count(), 0);
+    const panes = page.getByRole("navigation", { name: "窄窗口面板" });
+    const paneNames = (await panes.getByRole("button").allTextContents()).map((name) =>
+      name.trim(),
+    );
+    assert.deepEqual(paneNames, ["导航", "笔记", "正文"]);
+    await panes.getByRole("button", { name: "笔记" }).click();
+    await list.waitFor();
+    await panes.getByRole("button", { name: "正文" }).click();
+    await editor.waitFor();
+    return;
+  }
+
+  const state = async (visible) => {
+    await list.waitFor({ state: visible ? "visible" : "hidden" });
+    assert.equal(await list.count(), 1, "the list remains mounted for its dialogs and search");
+    assert.equal(await toggle.getAttribute("aria-controls"), "note-list");
+    assert.equal(await toggle.getAttribute("aria-expanded"), String(visible));
+    assert.equal(
+      await toggle.getAttribute("aria-label"),
+      visible ? "收起笔记列表" : "展开笔记列表",
+    );
+  };
+  const paneWidth = (element) => element.evaluate((el) => el.getBoundingClientRect().width);
+  await state(true);
+  const initialWidth = await paneWidth(editor);
+  const listWidth = await paneWidth(list);
+  const treeWidth = await paneWidth(sidebar);
+  await toggle.click();
+  await state(false);
+  await page.waitForFunction(() => qa.config.noteListCollapsed);
+  assert.equal(await paneWidth(sidebar), treeWidth);
+  assert.ok(Math.abs((await paneWidth(editor)) - initialWidth - listWidth) < 1);
+  await noOverflow(page);
+  await page.screenshot({ path: path.join(evidence, `collapsed-${width}.png`) });
+
+  await page.getByRole("button", { name: "收起侧栏（Ctrl+Shift+L）", exact: true }).click();
+  await state(false);
+  assert.ok((await paneWidth(sidebar)) < treeWidth);
+  await page.getByRole("button", { name: "展开侧栏（Ctrl+Shift+L）", exact: true }).click();
+  await state(false);
+  assert.equal(await paneWidth(sidebar), treeWidth);
+  await page.locator(".topbar").getByRole("button", { name: "新建", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "新建笔记" });
+  await create.getByRole("textbox", { name: "标题" }).waitFor();
+  await create.getByRole("button", { name: "取消" }).click();
+  await create.waitFor({ state: "hidden" });
+  await state(false);
+
+  await page.keyboard.press("Control+Shift+2");
+  await state(true);
+  await page.waitForFunction(() => document.activeElement?.matches("#note-list .note-item.active"));
+  await toggle.click();
+  await state(false);
+  await page.keyboard.press("Control+Shift+f");
+  await state(true);
+  await page.waitForFunction(() =>
+    document.activeElement?.matches('#note-list input[aria-label="搜索标题与正文"]'),
+  );
+  await toggle.click();
+  await state(false);
+  for (const [title, mode] of [
+    ["最近编辑", "recent"],
+    ["回收站", "trash"],
+    ["恢复中心", "recovery"],
+  ]) {
+    await sidebar.locator(`button[title="${title}"]`).click();
+    await state(true);
+    assert.equal(await page.evaluate(() => qa.workspace.viewMode), mode);
+    if (mode !== "recovery") {
+      await toggle.click();
+      await state(false);
+    }
+  }
+  await sidebar.locator('.tree-note[title="项目/说明.markdown"]').click();
+  await page.waitForFunction(() => qa.session.path === "项目/说明.markdown");
+  await state(false);
+  await sidebar.locator('.folder-select[title="项目/子目录"]').click();
+  await state(false);
+  await sidebar.locator('.tree-note[title="项目/子目录/说明.md"]').click();
+  await page.waitForFunction(() => qa.session.path === "项目/子目录/说明.md");
+  await state(false);
+  await sidebar.locator('.tree-note[title="根笔记.md"]').click();
+  await page.waitForFunction(() => qa.session.path === "根笔记.md");
+  await state(false);
+  assert.equal(await page.evaluate(() => qa.config.noteListCollapsed), true);
+  assert.deepEqual(
+    await page.evaluate(() =>
+      qa.calls
+        .filter(
+          ({ command, args }) => command === "config_update" && "noteListCollapsed" in args.patch,
+        )
+        .map(({ args }) => args.patch.noteListCollapsed),
+    ),
+    [true],
+    "opening a list temporarily must not overwrite the saved layout",
+  );
+  await toggle.click();
+  await state(true);
+  await page.waitForFunction(() => !qa.config.noteListCollapsed);
+  assert.equal(await paneWidth(editor), initialWidth);
+}
+
 try {
   await server.listen();
   browser = await chromium.launch({ channel: "msedge", headless: true });
@@ -180,8 +290,9 @@ try {
         .innerText()
         .then((text) => text.includes("合成笔记A")),
     );
-    await navigate();
     assert.equal(await rootFile().getAttribute("aria-pressed"), "true");
+    await checkNoteListLayout(page, width);
+    await navigate();
     await page.locator('.folder-select[title="项目/子目录"]').click();
     const nested = page.locator('.tree-note[title="项目/子目录/说明.md"]');
     await nested.focus();
@@ -303,6 +414,8 @@ try {
       nestedSelection: true,
       createChildTarget: true,
       sidebarCollapseAndNavigation: true,
+      noteListLayout:
+        width > 700 ? "collapse, restore, temporary access and editor width" : "compact navigation",
       openAndSwitchFolders: true,
       failedSaveRetainsDraftAndOwner: true,
       longNamesEllipsis: true,

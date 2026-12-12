@@ -608,6 +608,55 @@ describe("工作区导航快捷键", () => {
     expect(document.querySelector('[aria-label="文档大纲"]')).toBeNull();
   });
 
+  it("独立收起笔记列表时保留编辑内容、树导航和列表筛选，展开时恢复原列表", async () => {
+    await session.open(first.relativePath);
+    session.updateContent("未保存的修改");
+    workspace.selectFolder("项目");
+    const toggle = document.querySelector<HTMLButtonElement>(".note-list-toggle")!;
+    const list = document.querySelector<HTMLElement>("#note-list")!;
+    toggle.click();
+    await nextTick();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(list.style.display).toBe("none");
+    expect(document.querySelector(".sidebar.collapsed")).toBeNull();
+    document.querySelector<HTMLButtonElement>('.folder-select[title="资料"]')!.click();
+    await nextTick();
+    expect(workspace.selectedFolder).toBe("资料");
+    expect(list.style.display).toBe("none");
+    expect(session.content).toBe("未保存的修改");
+    expect(session.dirty).toBe(true);
+    toggle.click();
+    await nextTick();
+    expect(document.querySelector("#note-list")).toBe(list);
+    expect(list.style.display).not.toBe("none");
+    expect(list.querySelector(".pane-title")?.textContent).toContain("资料");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(workspace.selectedFolder).toBe("资料");
+  });
+
+  it("列表收起时，回收站、恢复中心、收藏及搜索均能临时显示，回到树后恢复折叠", async () => {
+    appStore.noteListCollapsed = true;
+    await nextTick();
+    const list = document.querySelector<HTMLElement>("#note-list")!;
+    for (const label of ["回收站", "恢复中心", "置顶笔记", "最近编辑", "全部笔记"]) {
+      document.querySelector<HTMLButtonElement>(`.sidebar [title="${label}"]`)!.click();
+      await nextTick();
+      expect(list.style.display).not.toBe("none");
+      expect(appStore.noteListCollapsed).toBe(true);
+      document.querySelector<HTMLButtonElement>(".note-list-toggle")!.click();
+      await nextTick();
+      expect(list.style.display).toBe("none");
+    }
+    key(window, "f", { ctrlKey: true, shiftKey: true });
+    await vi.waitFor(() => expect(document.activeElement).toBe(list.querySelector("input")));
+    expect(list.style.display).not.toBe("none");
+    document.querySelector<HTMLButtonElement>(`.tree-note[title="${first.relativePath}"]`)!.click();
+    await vi.waitFor(() => expect(workspace.selectedPath).toBe(first.relativePath));
+    expect(list.style.display).toBe("none");
+    expect(appStore.noteListCollapsed).toBe(true);
+    expect(invoke).not.toHaveBeenCalledWith("config_update", expect.anything());
+  });
+
   it("Ctrl+Shift+2 聚焦笔记列表并保留当前搜索和文件夹筛选", async () => {
     expect(await session.open(first.relativePath)).toBe(true);
     workspace.selectNote(first.relativePath);
@@ -619,11 +668,15 @@ describe("工作区导航快捷键", () => {
     search.value = "会议";
     search.dispatchEvent(new Event("input", { bubbles: true }));
     await vi.waitFor(() => expect(workspace.searchHits).toHaveLength(1));
+    appStore.noteListCollapsed = true;
     key(window, "!", { code: "Digit1", ctrlKey: true, shiftKey: true });
     await nextTick();
+    expect(document.querySelector<HTMLElement>("#note-list")!.style.display).toBe("none");
 
     key(window, "@", { code: "Digit2", ctrlKey: true, shiftKey: true });
     await vi.waitFor(() => expect(document.activeElement?.matches(".note-item.active")).toBe(true));
+    expect(document.querySelector<HTMLElement>("#note-list")!.style.display).not.toBe("none");
+    expect(appStore.noteListCollapsed).toBe(true);
     expect(document.querySelector('[aria-label="文档大纲"]')).toBeNull();
     expect(search.value).toBe("会议");
     expect(workspace.viewMode).toBe("search");

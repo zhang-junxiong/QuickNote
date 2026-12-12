@@ -155,6 +155,11 @@ pub fn run() {
                 let _ = window.emit("quicknote-file-drop", files);
             }
             if let tauri::WindowEvent::Destroyed = event {
+                if window.label() == "main" {
+                    if let Some(state) = window.try_state::<state::AppState>() {
+                        state.vault.shutdown();
+                    }
+                }
                 if window.label().starts_with("external-") {
                     if let Some(picks) = window
                         .app_handle()
@@ -196,6 +201,16 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::vault::vault_status,
+            commands::vault::vault_create,
+            commands::vault::vault_unlock,
+            commands::vault::vault_lock,
+            commands::vault::vault_touch,
+            commands::vault::vault_read,
+            commands::vault::vault_reveal,
+            commands::vault::vault_copy,
+            commands::vault::vault_upsert,
+            commands::vault::vault_delete,
             commands::ai::ai_status,
             commands::ai::ai_save_settings,
             commands::ai::ai_pick_scope_folder,

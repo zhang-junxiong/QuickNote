@@ -469,6 +469,11 @@ pub async fn sync_resolve_conflict(
     expected_revision: Option<String>,
 ) -> Result<u32, AppError> {
     validate_relative(&path)?;
+    if action == "save-merged" && path.to_ascii_lowercase().ends_with(".kdbx") {
+        return Err(AppError::invalid_argument(
+            "密码保险库不能作为文本合并，请保留双方版本",
+        ));
+    }
     if !matches!(
         action.as_str(),
         "keep-local" | "keep-remote" | "save-both" | "save-merged"

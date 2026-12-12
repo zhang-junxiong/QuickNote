@@ -29,6 +29,7 @@ mod team_files;
 pub(crate) mod team_sync;
 pub mod trash;
 pub mod ui_state;
+pub(crate) mod vault;
 pub mod wiki_browse;
 #[cfg(test)]
 mod wiki_integration_tests;

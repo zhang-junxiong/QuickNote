@@ -17,5 +17,6 @@ pub mod sync;
 pub mod system;
 pub mod team_sync;
 pub mod updater;
+pub(crate) mod vault;
 pub mod wiki;
 pub mod workspace;
