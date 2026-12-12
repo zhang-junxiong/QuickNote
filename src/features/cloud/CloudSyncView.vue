@@ -70,7 +70,12 @@ function setTab(next: CloudSyncTab) {
     <header class="cloud-sync-header">
       <h1>云同步</h1>
       <div class="cloud-sync-actions">
-        <button v-if="tab !== 'open'" class="btn" :disabled="teamBusy" @click="setTab('open')">
+        <button
+          v-if="tab !== 'open'"
+          class="btn open-library"
+          :disabled="teamBusy"
+          @click="setTab('open')"
+        >
           在这台电脑打开已有笔记库
         </button>
         <RouterLink v-if="!teamBusy" class="btn" to="/">返回笔记</RouterLink>
@@ -80,6 +85,7 @@ function setTab(next: CloudSyncTab) {
 
     <nav class="cloud-sync-tabs" role="tablist" aria-label="云同步分区">
       <button
+        v-if="!teamBinding"
         type="button"
         role="tab"
         :aria-selected="tab === 'sync'"
@@ -92,8 +98,8 @@ function setTab(next: CloudSyncTab) {
       <button
         type="button"
         role="tab"
-        :aria-selected="tab === 'team-directory'"
-        :class="{ active: tab === 'team-directory' }"
+        :aria-selected="tab === 'team-directory' || (tab === 'sync' && !!teamBinding)"
+        :class="{ active: tab === 'team-directory' || (tab === 'sync' && !!teamBinding) }"
         :disabled="teamBusy"
         @click="setTab('team-directory')"
       >
@@ -124,19 +130,13 @@ function setTab(next: CloudSyncTab) {
         <button type="button" class="btn" @click="retry += 1">重新读取</button>
       </section>
       <TeamDirectorySync
-        v-else-if="tab === 'team-directory'"
+        v-else-if="tab === 'team-directory' || teamBinding"
         :key="workspace.currentWorkspaceId ?? ''"
         :binding="teamBinding"
         @binding-change="teamBinding = $event"
         @busy-change="teamBusy = $event"
       />
-      <section v-else-if="teamBinding" class="panel cloud-sync-notice">
-        <p>当前工作区使用团队目录同步。</p>
-        <button type="button" class="btn btn-primary" @click="setTab('team-directory')">
-          打开团队目录
-        </button>
-      </section>
-      <SyncCenter v-else embedded />
+      <SyncCenter v-else embedded @busy-change="teamBusy = $event" />
     </div>
   </div>
 </template>
@@ -147,6 +147,10 @@ function setTab(next: CloudSyncTab) {
   height: 100vh;
   flex-direction: column;
   background: var(--color-bg);
+}
+
+.cloud-sync-page:has(.sync-setup) .open-library {
+  display: none;
 }
 
 .cloud-sync-header {

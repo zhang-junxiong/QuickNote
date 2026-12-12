@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from "vue";
+import TeamConflicts from "./TeamConflicts.vue";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
 import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
 import { cloudService } from "@/services/cloud.service";
@@ -13,6 +14,7 @@ import type {
   SyncChangeKind,
   TeamBinding,
   TeamPreview,
+  TeamDecisions,
   TeamResult,
 } from "@/types/api";
 
@@ -28,6 +30,7 @@ const accounts = ref<CloudAccount[]>([]);
 const editing = ref(false);
 const savedReview = shallowRef<{
   preview: TeamPreview;
+  decisions?: TeamDecisions;
   target: TeamWorkspaceTarget;
   binding: TeamBinding;
 } | null>(null);
@@ -97,6 +100,7 @@ const changeLabels: Record<SyncChangeKind, string> = {
   deleted: "删除",
   renamed: "重命名",
   conflict: "冲突",
+  "delete-modify": "一侧已删除",
 };
 
 function clearReview() {
@@ -213,13 +217,30 @@ async function previewSync() {
   });
 }
 
+async function reviewChoices(decisions: TeamDecisions) {
+  const before = review.value;
+  if (!before || before.revision !== decisions.originalRevision || busy.value || editing.value)
+    return;
+  await run("preview", async (target, binding) => {
+    if (!binding || !(await flushWindows(target, binding)) || review.value !== before) return;
+    const next = await teamSyncService.preview({ ...target, bindingId: binding.id }, decisions);
+    if (currentTarget(target, binding) && review.value === before)
+      savedReview.value = { preview: next, target, binding, decisions };
+  });
+}
+
 async function executeSync() {
+  const decisions = savedReview.value?.decisions;
   const revision = review.value?.revision;
   if (confirmation.value !== "sync" || !canExecute.value || !revision) return;
   clearReview();
   await run("sync", async (target, binding) => {
     if (!binding || !(await flushWindows(target, binding))) return;
-    const applied = await teamSyncService.execute({ ...target, bindingId: binding.id }, revision);
+    const applied = await teamSyncService.execute(
+      { ...target, bindingId: binding.id },
+      revision,
+      decisions,
+    );
     if (!currentTarget(target, binding)) return;
     result.value = applied;
     await workspace.refreshAll();
@@ -376,13 +397,31 @@ onBeforeUnmount(() => {
           <p v-else class="muted">无变更</p>
         </div>
       </div>
-      <div v-if="review.conflicts.length" role="alert" class="team-error">
-        <p>同步已暂停，本地和远端版本均保留。处理冲突后请重新预览。</p>
-        <ul>
-          <li v-for="change in review.conflicts" :key="change.path" class="mono">
-            {{ change.path }}
-          </li>
-        </ul>
+      <TeamConflicts
+        v-if="review.conflicts.length"
+        :key="review.revision"
+        :preview="review"
+        :busy="!!busy"
+        @review="reviewChoices"
+      />
+      <div v-else-if="review.resolutions?.length" class="resolution-summary">
+        <h3>本次冲突处理</h3>
+        <p v-for="entry in review.resolutions" :key="entry.path">
+          <code>{{ entry.path }}</code> ·
+          {{
+            entry.choice === "both"
+              ? "保留双方"
+              : entry.choice === "local"
+                ? "采用本机状态"
+                : "采用云端状态"
+          }}
+          <span v-if="entry.copy"
+            >，云端内容另存为 <code>{{ entry.copy }}</code></span
+          >
+        </p>
+        <button type="button" class="btn" :disabled="!!busy" @click="previewSync">
+          重新选择处理方式
+        </button>
       </div>
       <p v-else-if="!review.canExecute" class="muted">请重新预览以确认当前变更。</p>
       <button
@@ -408,6 +447,9 @@ onBeforeUnmount(() => {
       </dl>
       <p v-if="confirmation === 'unbind'">关闭后保留本地文件和远端目录。</p>
       <p v-else-if="removals" class="team-error">将执行预览中列出的 {{ removals }} 项删除。</p>
+      <p v-if="confirmation === 'sync' && review?.resolutions?.length">
+        将应用预览中逐项确认的 {{ review.resolutions.length }} 处冲突处理结果。
+      </p>
       <template #footer>
         <button type="button" class="btn" @click="confirmation = null">取消</button>
         <button
@@ -438,6 +480,9 @@ onBeforeUnmount(() => {
   gap: var(--space-4);
 }
 
+.resolution-summary {
+  overflow-wrap: anywhere;
+}
 .team-panel {
   display: grid;
   gap: var(--space-3);

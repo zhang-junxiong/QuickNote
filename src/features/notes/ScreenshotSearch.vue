@@ -1,10 +1,17 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
 import { invokeCommand, normalizeApiError } from "@/services/ipc";
 import type { SearchContentMatch } from "@/types/api";
 
-const props = defineProps<{ workspaceId: string; root: string; initialQuery: string }>();
+const props = defineProps<{
+  workspaceId: string;
+  root: string;
+  initialQuery: string;
+  embedded?: boolean;
+}>();
+const input = ref<HTMLInputElement | null>(null);
+onMounted(() => input.value?.focus());
 type Hit = {
   relativePath: string;
   image: string;
@@ -94,9 +101,14 @@ async function search() {
 </script>
 
 <template>
-  <BaseDialog :open="true" title="搜索截图文字" width="560px" @close="emit('close')">
+  <component
+    :is="embedded ? 'section' : BaseDialog"
+    v-bind="embedded ? {} : { open: true, title: '搜索截图文字', width: '560px' }"
+    @close="emit('close')"
+  >
     <form class="query" @submit.prevent="search">
       <input
+        ref="input"
         v-model="query"
         aria-label="截图关键词"
         placeholder="输入截图中的错误码、型号或文字"
@@ -121,7 +133,7 @@ async function search() {
         </button>
       </li>
     </ul>
-  </BaseDialog>
+  </component>
 </template>
 
 <style scoped>

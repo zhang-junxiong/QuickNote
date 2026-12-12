@@ -209,8 +209,16 @@ fn validate(root: &WorkspaceRoot, snap: &Snapshot, plan: &Plan) -> Result<(), Ap
             return Err(invalid("目标父目录不存在"));
         }
         if plan.folder {
-            if parent(&item.from) != parent(&item.to) || !snap.folders.contains(&item.from) {
-                return Err(invalid("文件夹仅支持原位重命名"));
+            if !snap.folders.contains(&item.from)
+                || target.starts_with(&source)
+                || item
+                    .to
+                    .to_lowercase()
+                    .starts_with(&(item.from.to_lowercase() + "/"))
+                || (parent(&item.from) != parent(&item.to)
+                    && source.file_name() != target.file_name())
+            {
+                return Err(invalid("移动时须保留目录名，不能移入自身或子目录"));
             }
             folder_contents(&source, 0)?;
         } else if !note_service::is_markdown(&item.to)
@@ -570,6 +578,38 @@ mod tests {
             "[go](in/a.md)"
         );
         assert!(!journal.exists());
+    }
+    #[test]
+    fn folder_moves_rebase_links_keep_assets_and_refuse_cycles() {
+        let (_tmp, root, journal, history) = fixture();
+        fs::create_dir(root.path().join("in/nested")).unwrap();
+        let snap = snapshot(&root).unwrap();
+        let mut plan = Plan {
+            token: snap.token.clone(),
+            folder: true,
+            moves: vec![MovePath {
+                from: "in".into(),
+                to: "in/nested/in".into(),
+            }],
+            edits: vec![Edit {
+                from: "来源.md".into(),
+                content: "[go](out/in/a.md)".into(),
+            }],
+            buffers: vec![],
+        };
+        assert!(execute(&root, &snap, &plan, &journal, &history).is_err());
+        assert!(root.path().join("in/a.md").is_file());
+        plan.moves[0].to = "out/in".into();
+        execute(&root, &snap, &plan, &journal, &history).unwrap();
+        assert_eq!(
+            fs::read(root.path().join("out/in/图片.png")).unwrap(),
+            [3, 5]
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("来源.md")).unwrap(),
+            "[go](out/in/a.md)"
+        );
+        assert!(root.path().join("out/in/nested").is_dir());
     }
     #[test]
     fn folder_rename_moves_attachments_and_rejects_internal_trees() {

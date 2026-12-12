@@ -15,8 +15,14 @@
   overflow: auto;
 }
 
+.editor-host.reading .cm-md-link:not(.cm-md-link-danger) {
+  cursor: pointer;
+}
+
 .cm-editor .cm-content {
   width: 100%;
+  max-width: var(--qn-page-width, none);
+  margin-inline: auto;
   min-width: 0;
   min-height: 100%;
   padding: 28px clamp(16px, 2.5vw, 48px) 120px;

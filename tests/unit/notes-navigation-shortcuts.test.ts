@@ -109,6 +109,9 @@ describe("工作区导航快捷键", () => {
           return { configured: true, root: "C:/notes", id: "ws-a", exists: true };
         case "note_list":
           return [first, second];
+        case "sync_local_overview":
+          return { kind: "unbound", lastSuccess: null, failed: false };
+        case "note_templates_list":
         case "workspace_list":
         case "trash_list":
         case "recovery_list":
@@ -175,6 +178,8 @@ describe("工作区导航快捷键", () => {
       routes: [
         { path: "/", component: MainWindow },
         { path: "/workspaces", component: { template: "<div>工作区与数据</div>" } },
+        { path: "/sync", component: { template: "<div>同步</div>" } },
+        { path: "/settings", component: { template: "<div>设置</div>" } },
         { path: "/wiki", component: { template: "<div>Wiki</div>" } },
       ],
     });
@@ -428,7 +433,7 @@ describe("工作区导航快捷键", () => {
     );
   });
 
-  it("Ctrl+P 按箭头和 Enter 打开工作区文件，保留文件夹筛选", async () => {
+  it("Ctrl+P 跨目录打开时定位所在文件夹，新建位置跟随当前笔记", async () => {
     workspace.selectFolder("项目");
     key(window, "p", { ctrlKey: true });
     await vi.waitFor(() => expect(document.activeElement).toBe(quickOpenInput()));
@@ -439,7 +444,13 @@ describe("工作区导航快捷键", () => {
     key(input, "Enter");
     await vi.waitFor(() => expect(workspace.selectedPath).toBe(second.relativePath));
     expect(session.workspaceId).toBe("ws-a");
-    expect(workspace.selectedFolder).toBe("项目");
+    expect(workspace.selectedFolder).toBe("资料");
+    workspace.selectFolder("项目");
+    key(window, "n", { ctrlKey: true });
+    await nextTick();
+    expect(document.querySelector<HTMLSelectElement>("#create-note-form select")?.value).toBe(
+      "资料",
+    );
     expect(invoke).not.toHaveBeenCalledWith("search_query", expect.anything());
     expect(editor.focus).toHaveBeenCalledOnce();
   });
@@ -692,7 +703,8 @@ describe("工作区导航快捷键", () => {
     await vi.waitFor(() => expect(document.activeElement?.matches(".note-item.active")).toBe(true));
     expect(document.querySelector<HTMLElement>("#note-list")!.style.display).not.toBe("none");
     expect(appStore.noteListCollapsed).toBe(true);
-    expect(document.querySelector('[aria-label="文档大纲"]')).toBeNull();
+    expect(document.querySelector('.outline-dock [aria-label="文档大纲"]')).not.toBeNull();
+    expect(document.querySelector('.sidebar [aria-label="文件夹树"]')).not.toBeNull();
     expect(search.value).toBe("会议");
     expect(workspace.viewMode).toBe("search");
     expect(workspace.searchQuery).toBe("会议");

@@ -14,7 +14,7 @@ vi.mock("@/features/editor/MarkdownEditor.vue", () => ({
     props: { modelValue: String },
     emits: ["update:modelValue"],
     setup(props, { emit, expose }) {
-      expose({ focus() {} });
+      expose({ focus() {}, captureMarkdown: () => props.modelValue });
       return () =>
         h("textarea", {
           value: props.modelValue,
@@ -70,6 +70,12 @@ it.each(["恢复原文", "继续编辑", "首次失败重试"])(
       );
     try {
       await vi.waitFor(() => expect(host.querySelector("textarea")?.value).toBe(original.content));
+      expect(status()).toBe("只读");
+      save();
+      expect(write).not.toHaveBeenCalled();
+      host.querySelector<HTMLButtonElement>(".external-mode button[title^=行内]")!.click();
+      await nextTick();
+      expect(status()).toBe("已保存");
       await edit("第一次");
       save();
       expect(write).toHaveBeenCalledWith("sample", "第一次", "r0");

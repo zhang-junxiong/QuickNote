@@ -4,6 +4,7 @@ pub mod ai_runtime;
 pub mod ai_search;
 pub mod ai_wiki;
 pub mod assets;
+pub mod attachments;
 pub mod background;
 pub mod backup;
 pub mod config;

@@ -5,6 +5,7 @@ import {
   type OrganizePlan,
   type OrganizeSnapshot,
 } from "@/features/notes/organization";
+import { tabViewFromDisk, type ResumeTab } from "@/features/notes/workspace-resume";
 import { defineStore } from "pinia";
 import { computed, reactive, ref, shallowRef } from "vue";
 import { flushActiveTableEdit } from "@/features/editor/markdown/table-widget";
@@ -52,6 +53,8 @@ export interface ConflictState {
 
 /** 已打开文档的界面条目；同一批次打开的文档都可从这里切回。 */
 export interface OpenSessionInfo {
+  tabPinned?: boolean;
+  deferred?: ResumeTab;
   key: string;
   path: string;
   workspaceId: string | null;
@@ -61,6 +64,7 @@ export interface OpenSessionInfo {
 }
 
 export interface TabEditorView {
+  reading?: boolean;
   mode: EditorRenderMode;
   writingView: EditorWritingView;
   position: EditorPositionSnapshot | null;
@@ -260,16 +264,96 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     return saved && rootsEqual(saved.workspaceRoot, targetRoot) ? saved.content : null;
   }
 
+  // Activation history is separate from the visible (and draggable) tab order.
+  let recentTabs: string[] = [];
+  function recentTabKey() {
+    return recentTabs[0] ?? null;
+  }
+
   function upsertTab(info: OpenSessionInfo) {
+    if (info.active && recentTabs[0] !== info.key) {
+      recentTabs = [info.key, ...recentTabs.filter((key) => key !== info.key)];
+    }
     if (closedTabs.value.some(({ key }) => key === info.key)) forgetClosedTab(info.key);
     const index = openSessions.value.findIndex((item) => item.key === info.key);
     const next = openSessions.value.map((item) => ({ ...item, active: false }));
-    if (index >= 0) next[index] = info;
+    if (index >= 0) next[index] = next[index]?.tabPinned ? { ...info, tabPinned: true } : info;
     else next.push(info);
     openSessions.value = next;
   }
 
+  // Startup restores only tab metadata. Each tab is read by the normal open path
+  // when first activated (including revision, path and recovery draft checks).
+  function seedSessionTabs(id: string, tabs: ResumeTab[]) {
+    const workspace = useWorkspaceStore();
+    if (
+      !id ||
+      workspace.currentWorkspaceId !== id ||
+      path.value ||
+      exitLocked.value ||
+      loading.value ||
+      openSessions.value.length
+    )
+      return false;
+    openSessions.value = tabs.map((t) => ({
+      key: sessionKey(id, t.path),
+      path: t.path,
+      title: titleOf(t.path),
+      workspaceId: id,
+      tabPinned: t.pinned,
+      dirty: false,
+      active: false,
+      deferred: t,
+    }));
+    return true;
+  }
+
+  function savedTabEntries(id: string): ResumeTab[] {
+    return openSessions.value
+      .filter((t) => t.workspaceId === id)
+      .map((t) => {
+        const view = tabViews.get(t.key)?.view;
+        return {
+          path: t.path,
+          active: t.active,
+          pinned: !!t.tabPinned,
+          head: view?.position?.selection.main.head ?? t.deferred?.head ?? 0,
+          top: view?.position?.top ?? t.deferred?.top ?? 0,
+          mode: view?.reading ? "reading" : (view?.mode ?? t.deferred?.mode ?? "inline"),
+        };
+      });
+  }
+
+  function pinTab(key: string) {
+    if (exitLocked.value || loading.value || moveLocked.value || closingBufferedKey) return;
+    const existing = openSessions.value.find((t) => t.key === key);
+    if (!existing) return;
+    const updated = { ...existing, tabPinned: !existing.tabPinned };
+    const others = openSessions.value.filter((t) => t.key !== key);
+    const index = others.filter((t) => t.tabPinned).length;
+    others.splice(index, 0, updated);
+    openSessions.value = others;
+  }
+
+  function reorderTab(sourceKey: string, targetKey: string) {
+    if (
+      sourceKey === targetKey ||
+      exitLocked.value ||
+      loading.value ||
+      moveLocked.value ||
+      closingBufferedKey
+    )
+      return;
+    const next = [...openSessions.value];
+    const from = next.findIndex((t) => t.key === sourceKey);
+    const to = next.findIndex((t) => t.key === targetKey);
+    if (from < 0 || to < 0 || !!next[from]?.tabPinned !== !!next[to]?.tabPinned) return;
+    next.splice(to, 0, next.splice(from, 1)[0]!);
+    openSessions.value = next;
+  }
+
   function removeTab(key: string) {
+    recentTabs = recentTabs.filter((item) => item !== key);
     openSessions.value = openSessions.value.filter((item) => item.key !== key);
     tabViews.delete(key);
   }
@@ -789,6 +873,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     const sameTarget = path.value && sessionKey(workspaceId.value, path.value) === key;
     const verifySource =
       Boolean(options?.viaWiki) || (sameTarget && openedViaWiki) || buffered.get(key)?.viaWiki;
+    const deferred = openSessions.value.find((t) => t.key === key)?.deferred;
     let verifiedDocument = reopenRead?.document;
     if (verifySource && !verifiedDocument) {
       const session = sessionId;
@@ -921,7 +1006,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       workspaceRoot.value = targetRoot;
       openedViaWiki = Boolean(verifySource);
       applyDocument(document);
-      if (reopenRead) {
+      if (reopenRead || deferred) {
         rememberTabView(
           {
             documentKey: editorDocumentKey.value,
@@ -929,7 +1014,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
             workspaceId: targetWorkspace,
           },
           document.content,
-          reopenRead.view,
+          reopenRead?.view ?? tabViewFromDisk(deferred!, document.content),
         );
       }
       // applyDocument 会开启新会话，这里记录开启后的会话标识。
@@ -1003,7 +1088,27 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       !pathIsMoving(key) &&
       buffered.get(key) === note &&
       openSessions.value.some((tab) => tab.key === key && !tab.active);
-    if (!note || closingBufferedKey || loading.value || !canClose()) return busy;
+    if (closingBufferedKey || loading.value || !canClose()) return busy;
+    if (!note) {
+      const deferred = openSessions.value.find((t) => t.key === key)?.deferred;
+      if (!deferred || !targetWorkspace) return busy;
+      const root = workspaceRootOf(targetWorkspace);
+      if (root)
+        closedTabs.value = [
+          {
+            key,
+            path: targetPath,
+            workspaceId: targetWorkspace,
+            root,
+            viaWiki: false,
+            revision: "",
+            view: tabViewFromDisk(deferred, ""),
+          },
+          ...closedTabs.value.slice(0, CLOSED_TAB_LIMIT - 1),
+        ];
+      removeTab(key);
+      return null;
+    }
     closingBufferedKey = key;
     try {
       await queue.flush();
@@ -1361,6 +1466,49 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     return { relativePath: document.relativePath, opened: false };
   }
 
+  /** Remove a tab only after its precise disk version was safely recycled. */
+  async function trashDocument(relativePath: string, id: string, root: string) {
+    const workspace = useWorkspaceStore();
+    const key = sessionKey(id, relativePath);
+    const current = () =>
+      workspace.currentWorkspaceId === id &&
+      rootsEqual(workspace.root, root) &&
+      !exitLocked.value &&
+      !loading.value;
+    const isActive = () => !!path.value && sessionKey(workspaceId.value, path.value) === key;
+    if (!current() || movingPaths.value || organizingKeys.value || closingBufferedKey)
+      throw new Error("工作区或编辑状态已变化，请重新确认");
+    if (isActive() && (!flushActiveTableEdit() || !(await flushUntilClean())))
+      throw new Error("当前笔记尚未保存，请保存后重试");
+    if (!current() || movingPaths.value || organizingKeys.value || closingBufferedKey)
+      throw new Error("工作区或编辑状态已变化，请重新确认");
+    movingPaths.value = { source: key, target: key };
+    try {
+      await queue.flush();
+      await Promise.allSettled(recoveryWrites);
+      const own = isActive() ? snapshot() : buffered.get(key);
+      if (
+        !current() ||
+        (own &&
+          (!rootsEqual(own.workspaceRoot, root) ||
+            own.content !== own.persistedContent ||
+            own.conflict ||
+            own.recoveryDraft))
+      ) {
+        throw new Error("请先处理未保存的内容、草稿或文件冲突");
+      }
+      const revision = own?.baseRevision ?? (await noteService.stat(relativePath, id)).revision;
+      if (!current()) throw new Error("工作区已变化");
+      await workspace.trashNote(relativePath, revision);
+      if (isActive()) clearActive();
+      buffered.delete(key);
+      removeTab(key);
+      forgetClosedTab(key);
+    } finally {
+      movingPaths.value = null;
+    }
+  }
+
   async function moveNote(source: MoveNoteSource, targetParent: string): Promise<NoteDocument> {
     const workspace = useWorkspaceStore();
     const { relativePath, workspaceId: sourceId, workspaceRoot: sourceRoot } = source;
@@ -1607,6 +1755,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     buffered.delete(targetKey);
     tabViews.delete(sourceKey);
     tabViews.delete(targetKey);
+    recentTabs = recentTabs.map((key) => (key === sourceKey ? targetKey : key));
     openSessions.value = openSessions.value
       .filter((tab) => sourceKey === targetKey || tab.key !== targetKey)
       .map((tab) =>
@@ -1615,6 +1764,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
               ...tab,
               key: targetKey,
               path: targetPath,
+              title: titleOf(targetPath),
               dirty: false,
               active: keepActive,
             }
@@ -1694,6 +1844,11 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     exitLocked,
     moveLocked,
     openSessions,
+    recentTabKey,
+    seedSessionTabs,
+    savedTabEntries,
+    pinTab,
+    reorderTab,
     navigationHistory,
     rememberReadingPoint: readingPoints.remember,
     peekReadingPoint: readingPoints.peek,
@@ -1713,6 +1868,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     open,
     close,
     closeInactiveTab,
+    trashDocument,
     reopenClosedTab,
     closeCleanTabsOutside,
     reset,

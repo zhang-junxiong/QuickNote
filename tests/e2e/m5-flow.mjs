@@ -107,6 +107,7 @@ record("同步中心加载", workspaceSet.ok === true, workspaceSet.value ?? wor
 // 1. Gitee 配置与 Token
 await page.getByRole("button", { name: "启用同步", exact: true }).click();
 await page.getByText("同步已启用", { exact: true }).waitFor();
+await page.locator(".sync-config summary").click();
 await page.getByPlaceholder("https://gitee.com/owner/notes.git").fill(remote);
 await page.getByPlaceholder("Gitee 登录名").fill("e2e-user");
 await page.locator('input[type="password"]').fill("fake-token-m5-e2e");
@@ -144,6 +145,12 @@ record(
   },
 );
 
+await page.locator(".sync-counts").waitFor();
+assert.deepEqual(await page.locator(".sync-counts strong").allInnerTexts(), [
+  "未检查",
+  "未检查",
+  "未检查",
+]);
 await page.getByRole("button", { name: "测试连接" }).click();
 await page.waitForSelector(".remote-info");
 const remoteInfoText = await page.locator(".remote-info").innerText();
@@ -176,6 +183,7 @@ record("首次同步初始化本地仓库并推送笔记", firstRemote?.includes
   remote: firstRemote?.slice(0, 40),
 });
 await page.waitForTimeout(800);
+await page.locator(".sync-history summary").click();
 const historyRows = await page.locator(".history-table tbody tr").count();
 const historyText = historyRows ? await page.locator(".history-table tbody").innerText() : "";
 record(

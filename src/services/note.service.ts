@@ -43,6 +43,8 @@ export interface LinkTargetPreview {
  * 传入时操作该工作区；省略时使用当前工作区（兼容旧调用与旧测试）。
  */
 export const noteService = {
+  openReader: (relativePath: string, workspaceId: string, expectedWorkspaceRoot: string) =>
+    invokeCommand<void>("note_open_reader", { relativePath, workspaceId, expectedWorkspaceRoot }),
   reveal: (relativePath: string, workspaceId: string, expectedWorkspaceRoot: string) =>
     invokeCommand<void>("note_reveal", { relativePath, workspaceId, expectedWorkspaceRoot }),
   list: (workspaceId?: string | null) =>
@@ -103,8 +105,17 @@ export const noteService = {
       workspaceId: workspaceId ?? null,
       ...(plan ? { plan } : {}),
     }),
-  trash: (relativePath: string, workspaceId?: string | null) =>
-    invokeCommand<TrashItem>("note_trash", { relativePath, workspaceId: workspaceId ?? null }),
+  trash: (
+    relativePath: string,
+    workspaceId?: string | null,
+    expectedWorkspaceRoot?: string,
+    expectedRevision?: string,
+  ) =>
+    invokeCommand<TrashItem>("note_trash", {
+      relativePath,
+      workspaceId: workspaceId ?? null,
+      ...(expectedWorkspaceRoot ? { expectedWorkspaceRoot, expectedRevision } : {}),
+    }),
   restore: (trashId: string, workspaceId?: string | null) =>
     invokeCommand<NoteDocument>("note_restore", { trashId, workspaceId: workspaceId ?? null }),
   emptyTrash: (trashIds: string[], workspaceId: string, expectedWorkspaceRoot: string) =>

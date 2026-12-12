@@ -949,6 +949,12 @@ it("Ctrl+click jumps without changing Markdown, handles an invalid anchor, and f
   editor.activateLink("https://example.test");
   expect(onOpenLink).toHaveBeenCalledWith("https://example.test");
   expect(onAnchorNavigated).toHaveBeenCalledTimes(1);
+  editor.setReadOnly(true, true);
+  editor.activateLink("#目标");
+  expect(onAnchorNavigated).toHaveBeenCalledTimes(2);
+  expect(editor.getValue()).toBe(source);
+  editor.setReadOnly(true);
+  expect(editor.navigateToPosition(0)).toBe(false);
 });
 
 it("从表格跳到章节并返回时，聚焦点过的重复链接，保留另一格的草稿", async () => {

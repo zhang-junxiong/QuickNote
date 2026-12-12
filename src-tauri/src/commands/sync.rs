@@ -111,6 +111,67 @@ pub async fn sync_set_scope(
     .await
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSyncOverview {
+    kind: &'static str,
+    last_success: Option<String>,
+    failed: bool,
+}
+
+/// Only the local binding and last completed operation. No credentials, git
+/// subprocess, provider API, fetch or preview is needed to draw the status bar.
+#[tauri::command]
+pub async fn sync_local_overview(
+    _caller: SyncMainWindow,
+    app: AppHandle,
+    workspace_id: String,
+    expected_workspace_root: String,
+) -> Result<LocalSyncOverview, AppError> {
+    run_blocking("sync_local_overview", move || {
+        let state = app.state::<AppState>();
+        if workspace_id.trim().is_empty() || expected_workspace_root.trim().is_empty() {
+            return Err(AppError::invalid_argument("工作区无效"));
+        }
+        let scope = state.workspace_scope_for(Some(&workspace_id))?;
+        super::notes::ensure_expected_root(scope.root.path(), Some(&expected_workspace_root))?;
+        let dir = state.workspace_dir(super::team_sync::TEAM_SYNC_DIR, &scope.partition);
+        if let Some(binding) = crate::services::team_sync::load_binding(&dir)? {
+            let last_success =
+                std::fs::symlink_metadata(dir.join(format!("baseline-{}.json", binding.id)))
+                    .ok()
+                    .filter(|m| m.is_file() && !crate::services::wiki_model::wiki_link(m))
+                    .and_then(|m| m.modified().ok())
+                    .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
+            return Ok(LocalSyncOverview {
+                kind: "team",
+                last_success,
+                failed: false,
+            });
+        }
+        let kind = if !state.workspace_has_sync_binding(&scope) {
+            "unbound"
+        } else {
+            match state.workspace_sync_mode(&scope) {
+                WorkspaceSyncMode::Enabled => "whole",
+                WorkspaceSyncMode::Disabled => "disabled",
+                WorkspaceSyncMode::Paused => "paused",
+            }
+        };
+        let records = sync_service::load_history(&state.data_dir, &scope.partition);
+        let last_success = records
+            .iter()
+            .find(|r| r.result == "success")
+            .map(|r| r.finished_at.clone());
+        Ok(LocalSyncOverview {
+            kind,
+            last_success,
+            failed: records.first().is_some_and(|r| r.result == "failed"),
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn sync_get_status(
     _caller: SyncMainWindow,

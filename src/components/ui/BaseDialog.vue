@@ -13,6 +13,12 @@ const props = withDefaults(
 
 const emit = defineEmits<{ (event: "close"): void }>();
 
+// The fade-out is visual only. A closed dialog must no longer intercept
+// shortcuts or receive focus while the next action is being opened.
+function deactivate(overlay: Element) {
+  overlay.setAttribute("inert", "");
+  overlay.querySelector('[role="dialog"]')?.removeAttribute("aria-modal");
+}
 function onKeydown(event: KeyboardEvent) {
   if (event.key === "Escape" && props.open && props.dismissible) emit("close");
 }
@@ -23,7 +29,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
 <template>
   <Teleport to="body">
-    <Transition name="dialog">
+    <Transition name="dialog" @before-leave="deactivate">
       <div v-if="open" class="dialog-overlay" @mousedown.self="dismissible && emit('close')">
         <section
           class="dialog"

@@ -10,7 +10,33 @@ import type {
   WorkspaceStatus,
 } from "@/types/api";
 
+export interface FolderRecyclePreview {
+  token: string;
+  files: number;
+  bytes: number;
+}
 export const workspaceService = {
+  showFolder: (relativePath: string, workspaceId: string, expectedWorkspaceRoot: string) =>
+    invokeCommand<void>("folder_show", { relativePath, workspaceId, expectedWorkspaceRoot }),
+  recyclePreview: (relativePath: string, workspaceId: string, expectedWorkspaceRoot: string) =>
+    invokeCommand<FolderRecyclePreview>("folder_recycle_preview", {
+      relativePath,
+      workspaceId,
+      expectedWorkspaceRoot,
+    }),
+  recycleFolder: (
+    relativePath: string,
+    workspaceId: string,
+    expectedWorkspaceRoot: string,
+    token: string,
+  ) =>
+    invokeCommand<void>("folder_recycle", {
+      relativePath,
+      workspaceId,
+      expectedWorkspaceRoot,
+      token,
+      confirm: true,
+    }),
   getStatus: () => invokeCommand<WorkspaceStatus>("workspace_get_status"),
   list: () => invokeCommand<WorkspaceRecord[]>("workspace_list"),
   inspectRoot: (path: string) =>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId, watch } from "vue";
+import { frequentCommands, recordCommand } from "./command-history";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
 import type { EditorMenuItem } from "./EditorContextMenu.vue";
 import { parseEditorLineJump, type EditorLineTarget } from "./editor-line-jump";
@@ -9,6 +10,8 @@ type PaletteItem = Pick<EditorMenuItem, "id" | "label" | "shortcut">;
 const props = defineProps<{
   items: readonly PaletteItem[];
   lineCount?: number;
+  initialQuery?: string;
+  globalOnly?: boolean;
 }>();
 const emit = defineEmits<{
   close: [];
@@ -74,7 +77,7 @@ const aliases: Record<string, string> = {
 
 const listId = useId();
 const lineDescriptionId = `${listId}-line`;
-const query = ref("");
+const query = ref(props.initialQuery ?? "");
 const active = ref(0);
 const composing = ref(false);
 const input = ref<HTMLInputElement | null>(null);
@@ -109,7 +112,7 @@ const matches = computed(() => {
       ? props.items
       : [...props.items, { id: "jump-line", label: "跳转到行…" }];
   const search = normalize(query.value).trim();
-  if (!search) return items;
+  if (!search) return frequentCommands(items);
   const words = search.split(/\s+/);
   const keys = compactKeys(search);
   return items.filter((item) => {
@@ -145,6 +148,7 @@ function select(id: string) {
     void nextTick(() => input.value?.focus());
     return;
   }
+  recordCommand(id);
   emit("select", id);
 }
 
@@ -184,7 +188,12 @@ async function onKeydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <BaseDialog :open="true" title="编辑命令" width="520px" @close="emit('close')">
+  <BaseDialog
+    :open="true"
+    :title="globalOnly ? '全局命令' : '编辑命令'"
+    width="520px"
+    @close="emit('close')"
+  >
     <div class="command-palette">
       <input
         ref="input"
@@ -192,7 +201,7 @@ async function onKeydown(event: KeyboardEvent) {
         class="command-filter"
         type="text"
         :role="lineQuery ? undefined : 'combobox'"
-        :aria-label="lineQuery ? '输入行号或行和列' : '搜索编辑命令'"
+        :aria-label="lineQuery ? '输入行号或行和列' : globalOnly ? '搜索全局命令' : '搜索编辑命令'"
         :aria-autocomplete="lineQuery ? undefined : 'list'"
         :aria-controls="lineQuery ? undefined : listId"
         :aria-expanded="lineQuery ? undefined : true"

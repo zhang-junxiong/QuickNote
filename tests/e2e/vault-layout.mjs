@@ -35,6 +35,7 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
  switch(command){
  case 'plugin:event|listen':return 1;
  case 'plugin:event|unlisten':return null;
+ case 'sync_local_overview':return {kind:'unbound',lastSuccess:null,failed:false};
  case 'workspace_get_status':return workspace;
  case 'workspace_list':return [workspace];
  case 'workspace_scan':return {root:workspace.root,entries:[],truncated:false,warnings:[]};

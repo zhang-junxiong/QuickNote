@@ -1,4 +1,7 @@
 pub mod organize;
+#[cfg(windows)]
+mod recycle;
+pub mod tree;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -756,9 +759,12 @@ pub async fn note_move(
 
 #[tauri::command]
 pub async fn note_trash(
+    app: AppHandle,
     state: State<'_, AppState>,
     relative_path: String,
     workspace_id: Option<String>,
+    expected_workspace_root: Option<String>,
+    expected_revision: Option<String>,
 ) -> Result<TrashItem, AppError> {
     let scope = state.workspace_scope_for(workspace_id.as_deref())?;
     let root = scope.root;
@@ -766,8 +772,32 @@ pub async fn note_trash(
     let data_dir = state.data_dir.clone();
     let meta_file = meta_path(&state, &partition);
     let lock = workspace_lock(&state, &root);
+    let repo_locks = state.repo_locks.clone();
     run_blocking("note_trash", move || {
+        let _repo = repo_locks.try_acquire(root.path())?;
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = app.state::<AppState>();
+        ensure_current_create_root(&state, &scope.id, &root, expected_workspace_root.as_deref())?;
+        if state.quit.is_active()
+            || expected_workspace_root.is_some()
+                && state.current_workspace_id().as_deref() != Some(&scope.id)
+        {
+            return Err(AppError::invalid_argument(
+                "当前工作区已变化或正在退出，操作已停止",
+            ));
+        }
+        if let Some(expected) = expected_revision {
+            let current = note_service::read(&root, &relative_path)?;
+            if current.revision != expected
+                || recovery_service::get(&data_dir, &partition, &relative_path)?
+                    .is_some_and(|draft| draft.content != current.content)
+            {
+                return Err(AppError::new(
+                    ErrorCode::ExternalModificationConflict,
+                    "笔记已变化或有恢复草稿，请核对后重试",
+                ));
+            }
+        }
         let item = trash_service::trash(&data_dir, &root, &partition, &relative_path)?;
         transfer_history(
             &history_partition(&data_dir, &partition),

@@ -57,6 +57,7 @@ function close() {
 onBeforeUnmount(() => {
   ++request;
 });
+defineExpose({ open });
 async function open() {
   if (!props.prepare()) return;
   const token = ++request;

@@ -119,7 +119,7 @@ pub(super) fn is_blocked_path(path: &str) -> bool {
     false
 }
 
-pub(super) fn known_secret(bytes: &[u8]) -> bool {
+pub(crate) fn known_secret(bytes: &[u8]) -> bool {
     static PATTERNS: OnceLock<Regex> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         Regex::new(concat!(

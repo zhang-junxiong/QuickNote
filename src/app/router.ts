@@ -49,6 +49,11 @@ export const router = createRouter({
       component: () => import("@/features/quick-capture/QuickCaptureView.vue"),
     },
     {
+      path: "/reader",
+      name: "reader",
+      component: () => import("@/features/notes/ReaderWindow.vue"),
+    },
+    {
       path: "/external",
       name: "external",
       component: () => import("@/features/external/ExternalDocumentView.vue"),

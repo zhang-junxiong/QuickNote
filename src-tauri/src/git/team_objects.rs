@@ -688,6 +688,65 @@ mod tests {
         assert_eq!(target.blob_ids().unwrap(), BTreeSet::from([alice, next]));
     }
     #[test]
+    fn reviewed_team_copies_survive_fast_forward_without_sibling_blobs() {
+        use crate::filesystem::paths::WorkspaceRoot;
+        use crate::services::team_sync::both_upload_for_test;
+        let (root, source, head, alice, bob) = fixture();
+        let original = source.hash_blob(vec![4, 0, 1]).unwrap();
+        let head = source
+            .commit_scope(
+                &head,
+                "teams/alice",
+                &BTreeMap::from([("资料/图.png".into(), Some(original.clone()))]),
+            )
+            .unwrap();
+        git(source.path(), &["update-ref", "refs/heads/main", &head]).unwrap();
+        let remote = url::Url::from_directory_path(source.path()).unwrap();
+        let target = TeamObjectRepo::new(root.path()).unwrap();
+        target
+            .accept_metadata_pack(
+                pack(&source, &head, &["--revs", "--filter=blob:none"]),
+                &head,
+            )
+            .unwrap();
+        for id in [&alice, &original] {
+            target.accept_blob_pack(pack(&source, id, &[]), id).unwrap();
+        }
+        let note = target.hash_blob(b"![test](image.png)".to_vec()).unwrap();
+        let image = target.hash_blob(vec![9, 0, 1]).unwrap();
+        let local = BTreeMap::from([
+            ("note.md".into(), note.clone()),
+            ("资料/图.png".into(), image.clone()),
+        ]);
+        let remote_before = target.scoped_files(&head, "teams/alice").unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let plan = both_upload_for_test(
+            &WorkspaceRoot::new(workspace.path()).unwrap(),
+            &local,
+            &remote_before,
+        );
+        let commit = target.commit_scope(&head, "teams/alice", &plan).unwrap();
+        target
+            .push_ref(remote.as_str(), "main", &head, &commit, None)
+            .unwrap();
+        let files = source.scoped_files(&commit, "teams/alice").unwrap();
+        assert_eq!(files.len(), 4);
+        assert_eq!(files["note.md"], note);
+        assert_eq!(files["资料/图.png"], image);
+        assert!(files
+            .iter()
+            .any(|(p, v)| p.contains("云端副本") && v == &alice));
+        assert!(files
+            .iter()
+            .any(|(p, v)| p.starts_with("资料/图-云端副本") && v == &original));
+        assert_eq!(
+            source.scoped_files(&commit, "teams/alice2").unwrap()["note.md"],
+            bob
+        );
+        assert!(!target.blob_ids().unwrap().contains(&bob));
+    }
+
+    #[test]
     fn vault_scoped_push_rejects_plaintext_and_does_not_fetch_sibling_blobs() {
         use crate::services::vault::VAULT_FILE;
 

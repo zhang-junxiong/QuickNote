@@ -5,6 +5,7 @@ export type IconName =
   | "inbox"
   | "clock"
   | "star"
+  | "pin"
   | "folder"
   | "settings"
   | "plus"
@@ -36,6 +37,7 @@ const props = withDefaults(defineProps<{ name: IconName; size?: number }>(), {
 const icons: Record<IconName, string[]> = {
   inbox: ["M4 13h4l2 3h4l2-3h4", "M4 13V6h16v7", "M4 13v5h16v-5"],
   clock: ["M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z", "M12 8v4.5l3 2"],
+  pin: ["M8 3h8M9 3v6l-4 5h14l-4-5V3M12 14v7"],
   star: ["M12 3.5l2.6 5.4 5.9.8-4.3 4.2 1 5.9-5.2-2.8-5.2 2.8 1-5.9-4.3-4.2 5.9-.8z"],
   folder: ["M3.5 6.5h5.2l2 2h9.8v9.5h-17z"],
   settings: [

@@ -1,3 +1,6 @@
+mod resolutions;
+pub use resolutions::Decisions;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
@@ -47,6 +50,8 @@ pub struct TeamPreview {
     pub local_changes: Vec<SyncChange>,
     pub remote_changes: Vec<SyncChange>,
     pub conflicts: Vec<SyncChange>,
+    pub details: Vec<resolutions::Summary>,
+    pub resolutions: Vec<resolutions::Outcome>,
     pub can_execute: bool,
     pub remote_head: String,
 }
@@ -82,6 +87,9 @@ struct Prepared {
     revision: String,
     plan: TransferPlan,
     baseline: Files,
+    local_ids: Files,
+    remote: Files,
+    reserved: BTreeSet<String>,
     local: BTreeMap<String, Vec<u8>>,
     // The remote attachment candidates must also be checked against existing
     // local files that were not linked by any local note.
@@ -214,6 +222,8 @@ async fn prepare(context: &TeamContext<'_>) -> Result<Prepared, AppError> {
         .map(|(path, id)| (path.clone(), id.clone()))
         .collect();
     let local = team_files::collect_local(context.root, &managed)?;
+    let reserved =
+        resolutions::reserved_paths(remote_all.keys().chain(local.keys()).chain(baseline.keys()));
     let remote: Files = remote_all
         .into_iter()
         .filter(|(path, _)| {
@@ -235,9 +245,15 @@ async fn prepare(context: &TeamContext<'_>) -> Result<Prepared, AppError> {
     }
     // Deliberately bind the scoped contents instead of the branch's full HEAD.
     // A sibling's change can be incorporated as a new parent after revalidation.
-    let reviewed =
-        serde_json::to_vec(&(&context.binding.id, root_id, &baseline, &local_ids, &remote))
-            .map_err(|_| invalid_state())?;
+    let reviewed = serde_json::to_vec(&(
+        context.binding,
+        context.partition,
+        root_id,
+        &baseline,
+        &local_ids,
+        &remote,
+    ))
+    .map_err(|_| invalid_state())?;
     let revision = crate::services::notes::revision_of(&reviewed);
     Ok(Prepared {
         objects,
@@ -246,6 +262,9 @@ async fn prepare(context: &TeamContext<'_>) -> Result<Prepared, AppError> {
         revision,
         plan,
         baseline,
+        local_ids,
+        remote,
+        reserved,
         local,
         managed,
         remote_notes,
@@ -324,10 +343,41 @@ fn change_kind(baseline: &Files, path: &str, id: &Option<String>) -> &'static st
     }
 }
 
-pub async fn preview(context: TeamContext<'_>) -> Result<TeamPreview, AppError> {
-    let prepared = prepare(&context).await?;
+fn resolve(
+    prepared: &mut Prepared,
+    root: &WorkspaceRoot,
+    decisions: Option<&Decisions>,
+) -> Result<Vec<resolutions::Outcome>, AppError> {
+    let Some(decisions) = decisions else {
+        return Ok(Vec::new());
+    };
+    let (revision, results) = resolutions::apply(
+        &prepared.revision,
+        decisions,
+        &mut prepared.plan,
+        resolutions::Sources {
+            root,
+            local: &prepared.local_ids,
+            remote: &prepared.remote,
+            reserved: &mut prepared.reserved,
+        },
+    )?;
+    validate_destinations(root, prepared.plan.download.keys(), &prepared.local)?;
+    prepared.revision = revision;
+    Ok(results)
+}
+
+pub async fn preview(
+    context: TeamContext<'_>,
+    decisions: Option<&Decisions>,
+) -> Result<TeamPreview, AppError> {
+    let mut prepared = prepare(&context).await?;
+    let resolutions = resolve(&mut prepared, context.root, decisions)?;
+    let details = resolutions::summaries(&prepared);
     let plan = prepared.plan;
     Ok(TeamPreview {
+        details,
+        resolutions,
         revision: prepared.revision,
         local_changes: plan
             .upload
@@ -360,6 +410,7 @@ pub async fn preview(context: TeamContext<'_>) -> Result<TeamPreview, AppError> 
 pub async fn execute(
     context: TeamContext<'_>,
     expected_revision: &str,
+    decisions: Option<&Decisions>,
     cancel: &AtomicBool,
     note_locks: &Mutex<()>,
     reverify: impl Fn() -> Result<(), AppError>,
@@ -369,7 +420,8 @@ pub async fn execute(
     }
     for attempt in 0..2 {
         check_cancel(cancel)?;
-        let prepared = prepare(&context).await?;
+        let mut prepared = prepare(&context).await?;
+        resolve(&mut prepared, context.root, decisions)?;
         if prepared.revision != expected_revision || !prepared.plan.conflicts.is_empty() {
             return Err(stale());
         }
@@ -457,7 +509,9 @@ fn complete(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     reverify()?;
-    if team_files::collect_local(context.root, &prepared.managed)? != prepared.local {
+    if load_baseline(context)? != prepared.baseline
+        || team_files::collect_local(context.root, &prepared.managed)? != prepared.local
+    {
         return Err(stale().into());
     }
     let baseline = serialized_state(&prepared.plan.next)?;
@@ -650,6 +704,36 @@ fn count_bytes(total: &mut usize, bytes: usize) -> Result<(), AppError> {
         return Err(over_limit());
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn both_upload_for_test(
+    root: &WorkspaceRoot,
+    local: &Files,
+    remote: &Files,
+) -> BTreeMap<String, Option<String>> {
+    let mut plan = make_plan(&Files::new(), local, remote);
+    let choices:Decisions=serde_json::from_value(serde_json::json!({
+        "originalRevision":"reviewed",
+        "choices":plan.conflicts.iter().map(|c|serde_json::json!({"path":c.path,"choice":"both"})).collect::<Vec<_>>()
+    })).unwrap();
+    resolutions::apply(
+        "reviewed",
+        &choices,
+        &mut plan,
+        resolutions::Sources {
+            root,
+            local,
+            remote,
+            reserved: &mut resolutions::reserved_paths(remote.keys().chain(local.keys())),
+        },
+    )
+    .unwrap();
+    assert!(plan.conflicts.is_empty());
+    assert!(make_plan(&plan.next, &plan.next, &plan.next)
+        .upload
+        .is_empty());
+    plan.upload
 }
 
 #[cfg(test)]

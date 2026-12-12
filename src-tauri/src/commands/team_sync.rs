@@ -174,6 +174,7 @@ pub async fn team_sync_preview(
     workspace_id: String,
     expected_workspace_root: String,
     binding_id: String,
+    decisions: Option<team_sync::Decisions>,
 ) -> Result<TeamPreview, AppError> {
     let scope = workspace_at_root(&state, &workspace_id, &expected_workspace_root)?;
     let _permit = state.sync_policy.begin_exclusive(&scope.partition, false)?;
@@ -187,14 +188,17 @@ pub async fn team_sync_preview(
     state
         .cloud
         .require_current_gitee_team_auth(&binding.account_id, &auth)?;
-    team_sync::preview(TeamContext {
-        directory: &directory,
-        root: &scope.root,
-        binding: &binding,
-        auth: &auth,
-        data_dir: &state.data_dir,
-        partition: &scope.partition,
-    })
+    team_sync::preview(
+        TeamContext {
+            directory: &directory,
+            root: &scope.root,
+            binding: &binding,
+            auth: &auth,
+            data_dir: &state.data_dir,
+            partition: &scope.partition,
+        },
+        decisions.as_ref(),
+    )
     .await
 }
 
@@ -206,6 +210,7 @@ pub async fn team_sync_execute(
     expected_workspace_root: String,
     binding_id: String,
     expected_revision: String,
+    decisions: Option<team_sync::Decisions>,
 ) -> Result<TeamResult, AppError> {
     if expected_revision.trim().is_empty() {
         return Err(AppError::new(
@@ -253,6 +258,7 @@ pub async fn team_sync_execute(
             partition: &scope.partition,
         },
         &expected_revision,
+        decisions.as_ref(),
         &cancel,
         &note_locks,
         reverify,

@@ -39,9 +39,10 @@ const folders = computed(() => {
   return snapshot.value?.folders ?? collect(workspace.folderTree);
 });
 const first = props.request.paths[0] ?? "";
+const isMove = props.request.mode === "move" || props.request.mode === "moveFolder";
 const target = ref(
-  props.request.mode === "move"
-    ? first.split("/").slice(0, -1).join("/")
+  isMove
+    ? (props.request.target ?? first.split("/").slice(0, -1).join("/"))
     : (first.split("/").at(-1) ?? ""),
 );
 const snapshot = shallowRef<OrganizeSnapshot>();
@@ -49,9 +50,13 @@ const plan = shallowRef<OrganizePlan>();
 const loading = ref(false),
   submitting = ref(false),
   error = ref("");
-const title = { links: "反向链接", move: "移动笔记", rename: "重命名笔记", folder: "重命名文件夹" }[
-  props.request.mode
-];
+const title = {
+  links: "反向链接",
+  move: "移动笔记",
+  rename: "重命名笔记",
+  folder: "重命名文件夹",
+  moveFolder: "移动文件夹",
+}[props.request.mode];
 const backlinks = computed(() =>
   props.request.mode === "links" && snapshot.value ? incomingNotes(snapshot.value, first) : [],
 );
@@ -89,6 +94,7 @@ async function load(preview = false) {
 }
 onMounted(() => {
   if (props.request.mode === "links") void load();
+  else if (isMove && props.request.target !== undefined) void load(true);
 });
 async function confirm() {
   if (!current() || submitting.value || !snapshot.value || !plan.value) return;
@@ -134,15 +140,22 @@ async function openSource(path: string) {
     </template>
     <template v-else>
       <label
-        >{{ request.mode === "move" ? "目标文件夹" : "新名称" }}
+        >{{ isMove ? "目标文件夹" : "新名称" }}
         <select
-          v-if="request.mode === 'move'"
+          v-if="isMove"
           v-model="target"
           :disabled="loading || submitting"
           @change="plan = undefined"
         >
           <option value="">工作区根目录</option>
-          <option v-for="folder in folders" :key="folder" :value="folder">
+          <option
+            v-for="folder in folders"
+            :key="folder"
+            :value="folder"
+            :disabled="
+              request.mode === 'moveFolder' && (folder === first || folder.startsWith(first + '/'))
+            "
+          >
             {{ folder }}
           </option>
         </select>

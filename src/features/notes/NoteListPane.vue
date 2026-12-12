@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, shallowRef, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, shallowRef, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import ContextActions from "@/components/ui/ContextActions.vue";
+import { copyLocation, diskPath, markdownLink, menuPoint } from "./file-actions";
 import ActionMenu from "@/components/ui/ActionMenu.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
@@ -44,6 +46,9 @@ const emit = defineEmits<{
   "opened-screenshot": [match: SearchContentMatch, path: string, id: string, root: string];
   "opened-from-search": [hit: SearchHit, workspaceId: string, root: string, generation: number];
   "opened-note": [];
+  locate: [path: string];
+  duplicate: [];
+  history: [];
   "created-from-template": [document: CreatedFromTemplate];
 }>();
 const searchInput = ref("");
@@ -100,14 +105,13 @@ function organize(mode: OrganizeRequest["mode"], paths: string[]) {
   menu.value = null;
   organization.value = { mode, paths: [...paths] };
 }
-const deleteTarget = ref<NoteSummary | null>(null);
-const menu = ref<{
-  x: number;
-  y: number;
+interface NoteTarget {
   note: NoteSummary;
-  workspaceId: string | null;
-  root: string | null;
-} | null>(null);
+  workspaceId: string;
+  root: string;
+}
+const deleteTarget = ref<NoteTarget | null>(null);
+const menu = shallowRef<(NoteTarget & { x: number; y: number }) | null>(null);
 const rebuilding = ref(false);
 
 const emptyTrashTarget = ref<{ id: string; root: string; ids: string[] } | null>(null);
@@ -333,15 +337,6 @@ watch(
   { flush: "post" },
 );
 
-const menuStyle = computed(() => {
-  if (!menu.value) return {};
-  const width = 168;
-  const height = 190;
-  const left = Math.min(menu.value.x, window.innerWidth - width - 8);
-  const top = Math.min(menu.value.y, window.innerHeight - height - 8);
-  return { left: `${Math.max(8, left)}px`, top: `${Math.max(8, top)}px` };
-});
-
 function cancelSearchTimer() {
   if (searchTimer.value === null) return;
   window.clearTimeout(searchTimer.value);
@@ -388,6 +383,7 @@ watch(
 watch([() => workspace.currentWorkspaceId, () => workspace.root], () => {
   searchInput.value = "";
   screenshotOpen.value = false;
+  deleteTarget.value = null;
   if (!creating.value) createTarget.value = null;
   organization.value = null;
   stopSelecting();
@@ -482,18 +478,32 @@ async function chooseRoot() {
 }
 
 async function openNote(relativePath: string, announce = true) {
-  if (!finishTableEdit()) return false;
-  if (workspace.selectedPath === relativePath && session.path === relativePath) {
-    if (announce) emit("opened-note");
-    return true;
+  if (session.loading || session.exitLocked || !finishTableEdit()) return false;
+  const { currentWorkspaceId: id, root } = workspace;
+  if (!id || !root) return false;
+  if (
+    session.path !== relativePath ||
+    session.workspaceId !== id ||
+    session.workspaceRoot !== root
+  ) {
+    const opened = await session.open(relativePath, id);
+    if (id !== workspace.currentWorkspaceId || root !== workspace.root) return false;
+    if (!opened) {
+      toast.error(session.saveError?.message ?? "无法打开笔记");
+      return false;
+    }
   }
-  // 单编辑器视图：切换文档时保留当前文档的内存缓冲区，可从已打开文档切回。
+  if (
+    session.workspaceId !== id ||
+    session.workspaceRoot !== root ||
+    session.path !== relativePath ||
+    session.loading ||
+    session.exitLocked
+  )
+    return false;
   workspace.selectNote(relativePath);
-  const opened = await session.open(relativePath);
-  if (!opened) {
-    toast.error(session.saveError?.message ?? "无法打开笔记");
-  } else if (announce) emit("opened-note");
-  return opened;
+  if (announce) emit("opened-note");
+  return true;
 }
 
 async function focusSearch() {
@@ -597,7 +607,7 @@ function clearSearchInput() {
   searchBox.value?.focus();
 }
 
-async function promptCreate() {
+async function promptCreate(parent?: string) {
   if (createTarget.value || session.exitLocked) return;
   if (!workspace.configured) {
     void chooseRoot();
@@ -606,7 +616,7 @@ async function promptCreate() {
   if (!finishTableEdit()) return;
   createTitle.value = "未命名笔记";
   createError.value = "";
-  createParent.value = workspace.selectedFolder ?? "Inbox";
+  createParent.value = parent ?? workspace.selectedFolder ?? "Inbox";
   templateChoice.value = "";
   localTemplate.value = null;
   templateEntries.value = [];
@@ -672,11 +682,19 @@ async function submitCreate() {
       createError.value = "当前笔记已切换，请重新确认创建";
       return;
     }
-    if (!(await session.close())) {
+    if (!(await (previous.path ? session.flushUntilClean() : session.close()))) {
       createError.value = "当前笔记尚未保存，请保存后重试";
       return;
     }
     if (!isCurrentTarget() || session.exitLocked) return;
+    if (
+      session.path !== previous.path ||
+      session.workspaceId !== previous.id ||
+      session.workspaceRoot !== previous.root
+    ) {
+      createError.value = "当前笔记已切换，请重新确认创建";
+      return;
+    }
     const document = await workspace.createNote(parent, title, prepared?.markdown);
     if (!isCurrentTarget()) return;
     const opened = await session.open(document.relativePath, target.id);
@@ -724,74 +742,136 @@ async function submitCreate() {
   }
 }
 
-function openMenu(event: MouseEvent, note: NoteSummary) {
-  menu.value = {
-    x: event.clientX,
-    y: event.clientY,
-    note,
-    workspaceId: workspace.currentWorkspaceId,
-    root: workspace.root,
-  };
+function handleNoteAction(event: MouseEvent | KeyboardEvent, note: NoteSummary) {
+  const { currentWorkspaceId: workspaceId, root } = workspace;
+  if (!workspaceId || !root || session.exitLocked || session.loading) return;
+  const target = { note, workspaceId, root };
+  if (event instanceof KeyboardEvent && !event.shiftKey) {
+    if (event.key === "F2") organize("rename", [note.relativePath]);
+    else if (event.key === "Delete") deleteTarget.value = target;
+    return;
+  }
+  menu.value = { ...menuPoint(event), ...target };
 }
 
-async function revealNote() {
-  const target = menu.value;
+function sameTarget(target: NoteTarget) {
+  return (
+    target.workspaceId === workspace.currentWorkspaceId &&
+    target.root === workspace.root &&
+    !session.exitLocked
+  );
+}
+function organizeRequest(request: OrganizeRequest) {
+  organization.value = request;
+}
+async function act(
+  action:
+    | "open"
+    | "reader"
+    | "pin"
+    | "rename"
+    | "move"
+    | "locate"
+    | "duplicate"
+    | "history"
+    | "link"
+    | "path"
+    | "reveal"
+    | "trash",
+  target: NoteTarget | null = menu.value,
+) {
   menu.value = null;
   if (!target) return;
-  if (
-    !target.workspaceId ||
-    !target.root ||
-    target.workspaceId !== workspace.currentWorkspaceId ||
-    target.root !== workspace.root
-  ) {
+  if (!sameTarget(target)) {
     toast.error("工作区已变化，请重新右击笔记");
     return;
   }
+  const { root, workspaceId, note } = target;
+  const path = note.relativePath;
   try {
-    await noteService.reveal(target.note.relativePath, target.workspaceId, target.root);
+    switch (action) {
+      case "open":
+        await openNote(path);
+        break;
+      case "reader":
+        if (!finishTableEdit()) return;
+        if (
+          session.workspaceId === workspaceId &&
+          session.path === path &&
+          !(await session.flushUntilClean())
+        ) {
+          toast.error("请先保存正在编辑的笔记");
+          return;
+        }
+        if (!sameTarget(target)) return;
+        if (
+          session.openSessions.some(
+            (t) => t.workspaceId === workspaceId && t.path === path && t.dirty,
+          )
+        ) {
+          toast.error("请先保存该笔记再在独立窗口查看");
+          return;
+        }
+        await noteService.openReader(path, workspaceId, root);
+        break;
+      case "pin":
+        await workspace.setPinned(path, !note.pinned);
+        if (sameTarget(target)) toast.success(note.pinned ? "已取消置顶" : "已置顶");
+        break;
+      case "rename":
+      case "move":
+        organize(action, [path]);
+        break;
+      case "history":
+      case "duplicate":
+        if (await openNote(path)) {
+          await nextTick();
+          if (sameTarget(target) && session.path === path && session.workspaceId === workspaceId) {
+            if (action === "history") emit("history");
+            else emit("duplicate");
+          }
+        }
+        break;
+      case "link":
+        await copyLocation(
+          markdownLink(
+            session.workspaceId === workspaceId && session.workspaceRoot === root
+              ? session.path
+              : null,
+            path,
+          ),
+          "Markdown 链接",
+        );
+        break;
+      case "path":
+        await copyLocation(diskPath(root, path), "文件路径");
+        break;
+      case "reveal":
+        await noteService.reveal(path, workspaceId, root);
+        break;
+      case "locate":
+        emit("locate", path);
+        break;
+      case "trash":
+        deleteTarget.value = target;
+        break;
+    }
   } catch (error) {
-    toast.error(`无法在资源管理器中显示：${errorMessage(error)}`);
+    toast.error(
+      (action === "reveal" ? "无法在资源管理器中显示：" : "操作失败：") + errorMessage(error),
+    );
   }
-}
-
-function closeMenu() {
-  menu.value = null;
-}
-
-async function togglePin(note: NoteSummary) {
-  menu.value = null;
-  try {
-    await workspace.setPinned(note.relativePath, !note.pinned);
-    toast.success(note.pinned ? "已取消置顶" : "已置顶");
-  } catch (error) {
-    toast.error(`置顶失败：${errorMessage(error)}`);
-  }
-}
-
-function startDelete(note: NoteSummary) {
-  menu.value = null;
-  deleteTarget.value = note;
 }
 
 async function confirmDelete() {
-  const note = deleteTarget.value;
+  const target = deleteTarget.value;
   deleteTarget.value = null;
-  if (!note) return;
-  const selected = workspace.selectedPath === note.relativePath;
-  if (selected) {
-    if (!finishTableEdit()) return;
-    const flushed = await session.flush();
-    if (!flushed) {
-      toast.error("当前笔记尚未保存，已取消删除");
-      return;
-    }
-  }
+  if (!target || !sameTarget(target) || !finishTableEdit()) return;
   try {
-    await workspace.trashNote(note.relativePath);
-    if (selected) session.reset();
-    toast.info("已移入回收站，可在回收站中恢复");
+    await session.trashDocument(target.note.relativePath, target.workspaceId, target.root);
+    if (sameTarget(target)) toast.info("已移入回收站，可在回收站中恢复");
   } catch (error) {
-    toast.error(`删除失败：${errorMessage(error)}`);
+    toast.error("删除失败：" + errorMessage(error));
   }
 }
 
@@ -876,14 +956,27 @@ async function rebuildIndex() {
   }
 }
 
-onMounted(() => window.addEventListener("click", closeMenu));
 onBeforeUnmount(() => {
   createTarget.value = null;
-  window.removeEventListener("click", closeMenu);
   cancelSearchTimer();
 });
 
-defineExpose({ promptCreate, focusSearch, focusArticleList });
+defineExpose({
+  promptCreate,
+  focusSearch,
+  focusArticleList,
+  handleNoteAction,
+  tabAction: (path: string, id: string, action: "reveal" | "reader" | "locate") => {
+    const note = workspace.notes.find((n) => n.relativePath === path);
+    if (!note || workspace.currentWorkspaceId !== id || !workspace.root) {
+      toast.info("文件已变更，请重新定位");
+      return;
+    }
+    return act(action, { note, workspaceId: id, root: workspace.root });
+  },
+  organizeRequest,
+  openNote,
+});
 </script>
 
 <template>
@@ -1144,7 +1237,7 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
         v-if="workspace.viewMode === 'folder'"
         class="btn btn-primary"
         type="button"
-        @click="promptCreate"
+        @click="promptCreate()"
       >
         新建第一篇笔记
       </button>
@@ -1179,7 +1272,10 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
             class="note-item"
             :class="{ active: note.relativePath === workspace.selectedPath }"
             @click="openNote(note.relativePath)"
-            @contextmenu.prevent="openMenu($event, note)"
+            @contextmenu.prevent="handleNoteAction($event, note)"
+            @keydown.f2.prevent="handleNoteAction($event, note)"
+            @keydown.delete.prevent="handleNoteAction($event, note)"
+            @keydown.shift.f10.prevent="handleNoteAction($event, note)"
           >
             <span class="note-title-row">
               <span class="note-title">{{ note.title }}</span>
@@ -1194,21 +1290,29 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
       </ul>
     </div>
 
-    <div v-if="menu" class="context-menu" role="menu" :style="menuStyle" @click.stop>
-      <button type="button" role="menuitem" @click="togglePin(menu.note)">
+    <ContextActions v-if="menu" label="笔记操作" :point="menu" @close="menu = null">
+      <button type="button" role="menuitem" @click="act('open')">打开</button>
+      <button type="button" role="menuitem" @click="act('reader')">在独立窗口查看</button>
+      <button type="button" role="menuitem" @click="act('locate')">在文件树中定位</button>
+      <hr />
+      <button type="button" role="menuitem" @click="act('pin')">
         {{ menu.note.pinned ? "取消置顶" : "置顶笔记" }}
       </button>
-      <button type="button" role="menuitem" @click="organize('rename', [menu.note.relativePath])">
-        重命名
+      <button type="button" role="menuitem" @click="act('rename')">
+        重命名<kbd aria-hidden="true">F2</kbd>
       </button>
-      <button type="button" role="menuitem" @click="organize('move', [menu.note.relativePath])">
-        移动到…
+      <button type="button" role="menuitem" @click="act('move')">移动到…</button>
+      <button type="button" role="menuitem" @click="act('duplicate')">创建副本…</button>
+      <hr />
+      <button type="button" role="menuitem" @click="act('path')">复制文件路径</button>
+      <button type="button" role="menuitem" @click="act('link')">复制 Markdown 链接</button>
+      <button type="button" role="menuitem" @click="act('reveal')">在资源管理器中显示</button>
+      <hr />
+      <button type="button" role="menuitem" @click="act('history')">历史版本</button>
+      <button class="danger" type="button" role="menuitem" @click="act('trash')">
+        删除到回收站<kbd aria-hidden="true">Del</kbd>
       </button>
-      <button type="button" role="menuitem" @click="revealNote">在资源管理器中显示</button>
-      <button class="danger" type="button" role="menuitem" @click="startDelete(menu.note)">
-        删除到回收站
-      </button>
-    </div>
+    </ContextActions>
 
     <BaseDialog :open="createTarget !== null" title="新建笔记" @close="cancelCreate">
       <form id="create-note-form" class="create-form" @submit.prevent="submitCreate">
@@ -1351,7 +1455,7 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
     <ConfirmDialog
       :open="deleteTarget !== null"
       title="删除到回收站"
-      :message="`确定将“${deleteTarget?.title ?? ''}”移入回收站吗？\n\n笔记不会永久删除，可以稍后从回收站恢复。`"
+      :message="`确定将“${deleteTarget?.note.relativePath ?? ''}”移入回收站吗？\n\n笔记不会永久删除，可以稍后从回收站恢复。`"
       confirm-text="移入回收站"
       danger
       @confirm="confirmDelete"
@@ -1683,39 +1787,6 @@ defineExpose({ promptCreate, focusSearch, focusArticleList });
   display: flex;
   flex-shrink: 0;
   gap: 4px;
-}
-
-.context-menu {
-  position: fixed;
-  z-index: 70;
-  display: flex;
-  width: 168px;
-  flex-direction: column;
-  padding: 4px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-md);
-}
-
-.context-menu button {
-  padding: 7px 10px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.context-menu button:hover {
-  background: var(--color-surface-muted);
-}
-
-.context-menu button.danger {
-  color: var(--color-danger);
 }
 
 .field {

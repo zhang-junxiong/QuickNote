@@ -2,10 +2,11 @@ import { invokeCommand } from "@/services/ipc";
 import type { NoteDocument } from "@/types/api";
 import { organizeLinks } from "@/features/editor/markdown/rebase-note-links";
 
-export type OrganizationMode = "rename" | "move" | "folder" | "links";
+export type OrganizationMode = "rename" | "move" | "folder" | "moveFolder" | "links";
 export interface OrganizeRequest {
   mode: OrganizationMode;
   paths: string[];
+  target?: string;
 }
 export interface MovePath {
   from: string;
@@ -83,8 +84,18 @@ export function planOrganization(
   request: OrganizeRequest,
   target: string,
 ) {
-  const folder = request.mode === "folder";
-  const moving = request.mode === "move";
+  const folder = request.mode === "folder" || request.mode === "moveFolder";
+  const moving = request.mode === "move" || request.mode === "moveFolder";
+  if (
+    folder &&
+    moving &&
+    request.paths.some(
+      (from) =>
+        target.toLowerCase() === from.toLowerCase() ||
+        target.toLowerCase().startsWith(from.toLowerCase() + "/"),
+    )
+  )
+    throw new Error("不能把文件夹移入自身或它的子目录");
   if (
     !moving &&
     (!target.trim() ||

@@ -27,6 +27,11 @@ export interface EditorNavigationPosition {
   readonly tableCell?: TableReadingPosition;
 }
 
+// Explicit reading mode permits navigation. A temporary save/switch lock does not.
+export const readingNavigation = Facet.define<boolean, boolean>({
+  combine: (values) => values[0] ?? false,
+});
+
 type NavigationObserver = (origin: EditorNavigationPosition) => void;
 
 export const editorNavigationObserver = Facet.define<NavigationObserver, NavigationObserver | null>(
@@ -169,7 +174,7 @@ export function jumpEditorToRange(
   const observer = notify ? view.state.facet(editorNavigationObserver) : null;
   // The main editor deliberately locks while switching notes. Explicit actions in the old
   // view must wait, while a saved position can still be restored into the newly mounted view.
-  if (observer && view.state.readOnly) return false;
+  if (observer && view.state.readOnly && !view.state.facet(readingNavigation)) return false;
   const selection = EditorSelection.single(from, to);
   // A repeated jump can still move the viewport if the reader scrolled away from the target.
   const origin = observer && (source ?? captureEditorNavigationPosition(view));

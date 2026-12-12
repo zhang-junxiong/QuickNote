@@ -33,6 +33,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const notes = ref<NoteSummary[]>([]);
   const scan = ref<WorkspaceScan | null>(null);
   let scanToken = 0;
+  let listToken = 0;
   const trashItems = ref<TrashItem[]>([]);
   const recoveryDrafts = ref<RecoveryDraft[]>([]);
   const selectedPath = ref<string | null>(null);
@@ -191,7 +192,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
   }
 
-  async function refreshNotes() {
+  async function refreshNotes(silent = false) {
+    const request = ++listToken;
     if (!configured.value) {
       notes.value = [];
       notesLoading.value = false;
@@ -199,24 +201,71 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
     const workspaceId = currentWorkspaceId.value;
     const workspaceRoot = root.value;
-    notesLoading.value = true;
+    if (!silent) notesLoading.value = true;
     try {
       const result = await noteService.list(workspaceId);
-      if (!isCurrentWorkspace(workspaceId, workspaceRoot)) return;
+      if (request !== listToken || !isCurrentWorkspace(workspaceId, workspaceRoot)) return;
       notes.value = result;
       if (
+        !silent &&
         selectedPath.value &&
         !notes.value.some((note) => note.relativePath === selectedPath.value)
       ) {
         selectedPath.value = null;
       }
-      error.value = null;
+      if (!silent) error.value = null;
     } catch (unknownError) {
-      if (!isCurrentWorkspace(workspaceId, workspaceRoot)) return;
+      if (silent || request !== listToken || !isCurrentWorkspace(workspaceId, workspaceRoot))
+        return false;
       notes.value = [];
       captureError(unknownError);
     } finally {
-      if (isCurrentWorkspace(workspaceId, workspaceRoot)) notesLoading.value = false;
+      if (request === listToken && isCurrentWorkspace(workspaceId, workspaceRoot))
+        notesLoading.value = false;
+    }
+    return true;
+  }
+
+  // The editor separately checks its revision. Do not clear its selection just
+  // because another program renamed or removed the underlying file.
+  async function pollListing() {
+    const id = currentWorkspaceId.value,
+      base = root.value;
+    if (!configured.value || !id || !base || notesLoading.value || statusLoading.value) return;
+    const token = scanToken;
+    const before = scan.value;
+    try {
+      const result = await workspaceService.scan(id);
+      const current = () =>
+        isCurrentWorkspace(id, base) && token === scanToken && before === scan.value;
+      if (!current() || notesLoading.value || result.truncated || result.warnings.length) return;
+      if (
+        before &&
+        before.entries.length === result.entries.length &&
+        before.entries.every((entry, index) => {
+          const next = result.entries[index];
+          return (
+            entry.relativePath === next?.relativePath &&
+            entry.isDir === next.isDir &&
+            entry.size === next.size &&
+            entry.modifiedAt === next.modifiedAt
+          );
+        })
+      )
+        return;
+      if ((await refreshNotes(true)) && current()) {
+        scan.value = result;
+        if (
+          selectedFolder.value &&
+          !result.entries.some(
+            (entry) => entry.isDir && entry.relativePath === selectedFolder.value,
+          )
+        )
+          selectedFolder.value = null;
+        if (viewMode.value === "search" && searchQuery.value) void runSearch(searchQuery.value);
+      }
+    } catch {
+      /* Retry on the next visible focus or interval. Never blank the editor on failure. */
     }
   }
 
@@ -512,6 +561,20 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     selectedPath.value = relativePath;
   }
 
+  function followNote(relativePath: string) {
+    // A search is a result set, independent of the editor. A directory filter
+    // must not silently exclude the file we just opened via a tab or Ctrl+P.
+    if (
+      relativePath &&
+      viewMode.value === "folder" &&
+      selectedFolder.value &&
+      !relativePath.startsWith(selectedFolder.value + "/")
+    ) {
+      selectedFolder.value = relativePath.split("/").slice(0, -1).join("/") || null;
+    }
+    selectedPath.value = relativePath;
+  }
+
   function selectFolder(folder: string | null) {
     selectedFolder.value = folder;
     viewMode.value = "folder";
@@ -650,7 +713,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     targetPath: string,
   ) {
     if (!isCurrentWorkspace(sourceWorkspaceId, sourceWorkspaceRoot)) return;
-    if (selectedPath.value === sourcePath) selectedPath.value = targetPath;
+    if (selectedPath.value === sourcePath) followNote(targetPath);
     const keyword = searchQuery.value;
     await Promise.all([refreshNotes(), refreshScan()]);
     if (
@@ -663,8 +726,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
   }
 
-  async function trashNote(relativePath: string): Promise<TrashItem> {
-    const item = await noteService.trash(relativePath, currentWorkspaceId.value);
+  async function trashNote(relativePath: string, expectedRevision?: string): Promise<TrashItem> {
+    const id = currentWorkspaceId.value;
+    const previousRoot = root.value;
+    if (!id || !previousRoot) throw new Error("请选择工作区");
+    const item = await noteService.trash(relativePath, id, previousRoot, expectedRevision);
+    if (!isCurrentWorkspace(id, previousRoot)) return item;
     if (selectedPath.value === relativePath) selectedPath.value = null;
     await Promise.all([refreshNotes(), refreshScan(), refreshTrash()]);
     return item;
@@ -728,6 +795,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     refreshStatus,
     refreshWorkspaces,
     refreshNotes,
+    pollListing,
     refreshScan,
     refreshTrash,
     refreshRecoveryDrafts,
@@ -743,6 +811,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     confirmPendingInspection,
     setRoot,
     selectNote,
+    followNote,
     selectFolder,
     createFolder,
     setView,

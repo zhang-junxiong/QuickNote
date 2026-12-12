@@ -31,6 +31,7 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
  switch(command){
  case 'plugin:event|listen':return 1;
  case 'plugin:event|unlisten':case 'note_mark_opened':case 'recovery_get':return null;
+ case 'sync_local_overview':return {kind:'unbound',lastSuccess:null,failed:false};
  case 'workspace_get_status':return active;
  case 'workspace_list':return [active];
  case 'workspace_scan':return {root:active.root,entries:['工作','阅读'].map(relativePath=>({relativePath,name:relativePath,isDir:true,size:0,modifiedAt:null})),warnings:[],truncated:false};
@@ -241,7 +242,8 @@ async function check(page, width, height) {
   await openMenu(page, bar, "视图");
   await item(page, "大纲").click();
   await page.locator(".document-outline").waitFor();
-  await page.getByRole("button", { name: "返回文件夹" }).click();
+  if (width >= 1024) await sidebar.getByRole("group", { name: "文件夹树" }).waitFor();
+  await page.getByRole("button", { name: width >= 1024 ? "关闭大纲" : "返回文件夹" }).click();
   await pane("正文");
   await openMenu(page, bar, "更多");
   await item(page, /帮助|使用说明/).click();

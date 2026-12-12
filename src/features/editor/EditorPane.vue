@@ -3,9 +3,11 @@ import BacklinksButton from "@/features/notes/BacklinksButton.vue";
 import DropAttachments from "./DropAttachments.vue";
 import ParagraphStyleSelect from "./ParagraphStyleSelect.vue";
 import DocumentTabs from "./DocumentTabs.vue";
-import { useEditorDocumentTabs } from "./use-editor-document-tabs";
+import { useEditorDocumentTabs, type EditorTab, type TabAction } from "./use-editor-document-tabs";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
+import { markdownLink } from "@/features/notes/file-actions";
+import type { TreeDrop } from "@/features/notes/tree-drag";
 import ActionMenu from "@/components/ui/ActionMenu.vue";
 import DocumentExportDialog from "@/features/export/LazyDocumentExportDialog.vue";
 import type { ExportNoteSnapshot } from "@/features/export/export-note";
@@ -40,6 +42,8 @@ import { formatLinkPickerAttachment, type LinkPickerCatalog } from "./link-picke
 import { getEditorFormatShortcut } from "./format-shortcuts";
 import CreateLinkedNoteDialog from "./CreateLinkedNoteDialog.vue";
 import MarkdownEditor from "./MarkdownEditor.vue";
+import WritingLayoutControls from "./WritingLayoutControls.vue";
+import { useWritingLayout } from "./writing-layout";
 import NoteSaveAsDialog from "./NoteSaveAsDialog.vue";
 import NoteHistory from "./NoteHistory.vue";
 import ReferenceSplit from "./ReferenceSplit.vue";
@@ -70,9 +74,18 @@ import { handleLocalImageShortcut, useEditorAssets } from "./use-editor-assets";
 import type { EditorWritingView } from "./writing-view";
 import type { WritingStatisticsSnapshot } from "./writing-statistics";
 
-const props = defineProps<{ trackOutline?: boolean; outlineOpen?: boolean }>();
+import type { WindowCommand } from "./command-history";
+const props = defineProps<{
+  trackOutline?: boolean;
+  outlineOpen?: boolean;
+  commands?: readonly WindowCommand[];
+}>();
 const emit = defineEmits<{
   "toggle-outline": [];
+  "tab-action": [path: string, id: string, action: "locate" | "reveal" | "reader"];
+  "reading-change": [reading: boolean];
+  "immersion-change": [immersive: boolean];
+  locate: [path: string];
   statistics: [snapshot: WritingStatisticsSnapshot, documentKey: string];
   outlinePosition: [
     reading: {
@@ -92,6 +105,13 @@ const openFiles = useOpenFilesStore();
 const toast = useToastStore();
 
 const mode = ref<EditorRenderMode>("inline");
+const reading = ref(false);
+const { width, immersive, choosingWidth, pageStyle, saveWidth, toggleImmersive } = useWritingLayout(
+  () => !!session.path && !session.exitLocked && !session.moveLocked,
+  finishTabInput,
+);
+watch(immersive, (value) => emit("immersion-change", value));
+watch(reading, (value) => emit("reading-change", value));
 const writingView = ref<EditorWritingView>({ focus: false, typewriter: false });
 const initialPosition = shallowRef<EditorPositionSnapshot | null>(null);
 watch(
@@ -100,8 +120,12 @@ watch(
       ? editorDocumentKey.value
       : null,
   (key) => {
-    if (key === null) return;
+    if (key === null) {
+      reading.value = false;
+      return;
+    }
     const saved = session.readTabView();
+    reading.value = saved?.reading === true;
     mode.value = saved?.mode ?? "inline";
     writingView.value = saved?.writingView ?? { focus: false, typewriter: false };
     initialPosition.value = saved?.position ?? null;
@@ -244,6 +268,7 @@ const {
 
 function canInsertFile() {
   return (
+    !reading.value &&
     Boolean(session.path && session.workspaceRoot && session.workspaceId) &&
     session.workspaceId === workspace.currentWorkspaceId &&
     session.workspaceRoot === workspace.root &&
@@ -263,27 +288,51 @@ const title = computed(() => {
   return workspace.selectedSummary?.title ?? session.title;
 });
 
+const historyDialog = ref<InstanceType<typeof NoteHistory> | null>(null);
 const pinned = computed(() => workspace.selectedSummary?.pinned === true);
 
-const { docTabs, activateTab, closeActiveTab, closeTab, reopenClosedTab } = useEditorDocumentTabs({
-  workspace,
-  session,
-  openFiles,
-  toast,
-  actionLock: tabActionLock,
-  editingLocked: tabEditingLocked,
-  finishInput: finishTabInput,
-  captureView(active) {
-    return {
-      mode: mode.value,
-      writingView: { ...writingView.value },
-      position: active
-        ? (editor.value?.capturePosition() ?? session.readTabView()?.position ?? null)
-        : null,
-    };
-  },
-  focus: () => editor.value?.focus(),
-});
+const { docTabs, activateTab, closeActiveTab, closeTab, closeGroup, reopenClosedTab } =
+  useEditorDocumentTabs({
+    workspace,
+    session,
+    openFiles,
+    toast,
+    actionLock: tabActionLock,
+    editingLocked: tabEditingLocked,
+    finishInput: finishTabInput,
+    captureView(active) {
+      return {
+        mode: mode.value,
+        ...(reading.value ? { reading: true } : {}),
+        writingView: { ...writingView.value },
+        position: active
+          ? (editor.value?.capturePosition() ?? session.readTabView()?.position ?? null)
+          : null,
+      };
+    },
+    focus: () => editor.value?.focus(),
+  });
+
+async function handleTabAction(tab: EditorTab, action: TabAction) {
+  if (
+    session.loading ||
+    session.exitLocked ||
+    session.moveLocked ||
+    tabActionLock.busy ||
+    tab.kind !== "workspace"
+  )
+    return;
+  if (action === "pin") return session.pinTab(tab.key.slice(3));
+  if (action === "closeOthers" || action === "closeAll" || action === "closeRight")
+    return closeGroup(tab, action);
+  const id = tab.workspaceId;
+  const path = tab.relativePath;
+  if (!id || id !== workspace.currentWorkspaceId || !path) return;
+  if (action !== "compare") return emit("tab-action", path, id, action);
+  if (!finishTabInput() || tab.active) return;
+  if (!referenceOpen.value) toggleReference();
+  if (referenceOpen.value) await selectReference(path);
+}
 
 function finishTabInput(): boolean {
   if (editor.value?.captureMarkdown() === null) {
@@ -330,6 +379,7 @@ function moveOutlineSection(
   documentKey: string,
 ): EditorOutlineMoveResult {
   if (
+    reading.value ||
     documentKey !== editorDocumentKey.value ||
     !canNavigateReading.value ||
     tabActionLock.busy ||
@@ -360,6 +410,9 @@ function prepareHeadingNavigation(deferReadingPosition = false) {
   return (
     navigation && {
       markdown: navigation.markdown,
+      lineCount: navigation.lineCount,
+      jumpLine: (target: import("./editor-line-jump").EditorLineTarget) =>
+        current() && navigation.jumpLine(target),
       jump: (position: number) => current() && navigation.jump(position),
       restoreFocus: () => current() && navigation.restoreFocus(),
     }
@@ -1082,7 +1135,35 @@ function openSearch(replace: boolean) {
   editor.value?.openSearch(replace);
 }
 
+function insertTreeLink(drop: TreeDrop) {
+  const source = session.path;
+  if (
+    !source ||
+    session.exitLocked ||
+    session.loading ||
+    session.moveLocked ||
+    tabEditingLocked.value ||
+    session.workspaceId !== workspace.currentWorkspaceId ||
+    session.workspaceRoot !== workspace.root ||
+    !workspace.notes.some((n) => n.relativePath === drop.path) ||
+    !commitTableInput()
+  )
+    return;
+  const insertion = editor.value?.prepareInsertion(drop);
+  if (!insertion?.insert(markdownLink(source, drop.path))) toast.info("请拖到可编辑的正文位置");
+}
+
 defineExpose({
+  showPalette: (query = "") => editor.value?.showCommandPalette(true, query) ?? false,
+  output: (action: "export" | "print") => openDocumentExport(action),
+  toggleImmersive,
+  toggleReading: () => setMode("inline", !reading.value),
+  toggleReference,
+  exitImmersion: () => {
+    immersive.value = false;
+  },
+  insertTreeLink,
+  showHistory: () => historyDialog.value?.open(),
   focus,
   focusTemplateCursor,
   jumpToHeading,
@@ -1274,9 +1355,21 @@ async function restoreDraft() {
   else if (session.saveError) toast.error(session.saveError.message);
 }
 
-function setMode(nextMode: EditorRenderMode) {
-  if (mode.value === nextMode || tabEditingLocked.value || !finishTabInput()) return false;
+function setMode(nextMode: EditorRenderMode, read = false) {
+  if (
+    (mode.value === nextMode && reading.value === read) ||
+    session.exitLocked ||
+    session.loading ||
+    session.moveLocked ||
+    pickingImage.value ||
+    tabEditingLocked.value ||
+    !finishTabInput()
+  )
+    return false;
+  const resumeEditing = reading.value && !read;
+  reading.value = read;
   mode.value = nextMode;
+  if (resumeEditing) void nextTick(() => editor.value?.focus());
   return true;
 }
 
@@ -1384,6 +1477,7 @@ function onKeydown(event: KeyboardEvent) {
 
 function onEditorKeydown(event: KeyboardEvent) {
   if (
+    !reading.value &&
     handleLocalImageShortcut(event, () => {
       if (
         !document.querySelector('[role="dialog"][aria-modal="true"], dialog[open], [role="menu"]')
@@ -1421,8 +1515,10 @@ function rememberPosition(
   identity: { documentKey: string; notePath: string; workspaceId: string | null },
   currentMode: EditorRenderMode,
   currentWritingView: EditorWritingView,
+  currentReading?: boolean,
 ) {
   session.rememberTabView(identity, markdown, {
+    ...(currentReading ? { reading: true } : {}),
     mode: currentMode,
     writingView: currentWritingView,
     position,
@@ -1449,11 +1545,24 @@ onBeforeUnmount(() => {
 <template>
   <section
     class="editor-pane"
+    :class="{ immersive }"
+    :style="pageStyle"
     @compositionstart.capture="composingReadingInput = true"
     @compositionend.capture="resumeReadingAfterInput"
   >
+    <WritingLayoutControls
+      :width="width"
+      :choosing="choosingWidth"
+      :immersive="immersive"
+      @exit="immersive = false"
+      @close="choosingWidth = false"
+      @save="saveWidth"
+    />
     <DocumentTabs
       :tabs="docTabs"
+      :workspace-id="workspace.currentWorkspaceId"
+      @action="handleTabAction"
+      @reorder="(from, to) => session.reorderTab(from.slice(3), to.slice(3))"
       :can-reopen="session.canReopenTab"
       :locked="session.loading || session.exitLocked || tabEditingLocked"
       @activate="activateTab"
@@ -1479,6 +1588,17 @@ onBeforeUnmount(() => {
         >
           <div class="document-location" :title="session.path">{{ session.path }}</div>
           <hr />
+          <button
+            v-if="
+              session.workspaceId === workspace.currentWorkspaceId &&
+              session.workspaceRoot === workspace.root
+            "
+            type="button"
+            role="menuitem"
+            @click="emit('locate', session.path)"
+          >
+            在文件树中定位
+          </button>
           <button type="button" role="menuitem" title="另存为（Ctrl+Shift+S）" @click="openSaveAs">
             另存为<kbd aria-hidden="true">Ctrl+Shift+S</kbd>
           </button>
@@ -1494,6 +1614,7 @@ onBeforeUnmount(() => {
             menu-item
           />
           <NoteHistory
+            ref="historyDialog"
             v-if="
               session.workspaceId &&
               session.workspaceRoot &&
@@ -1553,8 +1674,18 @@ onBeforeUnmount(() => {
       <div class="mode-switch" role="group" aria-label="编辑模式">
         <button
           type="button"
-          :class="{ active: mode === 'inline' }"
-          :aria-pressed="mode === 'inline'"
+          :class="{ active: reading }"
+          :aria-pressed="reading"
+          title="阅读模式，单击打开链接"
+          @mousedown.left.prevent
+          @click="setMode('inline', true)"
+        >
+          阅读
+        </button>
+        <button
+          type="button"
+          :class="{ active: !reading && mode === 'inline' }"
+          :aria-pressed="!reading && mode === 'inline'"
           title="行内渲染（Ctrl+/ 切换）"
           @mousedown.left.prevent
           @click="setMode('inline')"
@@ -1572,63 +1703,65 @@ onBeforeUnmount(() => {
           源码
         </button>
       </div>
-      <ParagraphStyleSelect
-        :current="editor?.paragraphStyle"
-        :disabled="
-          !session.path ||
-          session.loading ||
-          session.exitLocked ||
-          session.moveLocked ||
-          tabEditingLocked
-        "
-        @choose="editor?.setParagraphStyle($event)"
-      />
-      <span class="toolbar-divider" aria-hidden="true" />
-      <ActionMenu
-        :key="'insert:' + editorDocumentKey"
-        label="插入"
-        align="start"
-        :disabled="
-          !session.path ||
-          session.loading ||
-          session.exitLocked ||
-          session.moveLocked ||
-          tabEditingLocked
-        "
-      >
-        <button
-          type="button"
-          role="menuitem"
-          :disabled="!linkPicker"
-          @click="editor?.insertLinkFromToolbar()"
+      <template v-if="!reading">
+        <ParagraphStyleSelect
+          :current="editor?.paragraphStyle"
+          :disabled="
+            !session.path ||
+            session.loading ||
+            session.exitLocked ||
+            session.moveLocked ||
+            tabEditingLocked
+          "
+          @choose="editor?.setParagraphStyle($event)"
+        />
+        <span class="toolbar-divider" aria-hidden="true" />
+        <ActionMenu
+          :key="'insert:' + editorDocumentKey"
+          label="插入"
+          align="start"
+          :disabled="
+            !session.path ||
+            session.loading ||
+            session.exitLocked ||
+            session.moveLocked ||
+            tabEditingLocked
+          "
         >
-          插入链接<kbd aria-hidden="true">{{
-            getEditorFormatShortcut("link", app.editorFormatShortcuts)
-          }}</kbd>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          title="插入表格或调整当前表格尺寸"
-          @click="editor?.insertTableFromToolbar()"
-        >
-          插入表格<kbd aria-hidden="true">{{
-            getEditorFormatShortcut("table", app.editorFormatShortcuts)
-          }}</kbd>
-        </button>
-        <hr />
-        <button type="button" role="menuitem" :disabled="pickingImage" @click="pickLocalImages">
-          插入图片<kbd aria-hidden="true">Ctrl+Shift+I</kbd>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          :disabled="!workspace.selectedPath"
-          @click="insertClipboardImage"
-        >
-          粘贴图片
-        </button>
-      </ActionMenu>
+          <button
+            type="button"
+            role="menuitem"
+            :disabled="!linkPicker"
+            @click="editor?.insertLinkFromToolbar()"
+          >
+            插入链接<kbd aria-hidden="true">{{
+              getEditorFormatShortcut("link", app.editorFormatShortcuts)
+            }}</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            title="插入表格或调整当前表格尺寸"
+            @click="editor?.insertTableFromToolbar()"
+          >
+            插入表格<kbd aria-hidden="true">{{
+              getEditorFormatShortcut("table", app.editorFormatShortcuts)
+            }}</kbd>
+          </button>
+          <hr />
+          <button type="button" role="menuitem" :disabled="pickingImage" @click="pickLocalImages">
+            插入图片<kbd aria-hidden="true">Ctrl+Shift+I</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            :disabled="!workspace.selectedPath"
+            @click="insertClipboardImage"
+          >
+            粘贴图片
+          </button>
+        </ActionMenu>
+      </template>
       <ActionMenu
         label="视图"
         align="start"
@@ -1670,6 +1803,18 @@ onBeforeUnmount(() => {
           @click="toggleWritingView('typewriter')"
         >
           打字机模式<kbd aria-hidden="true">F9</kbd>
+        </button>
+        <hr />
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          :aria-checked="immersive"
+          @click="toggleImmersive"
+        >
+          沉浸模式<kbd aria-hidden="true">F7</kbd>
+        </button>
+        <button type="button" role="menuitem" @click="choosingWidth = true">
+          正文宽度…<kbd>{{ width ? width + " px" : "铺满" }}</kbd>
         </button>
       </ActionMenu>
       <ActionMenu
@@ -1779,6 +1924,7 @@ onBeforeUnmount(() => {
           ref="editor"
           :key="editorDocumentKey"
           :model-value="session.content"
+          :commands="commands"
           :note-path="session.path"
           :workspace-id="session.workspaceId"
           :document-key="editorDocumentKey"
@@ -1787,6 +1933,8 @@ onBeforeUnmount(() => {
           track-statistics
           track-navigation
           :mode="mode"
+          :reading="reading"
+          :navigation-locked="!canNavigateReading || session.moveLocked"
           :writing-view="writingView"
           :initial-position="initialPosition"
           :paste-image="pasteImageMarkdown"
@@ -1794,6 +1942,7 @@ onBeforeUnmount(() => {
           enable-link-picker
           :link-picker="linkPicker"
           :read-only="
+            reading ||
             session.exitLocked ||
             session.moveLocked ||
             tabEditingLocked ||
@@ -1867,6 +2016,11 @@ onBeforeUnmount(() => {
   background: var(--color-surface);
 }
 
+.editor-pane.immersive > .editor-toolbar,
+.editor-pane.immersive :deep(.doc-tab-strip) {
+  display: none;
+}
+
 .document-location {
   max-width: min(280px, 70vw);
   padding: 6px 10px;
@@ -1938,7 +2092,7 @@ onBeforeUnmount(() => {
   background: var(--color-border);
 }
 
-@container editor-pane (max-width: 470px) {
+@container editor-pane (max-width: 550px) {
   .editor-toolbar {
     gap: 2px;
     padding-inline: 6px;
@@ -1968,7 +2122,7 @@ onBeforeUnmount(() => {
   }
 }
 
-@container editor-pane (max-width: 343px) {
+@container editor-pane (max-width: 410px) {
   .editor-toolbar :deep(.action-menu-trigger .menu-caret) {
     display: none;
   }

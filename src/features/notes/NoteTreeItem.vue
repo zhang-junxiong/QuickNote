@@ -15,6 +15,8 @@ const indent = computed(() => `${29 + props.depth * 12}px`);
 <template>
   <button
     class="tree-note"
+    aria-keyshortcuts="F2 Shift+F10 Delete"
+    draggable="false"
     type="button"
     :class="{ active }"
     :style="{ paddingLeft: indent }"

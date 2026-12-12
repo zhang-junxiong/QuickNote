@@ -49,6 +49,17 @@ const status = ref<SyncStatus | null>(null);
 const cloudBinding = ref<CloudBinding | null>(null);
 const remoteInfo = ref<RemoteInfo | null>(null);
 const preview = ref<SyncPreview | null>(null);
+const previewFailed = ref(false);
+const previewState = computed(() =>
+  busy.value === "preview"
+    ? "检查中"
+    : previewFailed.value
+      ? "检查失败"
+      : scopeChanged.value
+        ? "需刷新"
+        : "未检查",
+);
+const counts = computed(() => (scopeChanged.value ? null : preview.value));
 const history = ref<SyncRecord[]>([]);
 const lastResult = ref<SyncResult | null>(null);
 const initialPullRecovery = ref<{ message: string; path: string } | null>(null);
@@ -132,7 +143,7 @@ const repoName = computed(() => {
   if (status.value?.cloudRepository) return status.value.cloudRepository;
   const url = (status.value?.remoteUrl ?? form.remoteUrl).trim().replace(/\.git$/i, "");
   if (!url) return "未配置";
-  return url.split("/").filter(Boolean).pop() ?? url;
+  return url.split(/[\\/]/).filter(Boolean).pop() ?? url;
 });
 const tokenPlaceholder = computed(() =>
   tokenConfigured.value ? "已保存 Token（留空保持不变）" : "粘贴 Gitee 私人令牌",
@@ -159,6 +170,7 @@ const kindLabels: Record<SyncChangeKind, string> = {
   deleted: "删除",
   renamed: "重命名",
   conflict: "冲突",
+  "delete-modify": "一侧已删除",
 };
 
 const actionLabels: Record<ConflictAction, string> = {
@@ -321,6 +333,7 @@ async function loadHistory() {
 }
 
 function clearPreview() {
+  previewFailed.value = false;
   preview.value = null;
   previewWorkspaceId.value = null;
   confirmingSync.value = false;
@@ -480,10 +493,11 @@ async function previewSync() {
     toast.error("请先启用同步并配置远端仓库");
     return;
   }
-  if (!(await flushAllWindows(id)) || !isCurrentTarget(target) || !syncEnabled.value) return;
   busy.value = "preview";
   clearPreview();
+  lastResult.value = null;
   try {
+    if (!(await flushAllWindows(id)) || !isCurrentTarget(target) || !syncEnabled.value) return;
     const result = await syncService.preview(id);
     if (!isCurrentTarget(target)) return;
     if (result.availableFolders) remoteFolders.value = result.availableFolders;
@@ -494,6 +508,8 @@ async function previewSync() {
       if (warning) toast.info(warning);
     }
   } catch (error) {
+    if (!isCurrentTarget(target)) return;
+    previewFailed.value = true;
     fail("生成同步预览失败", error);
   } finally {
     busy.value = null;
@@ -501,7 +517,7 @@ async function previewSync() {
 }
 
 async function executeSync() {
-  if (!syncEnabled.value) return;
+  if (!syncEnabled.value || busy.value) return;
   if (scopeChanged.value) {
     toast.error("请先保存本机同步范围");
     return;
@@ -526,12 +542,20 @@ async function executeSync() {
   }
   confirmingSync.value = false;
   const target = scopeTarget();
-  if (!(await flushAllWindows(id)) || !isCurrentTarget(target) || !syncEnabled.value) return;
+  // Lock from the first asynchronous flush, including fast successive clicks.
   lastResult.value = null;
   initialPullRecovery.value = null;
   busy.value = "sync";
-  executingWorkspaceId.value = id;
   try {
+    if (
+      !(await flushAllWindows(id)) ||
+      !isCurrentTarget(target) ||
+      !syncEnabled.value ||
+      scopeChanged.value ||
+      preview.value !== reviewed
+    )
+      return;
+    executingWorkspaceId.value = id;
     const result = await syncService.execute(reviewed.revision, id);
     if (workspace.currentWorkspaceId !== id) return;
     lastResult.value = result;
@@ -784,97 +808,54 @@ onMounted(async () => {
     </header>
 
     <div class="sync-grid" :class="{ guided: previewOnOpen }">
-      <section v-if="!previewOnOpen" class="panel sync-config">
-        <h2>{{ cloudBound ? "云端仓库" : "手动配置 Gitee 仓库" }}</h2>
-        <template v-if="!cloudBound">
-          <div class="form-grid">
-            <label>
-              <span>仓库地址</span>
-              <input
-                v-model="form.remoteUrl"
-                type="text"
-                spellcheck="false"
-                placeholder="https://gitee.com/owner/notes.git"
-              />
-            </label>
-            <label>
-              <span>Gitee 用户名</span>
-              <input
-                v-model="form.username"
-                type="text"
-                spellcheck="false"
-                placeholder="Gitee 登录名"
-              />
-            </label>
-            <label>
-              <span>Token</span>
-              <input
-                v-model="form.token"
-                :placeholder="tokenPlaceholder"
-                type="password"
-                autocomplete="off"
-                spellcheck="false"
-              />
-            </label>
-            <label>
-              <span>默认分支</span>
-              <input v-model="form.branch" type="text" spellcheck="false" placeholder="main" />
-            </label>
-            <label>
-              <span>设备名称</span>
-              <input v-model="form.deviceName" type="text" maxlength="64" placeholder="HOME-PC" />
-            </label>
-          </div>
-          <div class="row wrap">
-            <button class="btn btn-primary" :disabled="busy !== null" @click="saveConfig(false)">
-              {{ busy === "save" ? "保存中…" : "保存配置" }}
-            </button>
-            <button class="btn" :disabled="busy !== null || !syncEnabled" @click="testConnection">
-              {{ busy === "test" ? "连接中…" : "测试连接" }}
-            </button>
-            <button class="btn" :disabled="busy !== null" @click="deleteToken">删除 Token</button>
-            <button
-              v-if="configured"
-              class="btn"
-              :disabled="busy !== null"
-              @click="disconnectRemote"
-            >
-              断开仓库连接
-            </button>
-          </div>
-        </template>
-        <div v-else class="row wrap">
-          <RouterLink class="btn" to="/sync?tab=accounts">管理账号与仓库</RouterLink>
-          <button class="btn" :disabled="busy !== null || !syncEnabled" @click="testConnection">
-            {{ busy === "test" ? "连接中…" : "测试连接" }}
-          </button>
+      <section v-if="status && !configured && !previewOnOpen" class="panel sync-setup">
+        <h2>为当前文件夹选择同步方式</h2>
+        <p class="mono sync-source">{{ workspace.root }}</p>
+        <div class="sync-start">
+          <RouterLink
+            to="/sync?tab=accounts"
+            aria-labelledby="sync-start-local"
+            aria-describedby="sync-local-detail"
+            ><strong id="sync-start-local">将本机笔记同步到云端</strong>
+            <span id="sync-local-detail"
+              >登录 GitHub 或 Gitee，选择仓库或创建私有仓库。</span
+            ></RouterLink
+          >
+          <RouterLink
+            to="/sync?tab=open"
+            aria-labelledby="sync-start-remote"
+            aria-describedby="sync-remote-detail"
+            ><strong id="sync-start-remote">从另一台电脑获取已有笔记</strong>
+            <span id="sync-remote-detail"
+              >选择已有仓库和本机存放位置，先核对下载预览。</span
+            ></RouterLink
+          >
         </div>
-        <div v-if="remoteInfo" class="remote-info">
-          <strong>远端连接：</strong>
-          <span>{{ remoteInfo.isEmpty ? "空仓库" : `${remoteInfo.branches.length} 个分支` }}</span>
-          <span>默认分支 {{ remoteInfo.defaultBranch ?? form.branch }}</span>
-        </div>
-
-        <div class="clone-box">
-          <h3>从远端克隆</h3>
-          <div class="row wrap">
-            <button class="btn" :disabled="busy !== null" @click="pickCloneTarget">
-              选择空目录
-            </button>
-            <code v-if="cloneTarget" class="mono clone-path">{{ cloneTarget }}</code>
-            <button
-              class="btn btn-primary"
-              :disabled="busy !== null || !cloneTarget || !syncEnabled"
-              @click="cloneRepository"
-            >
-              {{ busy === "clone" ? "克隆中…" : "克隆到本地" }}
-            </button>
-          </div>
-        </div>
+        <p class="muted small">多人共用一个 Gitee 仓库时，可选「团队目录」只同步自己的子目录。</p>
       </section>
 
       <section class="panel sync-status">
-        <h2>仓库状态</h2>
+        <div class="panel-title-row">
+          <h2>{{ configured ? repoName : "本机同步设置" }}</h2>
+          <span v-if="configured" class="muted small">{{
+            status?.lastSyncAt ? "最近同步 " + formatTime(status.lastSyncAt) : "尚未同步"
+          }}</span>
+        </div>
+        <p v-if="configured" class="sync-connection">
+          <code>{{ workspace.root }}</code> ↔
+          <code>{{ status?.cloudRepository || status?.remoteUrl }}</code> ·
+          {{ status?.currentBranch ?? status?.branch ?? form.branch }} ·
+          {{
+            savedScope?.length
+              ? "已选 " + savedScope.length + " 个目录"
+              : savedScope === null
+                ? "整库"
+                : "范围待确认"
+          }}
+        </p>
+        <p v-if="!workspace.configured && !workspace.statusLoading" class="muted">
+          请先打开本机文件夹，或选择上方的「在这台电脑打开已有笔记库」。
+        </p>
         <div v-if="workspace.configured && status" class="row wrap">
           <span class="pill" role="status" :class="{ ok: syncMode === 'enabled' }">
             {{
@@ -910,94 +891,116 @@ onMounted(async () => {
             关闭同步
           </button>
         </div>
-        <dl class="kv">
-          <dt>仓库名称</dt>
-          <dd>{{ repoName }}</dd>
-          <dt>仓库地址</dt>
-          <dd class="mono wrap">{{ status?.remoteUrl ?? form.remoteUrl ?? "未配置" }}</dd>
-          <dt>当前分支</dt>
-          <dd>{{ status?.currentBranch ?? status?.branch ?? form.branch }}</dd>
-          <dt>连接状态</dt>
-          <dd>
-            <span class="pill" :class="{ ok: configured }">
-              {{ configured ? "已配置" : "未配置" }}
-            </span>
-            <span class="pill" :class="{ ok: tokenConfigured }">
-              {{ tokenConfigured ? "凭据已保存" : "凭据未保存" }}
-            </span>
-          </dd>
-          <dt>云端账号</dt>
-          <dd>
-            <template v-if="status?.cloudProvider">
-              {{ status.cloudProvider }}
-              ·
-              {{ status.cloudAccountLogin ?? "账号" }}
-              <span class="pill">{{ status.bindingMode === "oauth" ? "OAuth" : "PAT" }}</span>
-            </template>
-            <span v-else class="muted">未绑定云端账号</span>
-            <RouterLink class="btn btn-ghost small" to="/sync?tab=accounts"
-              >管理账号与仓库</RouterLink
+        <details v-if="configured" class="sync-information">
+          <summary>账号、分支和本机详情</summary>
+          <dl class="kv">
+            <dt>仓库名称</dt>
+            <dd>{{ repoName }}</dd>
+            <dt>仓库地址</dt>
+            <dd class="mono wrap">{{ status?.remoteUrl ?? form.remoteUrl ?? "未配置" }}</dd>
+            <dt>当前分支</dt>
+            <dd>{{ status?.currentBranch ?? status?.branch ?? form.branch }}</dd>
+            <dt>连接状态</dt>
+            <dd>
+              <span class="pill" :class="{ ok: configured }">
+                {{ configured ? "已配置" : "未配置" }}
+              </span>
+              <span class="pill" :class="{ ok: tokenConfigured }">
+                {{ tokenConfigured ? "凭据已保存" : "凭据未保存" }}
+              </span>
+            </dd>
+            <dt>云端账号</dt>
+            <dd>
+              <template v-if="status?.cloudProvider">
+                {{ status.cloudProvider }}
+                ·
+                {{ status.cloudAccountLogin ?? "账号" }}
+                <span class="pill">{{ status.bindingMode === "oauth" ? "OAuth" : "PAT" }}</span>
+              </template>
+              <span v-else class="muted">未绑定云端账号</span>
+              <RouterLink class="btn btn-ghost small" to="/sync?tab=accounts"
+                >管理账号与仓库</RouterLink
+              >
+            </dd>
+            <dt>当前设备</dt>
+            <dd>{{ status?.deviceName ?? form.deviceName }}</dd>
+            <dt>最近同步</dt>
+            <dd>{{ formatTime(status?.lastSyncAt ?? null) }}</dd>
+            <dt>本地工作区</dt>
+            <dd>{{ workspace.root ?? "未选择" }}</dd>
+            <dt>Git 仓库</dt>
+            <dd>{{ status?.isRepo ? "已初始化" : "未初始化" }}</dd>
+          </dl>
+        </details>
+        <template v-if="configured || previewOnOpen">
+          <div class="sync-counts">
+            <div>
+              <span>本地待上传</span>
+              <strong>{{ counts?.localChanges.length ?? previewState }}</strong>
+            </div>
+            <div>
+              <span>远端待获取</span>
+              <strong>{{ counts?.remoteChanges.length ?? previewState }}</strong>
+            </div>
+            <div :class="{ danger: (preview?.conflicts.length ?? 0) > 0 }">
+              <span>冲突</span>
+              <strong>{{ counts?.conflicts.length ?? previewState }}</strong>
+            </div>
+          </div>
+          <div class="row wrap">
+            <button
+              class="btn"
+              :class="{ 'btn-primary': !preview }"
+              :disabled="
+                busy !== null ||
+                !workspace.configured ||
+                !configured ||
+                !syncEnabled ||
+                scopeChanged
+              "
+              @click="previewSync"
             >
-          </dd>
-          <dt>当前设备</dt>
-          <dd>{{ status?.deviceName ?? form.deviceName }}</dd>
-          <dt>最近同步</dt>
-          <dd>{{ formatTime(status?.lastSyncAt ?? null) }}</dd>
-          <dt>本地工作区</dt>
-          <dd>{{ workspace.root ?? "未选择" }}</dd>
-          <dt>Git 仓库</dt>
-          <dd>{{ status?.isRepo ? "已初始化" : "未初始化" }}</dd>
-        </dl>
-        <div class="sync-counts">
-          <div>
-            <span>本地待上传</span>
-            <strong>{{ preview?.localChanges.length ?? 0 }}</strong>
+              {{ busy === "preview" ? "预览中…" : "同步预览" }}
+            </button>
+            <button
+              v-if="preview && !confirmingSync"
+              class="btn btn-primary"
+              :disabled="
+                !preview.canAutoSync ||
+                preview.conflicts.length > 0 ||
+                busy !== null ||
+                !workspace.configured ||
+                !configured ||
+                !syncEnabled ||
+                scopeChanged ||
+                (preview?.initialPull && confirmingSync)
+              "
+              @click="executeSync"
+            >
+              {{ syncButtonLabel }}
+            </button>
+            <button
+              v-if="busy === 'sync'"
+              class="btn"
+              :disabled="!executingWorkspaceId"
+              @click="cancelSync"
+            >
+              取消同步
+            </button>
           </div>
-          <div>
-            <span>远端待获取</span>
-            <strong>{{ preview?.remoteChanges.length ?? 0 }}</strong>
+          <div v-if="confirmingSync" class="sync-confirm-bar">
+            <AppIcon name="alert" />
+            <span>{{ syncConfirmationText }}</span>
+            <button
+              class="btn btn-primary"
+              :disabled="busy !== null || scopeChanged"
+              @click="executeSync"
+            >
+              {{ preview?.initialPull ? "确认拉取" : "确认执行" }}
+            </button>
+            <button class="btn" @click="confirmingSync = false">取消</button>
           </div>
-          <div :class="{ danger: (preview?.conflicts.length ?? 0) > 0 }">
-            <span>冲突</span>
-            <strong>{{ preview?.conflicts.length ?? 0 }}</strong>
-          </div>
-        </div>
-        <div class="row wrap">
-          <button
-            class="btn"
-            :disabled="busy !== null || !workspace.configured || !configured || !syncEnabled"
-            @click="previewSync"
-          >
-            {{ busy === "preview" ? "预览中…" : "同步预览" }}
-          </button>
-          <button
-            class="btn btn-primary"
-            :disabled="
-              busy !== null ||
-              !workspace.configured ||
-              !configured ||
-              !syncEnabled ||
-              scopeChanged ||
-              (preview?.initialPull && confirmingSync)
-            "
-            @click="executeSync"
-          >
-            {{ syncButtonLabel }}
-          </button>
-          <button class="btn" :disabled="busy !== 'sync'" @click="cancelSync">取消同步</button>
-        </div>
-        <div v-if="confirmingSync" class="sync-confirm-bar">
-          <AppIcon name="alert" />
-          <span>{{ syncConfirmationText }}</span>
-          <button
-            class="btn btn-primary"
-            :disabled="busy !== null || scopeChanged"
-            @click="executeSync"
-          >
-            {{ preview?.initialPull ? "确认拉取" : "确认执行" }}
-          </button>
-          <button class="btn" @click="confirmingSync = false">取消</button>
-        </div>
+        </template>
         <div v-if="lastResult" class="sync-result">
           <strong>{{ lastResult.message }}</strong>
           <span>
@@ -1012,12 +1015,14 @@ onMounted(async () => {
         </div>
       </section>
 
-      <section
+      <details
         v-if="workspace.configured && !previewOnOpen"
         class="panel sync-scope"
         aria-labelledby="sync-scope-title"
       >
-        <h2 id="sync-scope-title">本机同步范围</h2>
+        <summary id="sync-scope-title">
+          本机同步范围 <span v-if="scopeChanged" class="muted">· 有未保存的调整</span>
+        </summary>
         <p class="muted small">每台电脑单独保存目录选择。读取权限仍按整个仓库管理。</p>
         <p v-if="loadingScope" class="muted small" role="status">正在读取本机同步范围…</p>
         <template v-else-if="savedScope !== undefined">
@@ -1088,21 +1093,20 @@ onMounted(async () => {
           重试读取同步范围
         </button>
         <p v-if="scopeError" class="warnings" role="alert">{{ scopeError }}</p>
-      </section>
+      </details>
 
-      <section class="panel sync-preview">
+      <section v-if="configured || previewOnOpen" class="panel sync-preview">
         <div class="panel-title-row">
           <h2>同步预览</h2>
-          <button
-            v-if="preview && preview.conflicts.length === 0"
-            class="btn btn-ghost"
-            :disabled="busy !== null"
-            @click="previewSync"
-          >
-            刷新预览
-          </button>
+          <span v-if="preview" class="muted small">确认后才会更改文件</span>
         </div>
-        <div v-if="!preview" class="empty-box" />
+        <p v-if="!preview" class="empty-box muted small" role="status">
+          {{
+            previewFailed
+              ? "检查未完成，请重试。没有向云端提交任何更改。"
+              : "点击「同步预览」检查远端变化，确认前不会上传或覆盖笔记。"
+          }}
+        </p>
         <template v-else>
           <p v-if="previewOnOpen">
             将从远端获取 {{ preview.remoteChanges.length }} 项到
@@ -1195,8 +1199,99 @@ onMounted(async () => {
         </template>
       </section>
 
-      <section v-if="!previewOnOpen" class="panel sync-history">
-        <h2>最近同步记录</h2>
+      <details v-if="!previewOnOpen" class="panel sync-config">
+        <summary>
+          {{ cloudBound ? "仓库管理与连接测试" : "高级 · 手动配置 Gitee 仓库（PAT）" }}
+        </summary>
+        <template v-if="!cloudBound">
+          <div class="form-grid">
+            <label>
+              <span>仓库地址</span>
+              <input
+                v-model="form.remoteUrl"
+                type="text"
+                spellcheck="false"
+                placeholder="https://gitee.com/owner/notes.git"
+              />
+            </label>
+            <label>
+              <span>Gitee 用户名</span>
+              <input
+                v-model="form.username"
+                type="text"
+                spellcheck="false"
+                placeholder="Gitee 登录名"
+              />
+            </label>
+            <label>
+              <span>Token</span>
+              <input
+                v-model="form.token"
+                :placeholder="tokenPlaceholder"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <label>
+              <span>默认分支</span>
+              <input v-model="form.branch" type="text" spellcheck="false" placeholder="main" />
+            </label>
+            <label>
+              <span>设备名称</span>
+              <input v-model="form.deviceName" type="text" maxlength="64" placeholder="HOME-PC" />
+            </label>
+          </div>
+          <div class="row wrap">
+            <button class="btn btn-primary" :disabled="busy !== null" @click="saveConfig(false)">
+              {{ busy === "save" ? "保存中…" : "保存配置" }}
+            </button>
+            <button class="btn" :disabled="busy !== null || !syncEnabled" @click="testConnection">
+              {{ busy === "test" ? "连接中…" : "测试连接" }}
+            </button>
+            <button class="btn" :disabled="busy !== null" @click="deleteToken">删除 Token</button>
+            <button
+              v-if="configured"
+              class="btn"
+              :disabled="busy !== null"
+              @click="disconnectRemote"
+            >
+              断开仓库连接
+            </button>
+          </div>
+        </template>
+        <div v-else class="row wrap">
+          <RouterLink class="btn" to="/sync?tab=accounts">管理账号与仓库</RouterLink>
+          <button class="btn" :disabled="busy !== null || !syncEnabled" @click="testConnection">
+            {{ busy === "test" ? "连接中…" : "测试连接" }}
+          </button>
+        </div>
+        <div v-if="remoteInfo" class="remote-info">
+          <strong>远端连接：</strong>
+          <span>{{ remoteInfo.isEmpty ? "空仓库" : `${remoteInfo.branches.length} 个分支` }}</span>
+          <span>默认分支 {{ remoteInfo.defaultBranch ?? form.branch }}</span>
+        </div>
+
+        <div class="clone-box">
+          <h3>从远端克隆</h3>
+          <div class="row wrap">
+            <button class="btn" :disabled="busy !== null" @click="pickCloneTarget">
+              选择空目录
+            </button>
+            <code v-if="cloneTarget" class="mono clone-path">{{ cloneTarget }}</code>
+            <button
+              class="btn btn-primary"
+              :disabled="busy !== null || !cloneTarget || !syncEnabled"
+              @click="cloneRepository"
+            >
+              {{ busy === "clone" ? "克隆中…" : "克隆到本地" }}
+            </button>
+          </div>
+        </div>
+      </details>
+
+      <details v-if="!previewOnOpen && (configured || history.length)" class="panel sync-history">
+        <summary>最近同步记录（{{ history.length }}）</summary>
         <div v-if="!history.length" class="empty-box">
           <p class="muted">还没有同步记录。</p>
         </div>
@@ -1230,7 +1325,7 @@ onMounted(async () => {
             </tr>
           </tbody>
         </table>
-      </section>
+      </details>
     </div>
 
     <div v-if="selectedConflict" class="conflict-overlay">
@@ -1290,7 +1385,7 @@ onMounted(async () => {
           <span>
             确认执行“{{
               actionLabels[pendingAction]
-            }}”？操作前会自动备份本地文件；远端版本可能覆盖本地文件。
+            }}”？操作前会自动备份本地文件。请核对所选版本和文件路径。
           </span>
           <button class="btn btn-danger" :disabled="conflictPending" @click="confirmAction">
             确认执行
@@ -1350,7 +1445,7 @@ onMounted(async () => {
 .sync-grid {
   display: grid;
   gap: var(--space-4);
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .panel {
@@ -1368,6 +1463,50 @@ onMounted(async () => {
   justify-content: space-between;
 }
 
+.sync-grid details > summary {
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sync-grid details[open] > summary {
+  margin-bottom: 12px;
+}
+.sync-information {
+  margin-block: 12px;
+}
+.sync-connection {
+  overflow-wrap: anywhere;
+}
+.sync-source {
+  overflow-wrap: anywhere;
+  margin-block: 0 14px;
+}
+.sync-start {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.sync-start a {
+  display: grid;
+  gap: 6px;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  text-decoration: none;
+  color: var(--color-text);
+}
+.sync-start strong {
+  color: var(--color-accent);
+}
+.sync-start a:hover {
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+.sync-start span {
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
 .sync-scope,
 .sync-preview,
 .sync-history {

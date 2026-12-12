@@ -6,7 +6,10 @@ import type { useOpenFilesStore } from "@/stores/open-files";
 import type { useToastStore } from "@/stores/toast";
 import type { useWorkspaceStore } from "@/stores/workspace";
 
+export type TabAction =
+  "pin" | "closeOthers" | "closeRight" | "closeAll" | "reveal" | "locate" | "reader" | "compare";
 export interface EditorTab {
+  tabPinned?: boolean;
   key: string;
   label: string;
   workspaceName: string;
@@ -54,6 +57,7 @@ export function useEditorDocumentTabs(ports: EditorDocumentTabPorts) {
     const workspaceTabs: EditorTab[] = session.openSessions.map((item) => ({
       key: `ws:${item.key}`,
       label: item.title,
+      tabPinned: item.tabPinned,
       workspaceName: workspaceNameOf(item.workspaceId),
       dirty: item.dirty,
       active: item.active,
@@ -113,8 +117,14 @@ export function useEditorDocumentTabs(ports: EditorDocumentTabPorts) {
       }
     }
     const opened = await session.open(tab.relativePath, tab.workspaceId);
-    if (opened) workspace.selectNote(tab.relativePath);
-    else toast.error(session.saveError?.message ?? "无法打开目标文档");
+    if (!opened) toast.error(session.saveError?.message ?? "无法打开目标文档");
+    else if (
+      session.workspaceId === workspace.currentWorkspaceId &&
+      session.workspaceId === tab.workspaceId &&
+      session.workspaceRoot === workspace.root &&
+      session.path === tab.relativePath
+    )
+      workspace.followNote(tab.relativePath);
   }
 
   async function closeActiveTab() {
@@ -132,7 +142,8 @@ export function useEditorDocumentTabs(ports: EditorDocumentTabPorts) {
         return;
       }
       workspace.clearSelection();
-      const next = remaining.at(-1);
+      const recent = session.recentTabKey();
+      const next = remaining.find((tab) => tab.key === "ws:" + recent) ?? remaining.at(-1);
       if (next) await openTab(next);
     } finally {
       editingLocked.value = false;
@@ -169,6 +180,57 @@ export function useEditorDocumentTabs(ports: EditorDocumentTabPorts) {
     }
   }
 
+  // Take a snapshot of the close targets. A new tab opened by Explorer while a
+  // save is in flight must not be swept up by this action. Close the writer last.
+  async function closeGroup(anchor: EditorTab, action: "closeAll" | "closeRight" | "closeOthers") {
+    if (
+      actionLock.busy ||
+      editingLocked.value ||
+      session.loading ||
+      session.exitLocked ||
+      session.moveLocked
+    )
+      return;
+    const tabs = docTabs.value;
+    const index = tabs.findIndex((tab) => tab.key === anchor.key);
+    if (index < 0 || anchor.kind !== "workspace" || !ports.finishInput()) return;
+    const targets = tabs.filter(
+      (tab, i) =>
+        tab.kind === "workspace" &&
+        !tab.tabPinned &&
+        (action === "closeAll" || (action === "closeRight" ? i > index : i !== index)),
+    );
+    const active = targets.find((t) => t.active);
+    actionLock.busy = true;
+    editingLocked.value = true;
+    const key = session.editorDocumentKey;
+    try {
+      await nextTick();
+      for (const tab of targets) {
+        if (tab.active || !tab.relativePath) continue;
+        if (session.exitLocked || session.editorDocumentKey !== key || session.loading) return;
+        const error = await session.closeInactiveTab(
+          tab.relativePath,
+          tab.workspaceId,
+          ports.captureView(false),
+        );
+        if (error) {
+          toast.error("已停止批量关闭。「" + tab.label + "」" + error);
+          return;
+        }
+      }
+    } finally {
+      editingLocked.value = false;
+      actionLock.busy = false;
+    }
+    if (
+      active &&
+      session.editorDocumentKey === key &&
+      docTabs.value.some((tab) => tab.key === active.key && tab.active && !tab.tabPinned)
+    )
+      await closeActiveTab();
+  }
+
   async function reopenClosedTab() {
     if (actionLock.busy || session.loading || session.exitLocked || !session.canReopenTab) return;
     actionLock.busy = true;
@@ -183,7 +245,7 @@ export function useEditorDocumentTabs(ports: EditorDocumentTabPorts) {
         return;
       }
       const { workspaceId, workspaceRoot } = session;
-      workspace.selectNote(reopened.path);
+      workspace.followNote(reopened.path);
       await nextTick();
       if (
         session.path !== reopened.path ||
@@ -201,5 +263,5 @@ export function useEditorDocumentTabs(ports: EditorDocumentTabPorts) {
     }
   }
 
-  return { docTabs, activateTab, closeActiveTab, closeTab, reopenClosedTab };
+  return { docTabs, activateTab, closeActiveTab, closeTab, closeGroup, reopenClosedTab };
 }

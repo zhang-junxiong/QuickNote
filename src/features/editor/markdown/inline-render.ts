@@ -378,9 +378,11 @@ export function buildInlineDecorations(
   const headingNumbers = state.field(headingNumberIndex, false);
   const tree = syntaxTree(state);
   // Keep headings rendered even when a toolbar or outline action places the caret at a boundary.
-  const editingCarets = state.selection.ranges.filter(
-    ({ empty, head }) => empty && inlineHeadingTextStart(state, head) === null,
-  );
+  const editingCarets = state.readOnly
+    ? []
+    : state.selection.ranges.filter(
+        ({ empty, head }) => empty && inlineHeadingTextStart(state, head) === null,
+      );
   const caretTouches = (start: number, end: number) =>
     editingCarets.some(({ head }) => head >= start && head <= end);
 
@@ -425,10 +427,12 @@ export function buildInlineDecorations(
     if (structuredBlocks.some((block) => fence.start >= block.from && fence.start <= block.to))
       continue;
     addCodeBodyLines(fence.firstBodyLine, fence.lastBodyLine);
-    const editingLanguage = state.selection.ranges.some(
-      ({ from, to, empty }) =>
-        !empty && from >= fence.start + fence.marker.length && to <= fence.openLineTo,
-    );
+    const editingLanguage =
+      !state.readOnly &&
+      state.selection.ranges.some(
+        ({ from, to, empty }) =>
+          !empty && from >= fence.start + fence.marker.length && to <= fence.openLineTo,
+      );
     if (
       fence.complete &&
       from <= fence.openLineTo &&

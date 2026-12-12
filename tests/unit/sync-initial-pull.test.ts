@@ -84,9 +84,11 @@ describe("首次同步预览和确认", () => {
   let preview: SyncPreview;
   let executionFailure: { code: string; message: string; details: string } | null;
   let scope: SyncFolderScope;
+  let previewError = false;
 
   beforeEach(async () => {
     executionFailure = null;
+    previewError = false;
     scope = null;
     noteSession.openSessions = [];
     noteSession.closeCleanTabsOutside.mockClear();
@@ -110,6 +112,7 @@ describe("首次同步预览和确认", () => {
         case "system_flush_quick_window":
           return true;
         case "sync_preview":
+          if (previewError) throw new Error("offline");
           return preview;
         case "sync_execute":
           if (executionFailure) throw executionFailure;
@@ -137,6 +140,58 @@ describe("首次同步预览和确认", () => {
     document.body.replaceChildren();
   });
 
+  it("等待保存期间锁住预览和确认入口，旧结果不会被误认为新一轮成功", async () => {
+    preview = initialPreview;
+    await vi.waitFor(() => expect(button("同步预览").disabled).toBe(false));
+    button("同步预览").click();
+    await vi.waitFor(() => expect(button("首次拉取").disabled).toBe(false));
+    button("首次拉取").click();
+    await nextTick();
+    let release!: (ready: boolean) => void;
+    noteSession.flush.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
+    );
+    button("确认拉取").click();
+    await nextTick();
+    expect(button("同步预览").disabled).toBe(true);
+    expect(document.querySelector(".sync-result")).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("sync_execute", expect.anything());
+    release(true);
+    await vi.waitFor(() => expect(document.querySelector(".sync-result")).not.toBeNull());
+    await vi.waitFor(() => expect(button("同步预览").disabled).toBe(false));
+    noteSession.flush.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
+    );
+    button("同步预览").click();
+    await nextTick();
+    expect(document.querySelector(".sync-result")).toBeNull();
+    expect(button("预览中…").disabled).toBe(true);
+    release(true);
+    await vi.waitFor(() => expect(button("首次拉取").disabled).toBe(false));
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "sync_execute")).toHaveLength(1);
+  });
+
+  it("未检查和断网不能显示为零项变更，只有成功预览才展示数字", async () => {
+    const counts = () =>
+      [...document.querySelectorAll(".sync-counts strong")].map((el) => el.textContent?.trim());
+    await vi.waitFor(() => expect(button("同步预览").disabled).toBe(false));
+    expect(counts()).toEqual(["未检查", "未检查", "未检查"]);
+    expect(invoke).not.toHaveBeenCalledWith("sync_preview", expect.anything());
+    previewError = true;
+    button("同步预览").click();
+    await vi.waitFor(() => expect(counts()).toEqual(["检查失败", "检查失败", "检查失败"]));
+    previewError = false;
+    preview = initialPreview;
+    button("同步预览").click();
+    await vi.waitFor(() => expect(counts()).toEqual(["0", "1", "0"]));
+    expect(invoke).not.toHaveBeenCalledWith("sync_execute", expect.anything());
+  });
   it("显示待获取的文件，取消不写入，确认后提交所审阅的版本", async () => {
     preview = initialPreview;
     await vi.waitFor(() => expect(button("同步预览").disabled).toBe(false));

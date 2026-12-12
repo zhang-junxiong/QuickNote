@@ -218,6 +218,7 @@ import {
 import {
   captureEditorNavigationPosition,
   editorNavigationObserver,
+  readingNavigation,
   editorPositionAtLine,
   jumpEditorToPosition,
   jumpEditorToRange,
@@ -282,6 +283,7 @@ export interface EditorStateOptions {
 }
 
 export interface InlineInteractionCallbacks {
+  reading?: boolean;
   onOpenLink?: (url: string, origin?: EditorNavigationPosition) => void;
   onLinkError?: (message: string) => void;
   onLinkPicker?: (request: EditorLinkRequest) => void;
@@ -349,6 +351,8 @@ export interface EditorCommandContext {
 }
 
 export interface EditorHeadingNavigation {
+  lineCount: number;
+  jumpLine: (target: EditorLineTarget) => boolean;
   markdown: string;
   jump: (position: number) => boolean;
   restoreFocus: () => boolean;
@@ -664,6 +668,7 @@ export interface EditorSelectionRange {
 
 /** Only restore these offsets and scroll target against the same Markdown content. */
 export interface EditorPositionSnapshot {
+  top?: number;
   selection: EditorSelection;
   scroll: StateEffect<unknown>;
   history?: unknown;
@@ -713,7 +718,7 @@ export interface EditorAdapter {
   setWritingView(modes?: EditorWritingView): void;
   setOutlineTracking(enabled: boolean): void;
   setStatisticsTracking(enabled: boolean): void;
-  setReadOnly(readOnly: boolean): void;
+  setReadOnly(readOnly: boolean, reading?: boolean): void;
   insertText(text: string): void;
   prepareInsertion(point?: { x: number; y: number }): DeferredInsertion | null;
   prepareSnippetInsertion(): SnippetInsertion | null;
@@ -1204,7 +1209,8 @@ export function createCodeMirrorAdapter({
   let preserveRestoredTypewriterPosition = Boolean(
     initialPosition && options.writingView?.typewriter,
   );
-  const readOnlyExtensions = (readOnly: boolean): Extension => [
+  const readOnlyExtensions = (readOnly: boolean, reading = false): Extension => [
+    readingNavigation.of(readOnly && reading),
     EditorState.readOnly.of(readOnly),
     EditorView.editable.of(!readOnly),
     // Reading history can move focus while editing is temporarily locked.
@@ -1344,7 +1350,7 @@ export function createCodeMirrorAdapter({
       historyStateCompartment.of(
         initialHistory === undefined ? [] : historyField.init(() => initialHistory),
       ),
-      readOnlyCompartment.of(readOnlyExtensions(options.readOnly ?? false)),
+      readOnlyCompartment.of(readOnlyExtensions(options.readOnly ?? false, options.reading)),
       interactionHandlers(options),
       options.onParagraphStyle
         ? EditorView.updateListener.of((update) => {
@@ -1639,6 +1645,13 @@ export function createCodeMirrorAdapter({
       !view.compositionStarted;
     return {
       markdown: doc.toString(),
+      lineCount: doc.lines,
+      jumpLine: (target) => {
+        const pos = editorPositionAtLine(doc, target);
+        return (
+          pos !== null && current() && jumpEditorToPosition(view, pos, true, source ?? undefined)
+        );
+      },
       // Hidden compact panes report zero scroll. Take the reading position once revealed.
       jump: (position) =>
         current() &&
@@ -1878,6 +1891,13 @@ export function createCodeMirrorAdapter({
         !dialog?.contains(active))
     )
       return false;
+    // A non-editable widget may steal the DOM selection again on focus.
+    // When restoring selected text, focus the document before restoring its range.
+    if (view.state.readOnly && !selection.main.empty) {
+      view.focus();
+      view.dispatch({ selection });
+      return true;
+    }
     if (!currentSelection.eq(selection)) view.dispatch({ selection });
     if (previous instanceof HTMLElement && view.contentDOM.contains(previous)) {
       previous.focus({ preventScroll: true });
@@ -2116,6 +2136,7 @@ export function createCodeMirrorAdapter({
     getSourceValue: () => sourceMarkdown(view.state),
     captureMarkdown: () => (view.compositionStarted ? null : view.state.doc.toString()),
     capturePosition: () => ({
+      top: view.lineBlockAtHeight(view.scrollDOM.scrollTop).from,
       selection: view.state.selection,
       scroll: scrollWithoutPreview(),
       history: view.state.field(historyField),
@@ -2272,13 +2293,16 @@ export function createCodeMirrorAdapter({
         effects: statisticsCompartment.reconfigure(enabled ? statisticsTracking : []),
       });
     },
-    setReadOnly: (readOnly: boolean) => {
+    setReadOnly: (readOnly: boolean, reading = false) => {
       if (readOnly) {
         toolbarOrigin = null;
         endSnippetFields(view);
       }
       view.dispatch({
-        effects: readOnlyCompartment.reconfigure(readOnlyExtensions(readOnly)),
+        effects: [
+          readOnlyCompartment.reconfigure(readOnlyExtensions(readOnly, reading)),
+          view.scrollSnapshot(),
+        ],
       });
     },
     insertText: (text: string) => {

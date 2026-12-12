@@ -66,6 +66,7 @@ function button(text: string) {
 
 describe("团队目录同步", () => {
   let app: App;
+  let router: ReturnType<typeof createRouter>;
   let preview: TeamPreview;
   let binding: TeamBinding | null;
 
@@ -118,7 +119,7 @@ describe("团队目录同步", () => {
           throw new Error("非预期的命令 " + command);
       }
     });
-    const router = createRouter({
+    router = createRouter({
       history: createMemoryHistory(),
       routes: [
         { path: "/", component: CloudSyncView },
@@ -164,6 +165,81 @@ describe("团队目录同步", () => {
     });
   });
 
+  it("逐项选择只产生第二份预览，确认后提交原版本、选择和复核版本", async () => {
+    preview = {
+      ...plan,
+      revision: "before",
+      canExecute: false,
+      conflicts: [
+        { path: "A.md", kind: "conflict", isBinary: false, oldPath: null, direction: "both" },
+        {
+          path: "相片.png",
+          kind: "delete-modify",
+          isBinary: true,
+          oldPath: null,
+          direction: "both",
+        },
+      ],
+      details: [
+        {
+          path: "A.md",
+          localId: "111",
+          remoteId: "222",
+          localText: "本机修改",
+          remoteText: "云端修改",
+          protected: false,
+        },
+        {
+          path: "相片.png",
+          localId: "333",
+          remoteId: null,
+          localText: null,
+          remoteText: null,
+          protected: false,
+        },
+      ],
+    };
+    button("预览团队同步").click();
+    await vi.waitFor(() => expect(document.querySelectorAll(".conflicts select")).toHaveLength(2));
+    const picks = [...document.querySelectorAll<HTMLSelectElement>(".conflicts select")];
+    expect(button("预览处理结果").disabled).toBe(true);
+    picks[0]!.value = "both";
+    picks[0]!.dispatchEvent(new Event("change"));
+    expect(picks[1]!.querySelector('option[value="both"]')).toBeNull();
+    picks[1]!.value = "local";
+    picks[1]!.dispatchEvent(new Event("change"));
+    await nextTick();
+    preview = {
+      ...plan,
+      revision: "reviewed",
+      resolutions: [
+        { path: "A.md", choice: "both", copy: "A-云端副本.md" },
+        { path: "相片.png", choice: "local", copy: null },
+      ],
+    };
+    button("预览处理结果").click();
+    const decisions = {
+      originalRevision: "before",
+      choices: [
+        { path: "A.md", choice: "both" },
+        { path: "相片.png", choice: "local" },
+      ],
+    };
+    await vi.waitFor(() => expect(document.body.textContent).toContain("A-云端副本.md"));
+    expect(invoke).toHaveBeenCalledWith("team_sync_preview", { ...expectedTarget, decisions });
+    button("确认变更").click();
+    await nextTick();
+    expect(invoke).not.toHaveBeenCalledWith("team_sync_execute", expect.anything());
+    button("确认同步").click();
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("team_sync_execute", {
+        ...expectedTarget,
+        expectedRevision: "reviewed",
+        decisions,
+      }),
+    );
+  });
+
   it("有冲突就禁止执行，并列出冲突文件", async () => {
     preview = {
       ...plan,
@@ -206,8 +282,10 @@ describe("团队目录同步", () => {
   });
 
   it("团队绑定生效时隐藏整库操作，确认关闭后恢复", async () => {
-    button("同步").click();
-    await vi.waitFor(() => expect(button("打开团队目录").disabled).toBe(false));
+    await router.push("/sync");
+    await vi.waitFor(() => expect(button("预览团队同步").disabled).toBe(false));
+    expect(document.body.textContent).not.toContain("打开团队目录");
+    expect(invoke).not.toHaveBeenCalledWith("team_sync_preview", expect.anything());
     expect(document.querySelector(".sync-config")).toBeNull();
     expect(button("账号与仓库").disabled).toBe(false);
 

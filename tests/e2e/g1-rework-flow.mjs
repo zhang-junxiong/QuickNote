@@ -205,7 +205,8 @@ const externalTitle = await externalPage.locator(".external-title strong").inner
 record("外部窗口显示文件名", externalTitle.includes("外部 笔记"), externalTitle);
 
 // ------------------------------------------- F06：外部窗口未保存内容受保护（关闭拦截）
-await externalPage.locator(".external-editor .cm-content").click();
+await externalPage.getByRole("button", { name: "行内", exact: true }).click();
+await externalPage.locator(".external-editor .cm-content[contenteditable=true]").click();
 await externalPage.keyboard.press("Control+A");
 await externalPage.keyboard.insertText("# 外部笔记\n\n未保存的新内容\n");
 const diskBeforeClose = fs.readFileSync(externalFile, "utf8");
@@ -402,14 +403,12 @@ if (importPage) {
       rootPreviewText,
     );
     await importPage.locator(".import-preview").getByRole("button", { name: "确认导入" }).click();
-    const rootImported = await waitFor(
-      () => fs.existsSync(path.join(workspaceA, "附件 测试.md")),
-      { label: "根目录导入" },
-    );
+    const rootImported = await waitFor(() => fs.existsSync(path.join(workspaceA, "附件 测试.md")), {
+      label: "根目录导入",
+    });
     record(
       "选择工作区根目录时导入到根而不是 Inbox",
-      rootImported &&
-        !fs.existsSync(path.join(workspaceA, "Inbox", "附件 测试.md")),
+      rootImported && !fs.existsSync(path.join(workspaceA, "Inbox", "附件 测试.md")),
     );
 
     // 预览后目标被占用：确认必须要求重新预览，不能偷偷写成 -2。
@@ -427,16 +426,18 @@ if (importPage) {
       await stalePage.locator(".external-workspace").selectOption(idA);
       await stalePage.locator(".external-parent").selectOption("Inbox/预览");
       await stalePage.getByRole("button", { name: "预览导入" }).click();
-      await waitFor(
-        async () => (await stalePage.locator(".import-preview").count()) > 0,
-        { label: "并发预览面板" },
-      );
+      await waitFor(async () => (await stalePage.locator(".import-preview").count()) > 0, {
+        label: "并发预览面板",
+      });
       const staleTarget = path.join(workspaceA, "Inbox", "预览", "并发预览.md");
       fs.writeFileSync(staleTarget, "被其他操作占用", "utf8");
       await stalePage.locator(".import-preview").getByRole("button", { name: "确认导入" }).click();
       const staleToast = await waitFor(
         async () => {
-          const toasts = await stalePage.locator(".toast").allInnerTexts().catch(() => []);
+          const toasts = await stalePage
+            .locator(".toast")
+            .allInnerTexts()
+            .catch(() => []);
           return toasts.find((text) => text.includes("预览已过期")) ?? null;
         },
         { label: "预览失效提示" },
@@ -452,10 +453,9 @@ if (importPage) {
       fs.unlinkSync(staleTarget);
       await stalePage.getByRole("button", { name: "导入到工作区" }).click();
       await stalePage.getByRole("button", { name: "预览导入" }).click();
-      await waitFor(
-        async () => (await stalePage.locator(".import-preview").count()) > 0,
-        { label: "重新预览" },
-      );
+      await waitFor(async () => (await stalePage.locator(".import-preview").count()) > 0, {
+        label: "重新预览",
+      });
       await stalePage.locator(".import-preview").getByRole("button", { name: "确认导入" }).click();
       record(
         "重新预览后可正常导入",
@@ -480,17 +480,19 @@ if (importPage) {
       await failurePage.locator(".external-workspace").selectOption(idB);
       await failurePage.locator(".external-parent").selectOption("");
       await failurePage.getByRole("button", { name: "预览导入" }).click();
-      await waitFor(
-        async () => (await failurePage.locator(".import-preview").count()) > 0,
-        { label: "附件失败预览" },
-      );
+      await waitFor(async () => (await failurePage.locator(".import-preview").count()) > 0, {
+        label: "附件失败预览",
+      });
       await failurePage
         .locator(".import-preview")
         .getByRole("button", { name: "确认导入" })
         .click();
       const failureToast = await waitFor(
         async () => {
-          const toasts = await failurePage.locator(".toast").allInnerTexts().catch(() => []);
+          const toasts = await failurePage
+            .locator(".toast")
+            .allInnerTexts()
+            .catch(() => []);
           return toasts.find((text) => text.includes("复制附件失败")) ?? null;
         },
         { label: "附件复制失败提示" },
@@ -507,10 +509,9 @@ if (importPage) {
       fs.unlinkSync(path.join(workspaceB, "assets", "imported"));
       await failurePage.getByRole("button", { name: "导入到工作区" }).click();
       await failurePage.getByRole("button", { name: "预览导入" }).click();
-      await waitFor(
-        async () => (await failurePage.locator(".import-preview").count()) > 0,
-        { label: "修复后重新预览" },
-      );
+      await waitFor(async () => (await failurePage.locator(".import-preview").count()) > 0, {
+        label: "修复后重新预览",
+      });
       await failurePage
         .locator(".import-preview")
         .getByRole("button", { name: "确认导入" })
@@ -583,7 +584,11 @@ const configureA = await invokeMain("git_configure_remote", {
   branch: "main",
   deviceName: "PC-A",
 });
-record("为工作区 A 配置远端", configureA.ok === true, configureA.ok ? configureA.value : configureA.error);
+record(
+  "为工作区 A 配置远端",
+  configureA.ok === true,
+  configureA.ok ? configureA.value : configureA.error,
+);
 await invokeMain("workspace_switch", { workspaceId: idB });
 const statusB = await invokeMain("sync_get_status");
 record(
@@ -604,7 +609,11 @@ const configureB = await invokeMain("git_configure_remote", {
   branch: "dev",
   deviceName: "PC-B",
 });
-record("为工作区 B 配置自己的远端", configureB.ok === true, configureB.ok ? configureB.value : configureB.error);
+record(
+  "为工作区 B 配置自己的远端",
+  configureB.ok === true,
+  configureB.ok ? configureB.value : configureB.error,
+);
 const statusB2 = await invokeMain("sync_get_status");
 record(
   "B 的重新配置只作用于 B",
@@ -620,7 +629,11 @@ record(
 );
 await invokeMain("workspace_switch", { workspaceId: idB });
 const disconnectB = await invokeMain("git_disconnect_remote");
-record("B 断开自己的远端", disconnectB.ok === true, disconnectB.ok ? disconnectB.value : disconnectB.error);
+record(
+  "B 断开自己的远端",
+  disconnectB.ok === true,
+  disconnectB.ok ? disconnectB.value : disconnectB.error,
+);
 await invokeMain("workspace_switch", { workspaceId: idA });
 const statusA2 = await invokeMain("sync_get_status");
 record(
@@ -629,7 +642,11 @@ record(
   statusA2.ok ? statusA2.value : statusA2.error,
 );
 const disconnectA = await invokeMain("git_disconnect_remote");
-record("清理 A 的远端配置", disconnectA.ok === true, disconnectA.ok ? disconnectA.value : disconnectA.error);
+record(
+  "清理 A 的远端配置",
+  disconnectA.ok === true,
+  disconnectA.ok ? disconnectA.value : disconnectA.error,
+);
 
 // F02：从正常入口显式选择远端、克隆并注册新库后，新副本保留本次选择的绑定。
 await invokeMain("workspace_switch", { workspaceId: idA });
@@ -670,9 +687,7 @@ if (cloned.ok) {
   const cloneStatus = await invokeMain("sync_get_status");
   record(
     "新副本在注册后保留本次选择的远端绑定",
-    configureClone?.ok === true &&
-      cloneStatus.ok &&
-      cloneStatus.value.remoteUrl === remoteA,
+    configureClone?.ok === true && cloneStatus.ok && cloneStatus.value.remoteUrl === remoteA,
     cloneStatus.ok ? cloneStatus.value.remoteUrl : cloneStatus.error,
   );
   await invokeMain("workspace_switch", { workspaceId: idA });
@@ -757,9 +772,7 @@ const raceClone = await invokeMain("sync_clone_repository", {
   workspaceId: idA,
   expectedRemoteUrl: sourceR1,
 });
-const raceContent = raceClone.ok
-  ? fs.readFileSync(path.join(raceTarget, "来源.md"), "utf8")
-  : "";
+const raceContent = raceClone.ok ? fs.readFileSync(path.join(raceTarget, "来源.md"), "utf8") : "";
 record(
   "克隆命令使用发起来源 A 的远端与分支",
   raceClone.ok === true && raceContent.includes("R1 来源"),
@@ -801,8 +814,7 @@ const mismatch = await invokeMain("sync_clone_repository", {
   workspaceId: idA,
   expectedRemoteUrl: sourceR2,
 });
-const mismatchCode =
-  typeof mismatch.error === "object" ? mismatch.error?.code : null;
+const mismatchCode = typeof mismatch.error === "object" ? mismatch.error?.code : null;
 const mismatchMessage =
   typeof mismatch.error === "string" ? mismatch.error : (mismatch.error?.message ?? "");
 record(
@@ -834,11 +846,7 @@ record("注册临时工作区 C", addC.ok === true, addC.ok ? addC.value : addC.
 const listC = await invokeMain("workspace_list");
 const idC = listC.ok ? findByRoot(listC.value, workspaceC)?.id : null;
 const previewC = idC ? await invokeMain("workspace_delete_preview", { workspaceId: idC }) : null;
-record(
-  "首次预览可删除",
-  previewC?.ok === true && previewC.value.canDelete === true,
-  previewC,
-);
+record("首次预览可删除", previewC?.ok === true && previewC.value.canDelete === true, previewC);
 // 预览前移开原目录并放入替代目录。
 const displacedC = path.join(temp, "gamma-displaced");
 fs.renameSync(workspaceC, displacedC);
@@ -1007,9 +1015,7 @@ if (exeExists) {
   const statusA = await invokeMain("workspace_get_status");
   record(
     "批量打开后可从界面切回第一个文档（A 库）",
-    statusA.ok &&
-      statusA.value.id === idA &&
-      (await editorText()).includes("批量打开第一个"),
+    statusA.ok && statusA.value.id === idA && (await editorText()).includes("批量打开第一个"),
   );
   await page.locator(".cm-content").first().click();
   await page.keyboard.press("Control+End");
@@ -1035,16 +1041,14 @@ if (exeExists) {
     (await editorText()).includes("A 未保存") && !(await editorText()).includes("B 未保存"),
   );
   await page.keyboard.press("Control+s");
-  await waitFor(
-    () => fs.readFileSync(queueFileA, "utf8").includes("A 未保存"),
-    { label: "A 文档写回 A 库" },
-  );
+  await waitFor(() => fs.readFileSync(queueFileA, "utf8").includes("A 未保存"), {
+    label: "A 文档写回 A 库",
+  });
   await activate(tabB, idB, "B 未保存");
   await page.keyboard.press("Control+s");
-  await waitFor(
-    () => fs.readFileSync(queueFileB, "utf8").includes("B 未保存"),
-    { label: "B 文档写回 B 库" },
-  );
+  await waitFor(() => fs.readFileSync(queueFileB, "utf8").includes("B 未保存"), {
+    label: "B 文档写回 B 库",
+  });
   const aDisk = fs.readFileSync(queueFileA, "utf8");
   const bDisk = fs.readFileSync(queueFileB, "utf8");
   record(
@@ -1217,10 +1221,7 @@ if (dialogReady) {
       { label: "显示恢复目标" },
     );
     record("选择恢复目标后确认面板显示实际路径", targetShown);
-    await page
-      .locator(".confirm-box")
-      .getByRole("button", { name: "确认恢复" })
-      .click();
+    await page.locator(".confirm-box").getByRole("button", { name: "确认恢复" }).click();
     const uiRestored = await waitFor(
       () => fs.readdirSync(dialogTarget).some((name) => name.startsWith("quicknote-")),
       { label: "确认后执行恢复", timeout: 30000 },
@@ -1243,10 +1244,7 @@ const gitStatusReplaced = await invokeMain("git_get_status");
 record("Git 入口同样拒绝被替换的目录", gitStatusReplaced.ok === false, gitStatusReplaced.error);
 const syncPreviewReplaced = await invokeMain("sync_preview");
 record("同步入口同样拒绝被替换的目录", syncPreviewReplaced.ok === false, syncPreviewReplaced.error);
-record(
-  "被拒绝时替代目录文件仍保留",
-  fs.existsSync(path.join(workspaceB, "fake.md")),
-);
+record("被拒绝时替代目录文件仍保留", fs.existsSync(path.join(workspaceB, "fake.md")));
 // 恢复原目录后默认与显式入口都应恢复可用。
 fs.rmSync(workspaceB, { recursive: true, force: true });
 fs.renameSync(displacedB, workspaceB);
@@ -1296,16 +1294,11 @@ const lateAsset = idE
       expectedWorkspaceRoot: epsilon,
     })
   : null;
-record(
-  "旧快记窗口的迟到附件写入被 Rust 入口拒绝",
-  lateAsset?.ok === false,
-  lateAsset?.error,
-);
-record(
-  "拒绝后新根没有新增附件",
-  countAssets(epsilonCopy) === assetsAfterRelocate,
-  { before: assetsAfterRelocate, after: countAssets(epsilonCopy) },
-);
+record("旧快记窗口的迟到附件写入被 Rust 入口拒绝", lateAsset?.ok === false, lateAsset?.error);
+record("拒绝后新根没有新增附件", countAssets(epsilonCopy) === assetsAfterRelocate, {
+  before: assetsAfterRelocate,
+  after: countAssets(epsilonCopy),
+});
 const lateWrite = idE
   ? await invokeMain("note_write", {
       relativePath: "Inbox/迟到保存.md",
@@ -1315,16 +1308,10 @@ const lateWrite = idE
       expectedWorkspaceRoot: epsilon,
     })
   : null;
-record(
-  "旧根迟到保存被 Rust 写入入口拒绝",
-  lateWrite?.ok === false,
-  lateWrite?.error,
-);
+record("旧根迟到保存被 Rust 写入入口拒绝", lateWrite?.ok === false, lateWrite?.error);
 record(
   "拒绝后新根文件保持原内容",
-  fs
-    .readFileSync(path.join(epsilonCopy, "Inbox", "迟到保存.md"), "utf8")
-    .includes("原内容") &&
+  fs.readFileSync(path.join(epsilonCopy, "Inbox", "迟到保存.md"), "utf8").includes("原内容") &&
     !fs
       .readFileSync(path.join(epsilonCopy, "Inbox", "迟到保存.md"), "utf8")
       .includes("迟到的旧窗口内容"),
@@ -1349,11 +1336,10 @@ const identityTrash = await invokeMain("note_trash", {
   relativePath: "Inbox/会话隔离.md",
   workspaceId: idA,
 });
-record(
-  "A 库写入草稿与回收站状态",
-  identityDraft.ok === true && identityTrash.ok === true,
-  { draft: identityDraft.error, trash: identityTrash.error },
-);
+record("A 库写入草稿与回收站状态", identityDraft.ok === true && identityTrash.ok === true, {
+  draft: identityDraft.error,
+  trash: identityTrash.error,
+});
 await invokeMain("workspace_remove", { workspaceId: idA });
 const alphaAway = path.join(temp, "alpha-away");
 fs.renameSync(workspaceA, alphaAway);
@@ -1362,20 +1348,13 @@ fs.writeFileSync(path.join(workspaceA, "Inbox", "B 独立笔记.md"), "# B\n\n�
 const addNewB = await invokeMain("workspace_add_root", { path: workspaceA });
 const listNewB = await invokeMain("workspace_list");
 const idNewB = listNewB.ok ? findByRoot(listNewB.value, workspaceA)?.id : null;
-record(
-  "原路径登记独立的新工作区",
-  addNewB.ok === true && Boolean(idNewB) && idNewB !== idA,
-  { idA, idNewB },
-);
-const newTrash = idNewB
-  ? await invokeMain("trash_list", { workspaceId: idNewB })
-  : null;
-const newRecovery = idNewB
-  ? await invokeMain("recovery_list", { workspaceId: idNewB })
-  : null;
-const newNotes = idNewB
-  ? await invokeMain("note_list", { workspaceId: idNewB })
-  : null;
+record("原路径登记独立的新工作区", addNewB.ok === true && Boolean(idNewB) && idNewB !== idA, {
+  idA,
+  idNewB,
+});
+const newTrash = idNewB ? await invokeMain("trash_list", { workspaceId: idNewB }) : null;
+const newRecovery = idNewB ? await invokeMain("recovery_list", { workspaceId: idNewB }) : null;
+const newNotes = idNewB ? await invokeMain("note_list", { workspaceId: idNewB }) : null;
 record(
   "新工作区读不到 A 的回收站",
   newTrash?.ok === true && newTrash.value.length === 0,
@@ -1397,8 +1376,7 @@ const newBinding = await invokeMain("cloud_get_binding");
 record("新工作区没有继承 A 的云端绑定", newBinding.ok === true && newBinding.value == null);
 record(
   "A 的草稿与回收站数据仍保留在磁盘",
-  fs.existsSync(alphaAway) &&
-    fs.existsSync(path.join(alphaAway, "Inbox", "身份隔离.md")),
+  fs.existsSync(alphaAway) && fs.existsSync(path.join(alphaAway, "Inbox", "身份隔离.md")),
 );
 
 const passed = results.filter((result) => result.ok).length;

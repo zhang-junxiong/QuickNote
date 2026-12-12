@@ -53,6 +53,20 @@ export const useOpenFilesStore = defineStore("open-files", () => {
   const draining = ref(false);
   const queued = ref(false);
   const openedCount = ref(0);
+  // The normal cold-start restore must wait for both OS activation queues.
+  const startup = ref<"pending" | "ordinary" | "explicit">("pending");
+  let startupClaimed = false;
+  function claimStartup() {
+    if (startup.value === "pending" || startupClaimed) return false;
+    startupClaimed = true;
+    return (
+      startup.value === "ordinary" &&
+      !draining.value &&
+      !queued.value &&
+      !pendingPaths.length &&
+      !openedCount.value
+    );
+  }
   const pendingPaths: QueuedOpen[] = [];
   const pendingNoteAnchor = shallowRef<PendingNoteAnchor | null>(null);
   const readingEditorBlocked = ref(false);
@@ -360,6 +374,11 @@ export const useOpenFilesStore = defineStore("open-files", () => {
         if (osPaths.status === "fulfilled")
           pendingPaths.push(...osPaths.value.map((path) => ({ kind: "os" as const, path })));
         if (links.status === "fulfilled") pendingPaths.push(...links.value);
+        if (
+          startup.value === "pending" &&
+          (pendingPaths.length || osPaths.status === "rejected" || links.status === "rejected")
+        )
+          startup.value = "explicit";
         for (let request = pendingPaths[0]; request !== undefined; request = pendingPaths[0]) {
           // Wiki 加载、未保存编辑或全局退出会暂缓消费，保留整批剩余路径及其顺序。
           if (queueBlocked() || !(await openRequest(request))) return;
@@ -367,6 +386,7 @@ export const useOpenFilesStore = defineStore("open-files", () => {
           openedCount.value += 1;
         }
       } while (queued.value);
+      if (startup.value === "pending") startup.value = "ordinary";
     } catch {
       // 冷启动时可能还没有可用窗口，稍后由事件再次触发。
     } finally {
@@ -420,6 +440,8 @@ export const useOpenFilesStore = defineStore("open-files", () => {
     draining,
     queued,
     openedCount,
+    startup,
+    claimStartup,
     openedDocuments,
     closeExternalTab,
     pendingNoteAnchor,

@@ -253,6 +253,10 @@ fn walk(base: &Path, dir: &Path, depth: usize, accumulator: &mut ScanAccumulator
         }
         let path = entry.path();
         let metadata = entry.metadata().ok();
+        if metadata.as_ref().is_some_and(is_folder_link) {
+            push_warning(accumulator, format!("跳过链接目录：{name}"));
+            continue;
+        }
         if should_skip(&name) || is_hidden(metadata.as_ref()) {
             continue;
         }

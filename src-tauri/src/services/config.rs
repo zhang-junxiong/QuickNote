@@ -208,6 +208,8 @@ mod tests {
     fn note_list_and_sidebar_persist_independently_from_legacy_config() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
+        // 首次使用采用文件树和正文，旧配置没有这一项时保留原来的三栏。
+        assert!(load(&path).note_list_collapsed);
         std::fs::write(&path, r#"{"sidebarCollapsed":true,"theme":"dark"}"#).unwrap();
         let mut config = load(&path);
         assert!(config.sidebar_collapsed);

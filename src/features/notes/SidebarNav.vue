@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
+import { useNoteSessionStore } from "@/stores/note-session";
+import ContextActions from "@/components/ui/ContextActions.vue";
+import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
+import { workspaceService, type FolderRecyclePreview } from "@/services/workspace.service";
+import { copyLocation, diskPath, menuPoint } from "./file-actions";
+import { useTreeDrag, type TreeDrop } from "./tree-drag";
+import type { OrganizeRequest } from "./organization";
 import ActionMenu from "@/components/ui/ActionMenu.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import PromptDialog from "@/components/ui/PromptDialog.vue";
@@ -18,6 +25,7 @@ const props = defineProps<{
   collapsed: boolean;
   folderBusy?: boolean;
   outline: DocumentHeading[] | null;
+  outlineTarget?: HTMLElement | null;
   activeOutlinePosition: number | null;
   outlineDocumentKey: string | null;
   outlineDisplayMode: "tree" | "flat";
@@ -30,13 +38,19 @@ const emit = defineEmits<{
   "open-folder": [];
   "change-folder": [event: Event];
   "open-note": [relativePath: string];
+  "note-action": [event: MouseEvent | KeyboardEvent, note: NoteSummary];
+  "new-note": [parent: string];
+  organize: [request: OrganizeRequest];
+  "insert-link": [drop: TreeDrop];
   "show-tasks": [];
   "open-vault": [];
+  "open-attachments": [];
   "open-daily": [];
   "daily-settings": [];
   "show-note-list": [];
   "select-folder": [];
   "jump-to-heading": [index: number];
+  "close-outline": [];
   "outline-focus-origin": [previous: EventTarget | null];
   "move-outline-section": [request: OutlineSectionMove, markdown: string, documentKey: string];
   "update:outlineDisplayMode": [mode: "tree" | "flat"];
@@ -50,6 +64,160 @@ const allNotes = ref<HTMLButtonElement | null>(null);
 const folderList = ref<HTMLElement | null>(null);
 const outlinePanel = ref<InstanceType<typeof DocumentOutline> | null>(null);
 const folderRevealRequest = ref(0);
+const revealPath = ref("");
+const expansion = ref<{ all: boolean }>();
+const order = ref<"name" | "time">("name");
+const session = useNoteSessionStore();
+const folderMenu = ref<{
+  x: number;
+  y: number;
+  path: string;
+  workspaceId: string;
+  root: string;
+} | null>(null);
+const recycle = ref<{
+  path: string;
+  workspaceId: string;
+  root: string;
+  preview: FolderRecyclePreview;
+} | null>(null);
+const beginDrag = useTreeDrag(
+  (request) => emit("organize", request),
+  (drop) => emit("insert-link", drop),
+);
+function treeAction(event: MouseEvent | KeyboardEvent) {
+  if (props.folderBusy || !(event.target instanceof Element)) return;
+  const button = event.target.closest<HTMLButtonElement>(".tree-note, .folder-select");
+  if (!button) return;
+  if (
+    event instanceof KeyboardEvent &&
+    (event.isComposing ||
+      event.repeat ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      !(
+        (["F2", "Delete"].includes(event.key) && !event.shiftKey) ||
+        (event.key === "F10" && event.shiftKey)
+      ))
+  )
+    return;
+  event.preventDefault();
+  const path = button.title;
+  if (button.classList.contains("tree-note")) {
+    const note = workspace.notes.find((n) => n.relativePath === path);
+    if (note) emit("note-action", event, note);
+    return;
+  }
+  if (!workspace.currentWorkspaceId || !workspace.root) return;
+  folderMenu.value = {
+    ...menuPoint(event),
+    path,
+    workspaceId: workspace.currentWorkspaceId,
+    root: workspace.root,
+  };
+  if (event instanceof KeyboardEvent && event.key === "F2") void folderAction("rename");
+  if (event instanceof KeyboardEvent && event.key === "Delete") void folderAction("recycle");
+}
+function activeTarget(target: { workspaceId: string; root: string }) {
+  return (
+    target.workspaceId === workspace.currentWorkspaceId &&
+    target.root === workspace.root &&
+    !session.exitLocked
+  );
+}
+function containsOpenTab(target: { workspaceId: string; path: string }) {
+  return session.openSessions.some(
+    (tab) =>
+      tab.workspaceId === target.workspaceId &&
+      tab.path.toLowerCase().startsWith(target.path.toLowerCase() + "/"),
+  );
+}
+async function folderAction(
+  action: "new" | "child" | "rename" | "move" | "copy" | "show" | "recycle",
+) {
+  const target = folderMenu.value;
+  folderMenu.value = null;
+  if (!target || !activeTarget(target) || props.folderBusy) return;
+  const { path, workspaceId, root } = target;
+  if (action === "new") return emit("new-note", path);
+  if (action === "child") return promptFolder(path);
+  if (action === "rename" || action === "move")
+    return emit("organize", { mode: action === "rename" ? "folder" : "moveFolder", paths: [path] });
+  if (action === "copy") return copyLocation(diskPath(root, path), "文件夹路径");
+  try {
+    if (action === "show") return await workspaceService.showFolder(path, workspaceId, root);
+    if (containsOpenTab(target)) return toast.info("请先关闭此目录内的笔记标签，再移入回收站。");
+    const preview = await workspaceService.recyclePreview(path, workspaceId, root);
+    if (activeTarget(target)) recycle.value = { ...target, preview };
+  } catch (error) {
+    toast.error(normalizeApiError(error).message);
+  }
+}
+async function confirmRecycle() {
+  const target = recycle.value;
+  if (!target || !activeTarget(target) || folderPending.value) return;
+  if (containsOpenTab(target)) {
+    recycle.value = null;
+    toast.info("请先关闭此目录内的笔记标签");
+    return;
+  }
+  folderPending.value = true;
+  try {
+    await workspaceService.recycleFolder(
+      target.path,
+      target.workspaceId,
+      target.root,
+      target.preview.token,
+    );
+    if (!activeTarget(target)) return;
+    const selected = workspace.selectedFolder;
+    if (selected === target.path || selected?.startsWith(target.path + "/"))
+      workspace.selectFolder(null);
+    await Promise.all([workspace.refreshNotes(), workspace.refreshScan()]);
+    toast.success("文件夹已移入 Windows 回收站");
+  } catch (error) {
+    toast.error(normalizeApiError(error).message);
+  } finally {
+    recycle.value = null;
+    folderPending.value = false;
+  }
+}
+
+async function locateNote(path: string, focus = false) {
+  const id = workspace.currentWorkspaceId,
+    root = workspace.root;
+  revealPath.value = path;
+  folderRevealRequest.value += 1;
+  await nextTick();
+  if (id !== workspace.currentWorkspaceId || root !== workspace.root || path !== revealPath.value)
+    return;
+  const item = [
+    ...(folderList.value?.querySelectorAll<HTMLButtonElement>(".tree-note") ?? []),
+  ].find((button) => button.title === path);
+  if (item) {
+    item.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    if (focus) item.focus({ preventScroll: true });
+  } else if (focus) toast.info("未找到这篇笔记，请刷新文件夹树");
+}
+watch(
+  [
+    () => workspace.selectedPath,
+    () => props.collapsed,
+    () => props.outline !== null && !props.outlineTarget,
+  ],
+  ([path, collapsed, outline]) => {
+    if (path && !collapsed && !outline) void locateNote(path);
+  },
+);
+watch([() => workspace.currentWorkspaceId, () => workspace.root], () => {
+  folderMenu.value = null;
+  recycle.value = null;
+  folderTarget.value = null;
+  expansion.value = undefined;
+  revealPath.value = "";
+});
+
 const folderPicker = ref<HTMLSelectElement | null>(null);
 const secondaryView = computed(() => ["trash", "recovery"].includes(workspace.viewMode));
 const notesByFolder = computed(() => {
@@ -62,7 +230,11 @@ const notesByFolder = computed(() => {
     groups.set(parent, notes);
   }
   for (const notes of groups.values()) {
-    notes.sort((a, b) => a.relativePath.localeCompare(b.relativePath, "zh-CN", { numeric: true }));
+    notes.sort(
+      (a, b) =>
+        (order.value === "time" ? (b.modifiedAt ?? "").localeCompare(a.modifiedAt ?? "") : 0) ||
+        a.relativePath.localeCompare(b.relativePath, "zh-CN", { numeric: true }),
+    );
   }
   return groups;
 });
@@ -119,6 +291,7 @@ function guardNavigation(event: MouseEvent) {
 async function focusFileTree() {
   const workspaceId = workspace.currentWorkspaceId;
   const root = workspace.root;
+  revealPath.value = "";
   folderRevealRequest.value += 1;
   await nextTick();
   if (workspace.currentWorkspaceId !== workspaceId || workspace.root !== root) return;
@@ -160,7 +333,7 @@ function selectNotes(view: "recent" | "pinned" | "trash" | "recovery" | "all") {
   emit("show-note-list");
 }
 
-defineExpose({ focusFileTree, focusOutline });
+defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
 </script>
 
 <template>
@@ -279,6 +452,37 @@ defineExpose({ focusFileTree, focusOutline });
       <div class="sidebar-section-title">
         <span title="文件夹树（Ctrl+Shift+3）">文件夹</span>
         <div class="folder-actions">
+          <ActionMenu label="文件夹操作" icon-only :disabled="folderBusy || !workspace.configured">
+            <button role="menuitem" type="button" @click="emit('new-note', '')">
+              在根目录新建笔记
+            </button>
+            <button role="menuitem" type="button" @click="emit('open-attachments')">
+              附件管理
+            </button>
+            <button role="menuitem" type="button" @click="expansion = { all: true }">
+              全部展开
+            </button>
+            <button role="menuitem" type="button" @click="expansion = { all: false }">
+              全部折叠
+            </button>
+            <hr />
+            <button
+              role="menuitemcheckbox"
+              type="button"
+              :aria-checked="order === 'name'"
+              @click="order = 'name'"
+            >
+              按名称排列笔记
+            </button>
+            <button
+              role="menuitemcheckbox"
+              type="button"
+              :aria-checked="order === 'time'"
+              @click="order = 'time'"
+            >
+              按修改时间排列笔记
+            </button>
+          </ActionMenu>
           <button
             class="section-action open-folder"
             type="button"
@@ -329,25 +533,27 @@ defineExpose({ focusFileTree, focusOutline });
       </p>
     </div>
 
-    <DocumentOutline
-      v-if="outline"
-      ref="outlinePanel"
-      :headings="outline"
-      :active-position="activeOutlinePosition"
-      :document-key="outlineDocumentKey"
-      :display-mode="outlineDisplayMode"
-      :collapsed-by-document="outlineCollapsedByDocument"
-      :markdown="outlineMarkdown"
-      :section-siblings="outlineSectionSiblings"
-      @focusin="rememberOutlineFocus"
-      @focusout="rememberOutlineFocus"
-      @update:display-mode="emit('update:outlineDisplayMode', $event)"
-      @close="emit('show-folders')"
-      @jump="emit('jump-to-heading', $event)"
-      @move-section="moveOutlineSection"
-    />
+    <Teleport v-if="outline" :to="outlineTarget ?? 'body'" :disabled="!outlineTarget">
+      <DocumentOutline
+        :close-label="outlineTarget ? '关闭大纲' : undefined"
+        ref="outlinePanel"
+        :headings="outline"
+        :active-position="activeOutlinePosition"
+        :document-key="outlineDocumentKey"
+        :display-mode="outlineDisplayMode"
+        :collapsed-by-document="outlineCollapsedByDocument"
+        :markdown="outlineMarkdown"
+        :section-siblings="outlineSectionSiblings"
+        @focusin="rememberOutlineFocus"
+        @focusout="rememberOutlineFocus"
+        @update:display-mode="emit('update:outlineDisplayMode', $event)"
+        @close="outlineTarget ? emit('close-outline') : emit('show-folders')"
+        @jump="emit('jump-to-heading', $event)"
+        @move-section="moveOutlineSection"
+      />
+    </Teleport>
     <div
-      v-else
+      v-if="!outline || outlineTarget"
       class="sidebar-section"
       role="group"
       aria-label="文件夹树"
@@ -358,6 +564,9 @@ defineExpose({ focusFileTree, focusOutline });
         :key="folderTreeKey"
         ref="folderList"
         class="folder-list"
+        @contextmenu="treeAction"
+        @keydown="treeAction"
+        @pointerdown="beginDrag"
         :inert="folderBusy"
         :aria-busy="folderBusy"
       >
@@ -367,6 +576,8 @@ defineExpose({ focusFileTree, focusOutline });
           :node="node"
           :notes-by-folder="notesByFolder"
           :reveal-request="folderRevealRequest"
+          :reveal-path="revealPath"
+          :expansion="expansion"
           @create-child="promptFolder"
           @select-folder="emit('select-folder')"
           @open-note="emit('open-note', $event)"
@@ -409,6 +620,37 @@ defineExpose({ focusFileTree, focusOutline });
       </RouterLink>
     </div>
 
+    <ContextActions
+      v-if="folderMenu"
+      label="文件夹操作"
+      :point="folderMenu"
+      @close="folderMenu = null"
+    >
+      <button type="button" role="menuitem" @click="folderAction('new')">新建笔记</button>
+      <button type="button" role="menuitem" @click="folderAction('child')">新建子文件夹</button>
+      <hr />
+      <button type="button" role="menuitem" @click="folderAction('rename')">
+        重命名<kbd aria-hidden="true">F2</kbd>
+      </button>
+      <button type="button" role="menuitem" @click="folderAction('move')">移动到…</button>
+      <button type="button" role="menuitem" @click="folderAction('show')">
+        在资源管理器中打开
+      </button>
+      <button type="button" role="menuitem" @click="folderAction('copy')">复制文件夹路径</button>
+      <hr />
+      <button type="button" role="menuitem" class="danger" @click="folderAction('recycle')">
+        移入 Windows 回收站
+      </button>
+    </ContextActions>
+    <ConfirmDialog
+      :open="!!recycle"
+      title="移入 Windows 回收站"
+      danger
+      :message="`将文件夹「${recycle?.path}」及其中 ${recycle?.preview.files} 个文件移入 Windows 回收站？在 Windows 回收站中可以还原。同步时请核对删除清单。`"
+      confirm-text="移入回收站"
+      @confirm="confirmRecycle"
+      @cancel="!folderPending && (recycle = null)"
+    />
     <PromptDialog
       :open="folderTarget !== null"
       :title="folderTarget?.parent ? '新建子文件夹' : '新建文件夹'"
@@ -442,6 +684,19 @@ defineExpose({ focusFileTree, focusOutline });
   gap: 2px;
 }
 
+.folder-list :deep(.tree-dragging) {
+  opacity: 0.55;
+}
+.folder-list :deep(.tree-drop),
+.folder-picker.tree-drop {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+  background: var(--color-accent-soft);
+}
+.folder-actions :deep(.action-menu-trigger.icon-only) {
+  width: 22px;
+  min-height: 22px;
+}
 .folder-list {
   display: flex;
   min-height: 0;

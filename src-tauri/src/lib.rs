@@ -155,6 +155,11 @@ pub fn run() {
                 let _ = window.emit("quicknote-file-drop", files);
             }
             if let tauri::WindowEvent::Destroyed = event {
+                if window.label().starts_with("reader-") {
+                    if let Some(readers) = window.try_state::<commands::notes::tree::Readers>() {
+                        readers.close(window.label());
+                    }
+                }
                 if window.label() == "main" {
                     if let Some(state) = window.try_state::<state::AppState>() {
                         state.vault.shutdown();
@@ -178,6 +183,7 @@ pub fn run() {
             log::info!("QuickNote 正在启动");
             let state = state::AppState::initialize(&handle)?;
             app.manage(state);
+            app.manage(commands::notes::tree::Readers::default());
             app.manage(commands::updater::UpdateState::default());
             app.manage(commands::note_files::Drops::default());
             app.manage(commands::assets::ImagePickState::default());
@@ -320,6 +326,15 @@ pub fn run() {
             commands::notes::note_read,
             commands::notes::note_preview_prefix,
             commands::notes::note_reveal,
+            commands::notes::tree::folder_show,
+            commands::notes::tree::attachments::attachment_catalog,
+            commands::notes::tree::attachments::attachment_reveal,
+            commands::notes::tree::attachments::attachment_recycle_preview,
+            commands::notes::tree::attachments::attachment_recycle,
+            commands::notes::tree::folder_recycle_preview,
+            commands::notes::tree::folder_recycle,
+            commands::notes::tree::note_open_reader,
+            commands::notes::tree::reader_load,
             commands::note_templates::note_templates_list,
             commands::note_templates::note_template_read,
             commands::note_templates::note_templates_open_folder,
@@ -365,6 +380,7 @@ pub fn run() {
             commands::sync::sync_set_mode,
             commands::sync::sync_get_scope,
             commands::sync::sync_set_scope,
+            commands::sync::sync_local_overview,
             commands::sync::sync_get_status,
             commands::sync::sync_preview,
             commands::sync::sync_execute,

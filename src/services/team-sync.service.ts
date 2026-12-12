@@ -1,5 +1,5 @@
 import { invokeCommand } from "./ipc";
-import type { TeamBinding, TeamPreview, TeamResult } from "@/types/api";
+import type { TeamBinding, TeamPreview, TeamResult, TeamDecisions } from "@/types/api";
 
 export interface TeamWorkspaceTarget {
   workspaceId: string;
@@ -27,8 +27,15 @@ export const teamSyncService = {
       ...(expectedRepositoryId ? { expectedRepositoryId } : {}),
     }),
   unbind: (target: BoundTeamWorkspace) => invokeCommand<void>("team_sync_unbind", { ...target }),
-  preview: (target: BoundTeamWorkspace) =>
-    invokeCommand<TeamPreview>("team_sync_preview", { ...target }),
-  execute: (target: BoundTeamWorkspace, expectedRevision: string) =>
-    invokeCommand<TeamResult>("team_sync_execute", { ...target, expectedRevision }),
+  preview: (target: BoundTeamWorkspace, decisions?: TeamDecisions) =>
+    invokeCommand<TeamPreview>("team_sync_preview", {
+      ...target,
+      ...(decisions ? { decisions } : {}),
+    }),
+  execute: (target: BoundTeamWorkspace, expectedRevision: string, decisions?: TeamDecisions) =>
+    invokeCommand<TeamResult>("team_sync_execute", {
+      ...target,
+      expectedRevision,
+      ...(decisions ? { decisions } : {}),
+    }),
 };

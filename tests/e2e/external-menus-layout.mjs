@@ -75,6 +75,10 @@ try {
     const button = (name) => page.getByRole("button", { name, exact: true });
     const popup = page.getByRole("menu");
     const input = page.locator(".external-editor .cm-content[contenteditable=true]");
+    await page.locator(".external-editor .cm-content[contenteditable=false]").waitFor();
+    assert.equal(await button("阅读").getAttribute("aria-pressed"), "true");
+    assert.equal(await button("插入").count(), 0);
+    await button("行内").click();
     await input.waitFor();
     if (width === 800)
       await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));

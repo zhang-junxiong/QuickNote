@@ -13,6 +13,9 @@ import AppIcon from "@/components/ui/AppIcon.vue";
 import ActionMenu from "@/components/ui/ActionMenu.vue";
 import VaultDialog from "@/features/vault/VaultDialog.vue";
 import EditorPane from "@/features/editor/EditorPane.vue";
+import EditorCommandPalette from "@/features/editor/EditorCommandPalette.vue";
+import { recordCommand, type WindowCommand } from "@/features/editor/command-history";
+import type { EditorLineTarget } from "@/features/editor/editor-line-jump";
 import WritingStatisticsButton from "@/features/editor/WritingStatisticsButton.vue";
 import type { WritingStatisticsSnapshot } from "@/features/editor/writing-statistics";
 import WindowZoomIndicator from "@/features/settings/WindowZoomIndicator.vue";
@@ -22,7 +25,12 @@ import NoteListPane from "./NoteListPane.vue";
 import QuickOpenDialog from "./QuickOpenDialog.vue";
 import WorkspaceTasksDialog from "./WorkspaceTasksDialog.vue";
 import DailyNoteActions from "./DailyNoteActions.vue";
+import LocalSyncBadge from "@/features/sync/LocalSyncBadge.vue";
+import { useWorkspaceSession } from "./use-workspace-session";
+import { defineAsyncComponent } from "vue";
 import SidebarNav from "./SidebarNav.vue";
+import PanelDivider from "./PanelDivider.vue";
+import { usePanelLayout } from "./panel-layout";
 import {
   describeDocumentHeadings,
   documentHeadingAt,
@@ -52,6 +60,110 @@ const quickOpenTarget = ref<{ workspaceId: string; root: string } | null>(null);
 const quickHeadingNavigation =
   shallowRef<ReturnType<InstanceType<typeof EditorPane>["prepareHeadingNavigation"]>>(null);
 const quickOpening = ref(false);
+const globalCommandsOpen = ref(false);
+const AttachmentManager = defineAsyncComponent(() => import("./AttachmentManager.vue"));
+const attachments = ref<{ id: string; root: string } | null>(null);
+function showAttachments() {
+  const { currentWorkspaceId: id, root } = workspace;
+  if (!id || !root || session.exitLocked || !finishTableEdit()) return;
+  attachments.value = { id, root };
+}
+async function openAttachmentNote(path: string) {
+  const before = attachments.value;
+  if (!before || before.id !== workspace.currentWorkspaceId || before.root !== workspace.root)
+    return;
+  if (!workspace.notes.some((n) => n.relativePath === path)) await workspace.refreshNotes();
+  if (
+    before !== attachments.value ||
+    before.id !== workspace.currentWorkspaceId ||
+    before.root !== workspace.root
+  )
+    return;
+  attachments.value = null;
+  await nextTick();
+  if (before.id === workspace.currentWorkspaceId && before.root === workspace.root)
+    await openTreeNote(path);
+}
+const commands = computed<WindowCommand[]>(() => {
+  const entries: WindowCommand[] = [
+    { id: "app.settings", label: "打开设置", run: () => void openWorkspaceTool("/settings") },
+    { id: "app.folder", label: "打开文件夹", run: () => void openFolder() },
+  ];
+  if (workspace.configured)
+    entries.push(
+      { id: "app.new", label: "新建笔记", shortcut: "Ctrl+N", run: () => createNote() },
+      { id: "app.open", label: "快速打开笔记", shortcut: "Ctrl+P", run: openQuickOpen },
+      {
+        id: "app.search",
+        label: "搜索工作区",
+        shortcut: "Ctrl+Shift+F",
+        run: () => void showWorkspaceSearch(),
+      },
+      { id: "app.sync", label: "打开云同步", run: () => void openWorkspaceTool("/sync") },
+      { id: "app.daily", label: "打开今日笔记", run: () => void daily.value?.openToday() },
+      { id: "app.attachments", label: "附件管理", run: showAttachments },
+      { id: "app.tasks", label: "查看待办事项", run: showTasks },
+      { id: "app.wiki", label: "打开 Wiki 知识库", run: () => void openWorkspaceTool("/wiki") },
+      { id: "app.ai", label: "打开 AI 助手", run: () => void openWorkspaceTool("/ai") },
+      {
+        id: "app.folders",
+        label: "聚焦文件夹树",
+        shortcut: "Ctrl+Shift+3",
+        run: () => void showFolders(),
+      },
+      {
+        id: "app.list",
+        label: "聚焦笔记列表",
+        shortcut: "Ctrl+Shift+2",
+        run: () => void showArticles(),
+      },
+    );
+  if (session.path && !session.loading)
+    entries.push(
+      { id: "app.export", label: "导出当前笔记", run: () => editorPane.value?.output("export") },
+      { id: "app.print", label: "打印当前笔记", run: () => editorPane.value?.output("print") },
+      { id: "app.outline", label: "切换文档大纲", shortcut: "Ctrl+Shift+1", run: toggleOutline },
+      { id: "app.reading", label: "切换阅读与编辑", run: () => editorPane.value?.toggleReading() },
+      {
+        id: "app.immerse",
+        label: "切换沉浸模式",
+        shortcut: "F7",
+        run: () => editorPane.value?.toggleImmersive(),
+      },
+      { id: "app.compare", label: "对照阅读", run: () => editorPane.value?.toggleReference() },
+      { id: "app.history", label: "查看历史版本", run: () => editorPane.value?.showHistory() },
+      {
+        id: "app.locate",
+        label: "在文件树中定位",
+        run: () => {
+          if (session.path) void locateNote(session.path);
+        },
+      },
+    );
+  return entries;
+});
+async function runGlobalCommand(id: string, query?: string) {
+  const key = session.editorDocumentKey;
+  const target = workspace.currentWorkspaceId;
+  globalCommandsOpen.value = false;
+  if (quickOpenTarget.value) await closeQuickOpen();
+  await nextTick();
+  if (
+    session.exitLocked ||
+    switchingWorkspace.value ||
+    key !== session.editorDocumentKey ||
+    target !== workspace.currentWorkspaceId
+  )
+    return;
+  if (id === "editor-all") {
+    editorPane.value?.showPalette(query);
+    return;
+  }
+  const command = commands.value.find((c) => c.id === id);
+  if (!command) return;
+  if (query !== undefined) recordCommand(id);
+  command.run();
+}
 const taskTarget = ref<{ id: string; root: string } | null>(null);
 const vaultTarget = ref<{ id: string; root: string } | null>(null);
 function openVault() {
@@ -93,6 +205,8 @@ function quickOpenDraft(path: string, id: string, root: string) {
   return dirtyTab ? session.bufferedMarkdownFor(path, id, root) : null;
 }
 const outlineOpen = ref(false);
+const reading = ref(false);
+const immersive = ref(false);
 const revealOutline = computed(() => outlineOpen.value && !!session.path);
 const compactMedia =
   typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 700px)") : null;
@@ -118,7 +232,7 @@ watch(
   { flush: "sync" },
 );
 const sidebarCollapsed = computed(
-  () => app.sidebarCollapsed && !revealOutline.value && !compactLayout.value,
+  () => app.sidebarCollapsed && !leftOutline.value && !compactLayout.value,
 );
 // 列表专属视图可临时展开，不覆盖用户选定的桌面布局。
 const listRevealed = ref(false);
@@ -126,6 +240,14 @@ const noteListCollapsed = computed(
   () =>
     !compactLayout.value && workspace.configured && app.noteListCollapsed && !listRevealed.value,
 );
+const outlineTarget = ref<HTMLElement | null>(null);
+const { panels, resize } = usePanelLayout(
+  computed(() => app.sidebarCollapsed),
+  noteListCollapsed,
+  revealOutline,
+);
+const rightOutline = computed(() => panels.value.dock && !compactLayout.value);
+const leftOutline = computed(() => revealOutline.value && !rightOutline.value);
 const outlineDocumentKey = computed(() =>
   session.path && !session.loading
     ? JSON.stringify([session.workspaceId, session.workspaceRoot, session.path])
@@ -148,7 +270,10 @@ const outlineIndex = computed(() =>
 );
 const outline = computed(() => outlineIndex.value?.headings ?? null);
 const outlineSiblings = computed(() =>
-  outlineIndex.value?.headings.length && !session.exitLocked && !session.moveLocked
+  outlineIndex.value?.headings.length &&
+  !reading.value &&
+  !session.exitLocked &&
+  !session.moveLocked
     ? outlineSectionSiblings(session.content, outlineIndex.value)
     : undefined,
 );
@@ -169,6 +294,8 @@ let refreshTimer: number | null = null;
 
 watch([() => workspace.currentWorkspaceId, () => workspace.root], () => {
   vaultTarget.value = null;
+  attachments.value = null;
+  globalCommandsOpen.value = false;
   listRevealed.value = false;
   quickOpenTarget.value = null;
   quickHeadingNavigation.value = null;
@@ -316,7 +443,7 @@ const saveLabel = computed(() => {
     case "saving":
       return "正在保存";
     case "saved":
-      return "已保存";
+      return "已保存到本机";
     case "error":
       return "保存失败";
     case "conflict":
@@ -326,6 +453,7 @@ const saveLabel = computed(() => {
   }
 });
 
+const workspaceReady = useWorkspaceSession(() => editorPane.value?.rememberVisiblePosition());
 function scheduleWorkspaceRefresh() {
   if (refreshTimer !== null) window.clearTimeout(refreshTimer);
   refreshTimer = window.setTimeout(() => {
@@ -337,7 +465,7 @@ function scheduleWorkspaceRefresh() {
 
 onMounted(async () => {
   compactMedia?.addEventListener("change", onCompactLayout);
-  void workspace.refreshAll();
+  void workspace.refreshAll().then(workspaceReady);
   void app.refreshShortcutStatus();
   try {
     defaultAppsPrompt.value = await systemService.defaultAppsPrompt();
@@ -407,6 +535,17 @@ function onKeydown(event: KeyboardEvent) {
   }
   if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
 
+  if (immersive.value && event.shiftKey && ["1", "2", "3", "l", "f"].includes(key))
+    editorPane.value?.exitImmersion();
+  if (key === "p" && event.shiftKey) {
+    if (document.querySelector('dialog[open], [role="menu"]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat && !switchingWorkspace.value && !openingFolder.value) {
+      if (!editorPane.value?.showPalette()) globalCommandsOpen.value = true;
+    }
+    return;
+  }
   if (key === "t" && event.shiftKey) {
     if (document.querySelector('dialog[open], [role="menu"]')) return;
     event.preventDefault();
@@ -510,17 +649,21 @@ async function closeQuickOpen() {
   else void editorPane.value?.focus();
 }
 
-async function jumpToQuickHeading(heading: QuickOpenHeading) {
+async function jumpToQuickHeading(heading: QuickOpenHeading | EditorLineTarget) {
   const target = quickOpenTarget.value;
   const navigation = quickHeadingNavigation.value;
   if (!target || !navigation || quickOpening.value || session.exitLocked) return;
-  if (!quickOpenHeadings.value?.some(({ position }) => position === heading.position)) return;
+  if (
+    "position" in heading &&
+    !quickOpenHeadings.value?.some(({ position }) => position === heading.position)
+  )
+    return;
   if (compactLayout.value && visibleCompactPane.value !== "editor") {
     compactPane.value = "editor";
     await nextTick();
   }
   if (quickOpenTarget.value !== target || quickHeadingNavigation.value !== navigation) return;
-  if (!navigation.jump(heading.position)) {
+  if (!("position" in heading ? navigation.jump(heading.position) : navigation.jumpLine(heading))) {
     toast.info("当前笔记已变化，请重新打开快速定位");
     void closeQuickOpen();
     return;
@@ -530,7 +673,7 @@ async function jumpToQuickHeading(heading: QuickOpenHeading) {
   quickOpenFocus = null;
 }
 
-async function openQuickNote(relativePath: string) {
+async function openQuickNote(relativePath: string, match?: SearchHit["contentMatch"]) {
   const target = quickOpenTarget.value;
   const sameWorkspace = () =>
     target?.workspaceId === workspace.currentWorkspaceId && target.root === workspace.root;
@@ -552,7 +695,15 @@ async function openQuickNote(relativePath: string) {
       toast.error(session.saveError?.message ?? "无法打开目标笔记");
       return;
     }
-    workspace.selectNote(relativePath);
+    if (
+      session.path !== relativePath ||
+      session.workspaceId !== target.workspaceId ||
+      session.workspaceRoot !== target.root ||
+      session.loading ||
+      session.exitLocked
+    )
+      return;
+    workspace.followNote(relativePath);
     quickOpenTarget.value = null;
     quickHeadingNavigation.value = null;
     quickOpenFocus = null;
@@ -561,6 +712,13 @@ async function openQuickNote(relativePath: string) {
       await nextTick();
     }
     await editorPane.value?.focus();
+    if (
+      match &&
+      sameWorkspace() &&
+      session.path === relativePath &&
+      !editorPane.value?.revealSearchMatch(match)
+    )
+      toast.info("匹配位置已变化，请重新搜索");
   } catch (error) {
     if (quickOpenTarget.value === target && sameWorkspace()) {
       toast.error(normalizeApiError(error).message);
@@ -578,8 +736,8 @@ function toggleSidebar() {
     } else showCompactNavigation();
     return;
   }
-  const showOutline = revealOutline.value;
-  outlineOpen.value = false;
+  const showOutline = leftOutline.value;
+  if (showOutline) outlineOpen.value = false;
   if (!showOutline || !app.sidebarCollapsed) void app.toggleSidebar();
 }
 
@@ -735,7 +893,7 @@ async function showDocumentSearch(replace: boolean) {
 
 async function showArticles() {
   if (switchingWorkspace.value || openingFolder.value || !finishTableEdit()) return;
-  outlineOpen.value = false;
+  if (!rightOutline.value) outlineOpen.value = false;
   compactPane.value = "notes";
   if (noteListCollapsed.value) listRevealed.value = true;
   if (workspace.viewMode === "trash" || workspace.viewMode === "recovery") {
@@ -746,7 +904,7 @@ async function showArticles() {
 
 async function showFolders() {
   if (switchingWorkspace.value || openingFolder.value || !finishTableEdit()) return;
-  outlineOpen.value = false;
+  if (!rightOutline.value) outlineOpen.value = false;
   compactPane.value = "navigation";
   if (app.sidebarCollapsed && !compactLayout.value) void app.toggleSidebar();
   await sidebar.value?.focusFileTree();
@@ -796,12 +954,26 @@ function onOutlinePosition(location: {
   }
 }
 
-function createNote() {
-  if (switchingWorkspace.value || openingFolder.value) return;
-  noteList.value?.promptCreate();
+function createNote(parent?: string) {
+  if (switchingWorkspace.value || openingFolder.value || openingTreeNote.value) return;
+  const active =
+    session.path &&
+    session.workspaceId === workspace.currentWorkspaceId &&
+    session.workspaceRoot === workspace.root
+      ? session.path.split("/").slice(0, -1).join("/")
+      : undefined;
+  void noteList.value?.promptCreate(parent ?? active);
 }
 
-async function openWorkspaceTool(path: "/wiki" | "/ai") {
+async function locateNote(path: string) {
+  if (!workspace.notes.some((item) => item.relativePath === path) || !finishTableEdit()) return;
+  if (!rightOutline.value) outlineOpen.value = false;
+  if (compactLayout.value) compactPane.value = "navigation";
+  else if (app.sidebarCollapsed) void app.toggleSidebar();
+  await sidebar.value?.locateNote(path, true);
+}
+
+async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") {
   if (!finishTableEdit()) return;
   if (!(await session.flushUntilClean())) {
     toast.error(session.saveError?.message ?? "请先保存当前笔记");
@@ -812,7 +984,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
 </script>
 
 <template>
-  <div class="app-shell" :inert="!!vaultTarget">
+  <div class="app-shell" :class="{ immersive }" :inert="!!vaultTarget">
     <header class="topbar">
       <div class="brand">
         <span class="brand-mark">Q</span>
@@ -875,7 +1047,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
         class="btn btn-primary create-note"
         :disabled="!workspace.configured || switchingWorkspace || openingFolder"
         title="新建 Markdown 笔记"
-        @click="createNote"
+        @click="createNote()"
       >
         <AppIcon name="plus" />
         新建
@@ -952,6 +1124,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
         'compact-layout': compactLayout,
       }"
       :data-compact-pane="visibleCompactPane"
+      :style="panels.style"
     >
       <SidebarNav
         id="note-navigation"
@@ -960,6 +1133,8 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
         :collapsed="sidebarCollapsed"
         :folder-busy="openingFolder || switchingWorkspace || openingTreeNote || session.exitLocked"
         :outline="outline"
+        :outline-target="rightOutline ? outlineTarget : null"
+        @close-outline="outlineOpen = false"
         :active-outline-position="activeOutlinePosition"
         :outline-document-key="outlineDocumentKey"
         :outline-collapsed-by-document="session.outlineCollapsedByDocument"
@@ -969,8 +1144,13 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
         @open-folder="openFolder"
         @change-folder="onWorkspaceChange"
         @open-note="openTreeNote"
+        @insert-link="editorPane?.insertTreeLink($event)"
+        @new-note="createNote"
+        @note-action="(event, note) => noteList?.handleNoteAction(event, note)"
+        @organize="(request) => noteList?.organizeRequest(request)"
         @show-tasks="showTasks"
         @open-vault="openVault"
+        @open-attachments="showAttachments"
         @open-daily="daily?.openToday()"
         @daily-settings="daily?.settings()"
         @show-note-list="revealNoteList"
@@ -984,6 +1164,9 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
         id="note-list"
         ref="noteList"
         @opened-note="showCompactEditor"
+        @locate="locateNote"
+        @duplicate="editorPane?.openSaveAs()"
+        @history="editorPane?.showHistory()"
         @opened-from-search="focusSearchResult"
         @opened-screenshot="focusScreenshot"
         @created-from-template="focusCreatedTemplate"
@@ -992,7 +1175,12 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
         id="note-editor"
         ref="editorPane"
         :outline-open="revealOutline"
+        :commands="commands"
         @toggle-outline="toggleOutline"
+        @reading-change="reading = $event"
+        @tab-action="(path, id, action) => noteList?.tabAction(path, id, action)"
+        @immersion-change="immersive = $event"
+        @locate="locateNote"
         :track-outline="
           outlineDocumentKey !== null &&
           (compactLayout ? visibleCompactPane === 'editor' : revealOutline)
@@ -1000,12 +1188,36 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
         @outline-position="onOutlinePosition"
         @statistics="updateWritingStatistics"
       />
+      <aside
+        v-show="rightOutline"
+        ref="outlineTarget"
+        class="outline-dock"
+        aria-label="当前文档大纲"
+      />
+      <PanelDivider
+        v-if="!compactLayout && !sidebarCollapsed"
+        label="导航栏宽度"
+        :size="panels.sidebar"
+        :max="panels.sidebarMax"
+        :min="180"
+        :offset="panels.sidebar"
+        @resize="resize('sidebar', $event)"
+      />
+      <PanelDivider
+        v-if="!compactLayout && !noteListCollapsed"
+        label="笔记列表宽度"
+        :size="panels.list"
+        :max="panels.listMax"
+        :min="222"
+        :offset="panels.sidebar + panels.list"
+        @resize="resize('list', $event)"
+      />
     </div>
 
     <footer class="statusbar">
       <span class="status-item status-workspace">
         <span class="status-dot" :class="{ ok: workspace.configured }" />
-        {{ workspace.configured ? "工作区已连接" : "未配置工作区" }}
+        {{ workspace.configured ? "本地文件夹" : "未选择文件夹" }}
       </span>
       <span class="status-item status-note-count">{{ workspace.notes.length }} 篇笔记</span>
       <span v-if="session.path" class="status-item save-badge">
@@ -1026,9 +1238,20 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
         {{ workspace.selectedPath }}
       </span>
       <span class="status-spacer" />
+      <LocalSyncBadge
+        v-if="workspace.configured"
+        @click.capture="!finishTableEdit() && $event.preventDefault()"
+      />
       <WindowZoomIndicator />
       <span class="status-item">v{{ app.version }}</span>
     </footer>
+    <AttachmentManager
+      v-if="attachments"
+      :workspace-id="attachments.id"
+      :root="attachments.root"
+      @close="attachments = null"
+      @open="openAttachmentNote"
+    />
     <VaultDialog
       v-if="vaultTarget"
       :workspace-id="vaultTarget.id"
@@ -1043,7 +1266,20 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
       @reveal="revealWorkflowNote"
     />
     <DailyNoteActions ref="daily" :finish-editing="finishTableEdit" @reveal="revealWorkflowNote" />
+    <EditorCommandPalette
+      v-if="globalCommandsOpen"
+      global-only
+      :items="commands"
+      @select="runGlobalCommand"
+      @close="globalCommandsOpen = false"
+    />
     <QuickOpenDialog
+      :key="workspace.currentWorkspaceId ?? ''"
+      :commands="commands"
+      :line-count="quickHeadingNavigation?.lineCount"
+      @select-match="openQuickNote"
+      @select-line="jumpToQuickHeading"
+      @select-command="runGlobalCommand"
       :open="quickOpenTarget !== null"
       :busy="quickOpening"
       :notes="quickOpenNotes"
@@ -1063,6 +1299,14 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
   height: 100vh;
   flex-direction: column;
   background: var(--color-bg);
+}
+
+.app-shell.immersive > :is(.topbar, .statusbar, .compact-panes, .app-notice),
+.app-shell.immersive .main-grid > :not(#note-editor) {
+  display: none;
+}
+.app-shell.immersive .main-grid {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .topbar {
@@ -1214,20 +1458,25 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
 }
 
 .main-grid {
-  --sidebar-width: 208px;
-  --list-width: 286px;
+  position: relative;
   display: grid;
   flex: 1;
   min-height: 0;
-  grid-template-columns: var(--sidebar-width) var(--list-width) minmax(0, 1fr);
-}
-
-.main-grid.sidebar-collapsed {
-  --sidebar-width: 64px;
+  grid-template-columns: var(--sidebar-width) var(--list-width) minmax(0, 1fr) var(--outline-width);
 }
 
 .main-grid.note-list-collapsed {
-  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--outline-width);
+}
+
+.outline-dock {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--color-surface-muted);
+  border-left: 1px solid var(--color-border);
+  padding: 12px;
 }
 
 .compact-panes {
@@ -1327,15 +1576,6 @@ async function openWorkspaceTool(path: "/wiki" | "/ai") {
 @media (max-width: 1024px) {
   .brand-name {
     display: none;
-  }
-
-  .main-grid {
-    --sidebar-width: 180px;
-    --list-width: 252px;
-  }
-
-  .main-grid.sidebar-collapsed {
-    --sidebar-width: 60px;
   }
 
   .status-path {

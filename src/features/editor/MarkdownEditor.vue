@@ -54,12 +54,17 @@ import {
 } from "./markdown/table-widget";
 import type { WritingStatisticsSnapshot } from "./writing-statistics";
 import type { EditorWritingView } from "./writing-view";
+import type { WindowCommand } from "./command-history";
 import "./markdown-theme.css";
+import { isNavigableEditorLink } from "./markdown/link-utils";
 
 const props = withDefaults(
   defineProps<{
     modelValue: string;
     readOnly?: boolean;
+    commands?: readonly WindowCommand[];
+    reading?: boolean;
+    navigationLocked?: boolean;
     height?: string;
     notePath?: string;
     workspaceId?: string | null;
@@ -105,6 +110,7 @@ const emit = defineEmits<{
     identity: { documentKey: string; notePath: string; workspaceId: string | null },
     mode: EditorRenderMode,
     writingView: EditorWritingView,
+    reading: boolean,
   ): void;
 }>();
 
@@ -177,6 +183,7 @@ onMounted(() => {
     initial: props.modelValue,
     initialPosition: props.initialPosition,
     readOnly: props.readOnly,
+    reading: props.reading && !props.navigationLocked,
     notePath,
     workspaceId,
     externalDocumentId,
@@ -288,10 +295,10 @@ watch(
 watch(displaySettings, (settings) => adapter.value?.setDisplaySettings(settings));
 
 watch(
-  () => props.readOnly,
-  (readOnly) => {
+  [() => props.readOnly, () => props.reading && !props.navigationLocked],
+  ([readOnly, reading]) => {
     if (readOnly) clearEditingDialogs();
-    adapter.value?.setReadOnly(readOnly);
+    adapter.value?.setReadOnly(readOnly, reading);
   },
 );
 
@@ -547,7 +554,8 @@ function showHelp() {
   helpContext.value = context;
 }
 
-function showCommandPalette(fromToolbar = false) {
+const initialCommand = ref("");
+function showCommandPalette(fromToolbar = false, query = "") {
   if (
     contextMenu.value ||
     document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]')
@@ -556,6 +564,7 @@ function showCommandPalette(fromToolbar = false) {
   const origin = adapter.value?.prepareCommandContext(fromToolbar);
   if (!origin) return false;
   contextMenu.value = menuFromContext(origin.request, origin.tableActions);
+  initialCommand.value = query;
   commandContext.value = origin;
   return true;
 }
@@ -1165,6 +1174,13 @@ const paletteItems = computed(() => {
           { id: "redo", label: "重做", shortcut: "Ctrl+Y", run: () => history("redo") },
         ]
       : []),
+    ...(props.commands ?? []).map((action) => ({
+      ...action,
+      run: () => {
+        dismissMenu(false);
+        void nextTick(action.run);
+      },
+    })),
     ...menuGroups.value
       .flat()
       .flatMap((item) => (item.children ? item.children : [item]))
@@ -1188,6 +1204,7 @@ function rememberVisiblePosition() {
       identity,
       props.mode,
       props.writingView ?? { focus: false, typewriter: false },
+      !!props.reading,
     );
   }
 }
@@ -1219,6 +1236,32 @@ onBeforeUnmount(() => {
   adapter.value?.destroy();
   adapter.value = null;
 });
+
+function followReadingLink(event: MouseEvent) {
+  if (
+    !props.reading ||
+    props.navigationLocked ||
+    !props.readOnly ||
+    props.mode !== "inline" ||
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.shiftKey ||
+    !(event.target instanceof Element) ||
+    window.getSelection()?.isCollapsed === false
+  )
+    return;
+  const anchor = event.target.closest<HTMLElement>(
+    ".cm-md-link:not(.cm-md-link-danger)[data-href], .cm-table-cell-preview a[data-href]",
+  );
+  const href = anchor?.dataset.href;
+  if (!href || !isNavigableEditorLink(props.notePath ?? "", href)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  adapter.value?.activateLink(href);
+}
 
 defineExpose({
   paragraphStyle,
@@ -1266,6 +1309,8 @@ defineExpose({
   <div
     ref="host"
     class="editor-host"
+    :class="{ reading }"
+    @click.capture="followReadingLink"
     :style="{ height }"
     @keydown.capture="editorUtilityShortcut"
   />
@@ -1289,6 +1334,7 @@ defineExpose({
   <EditorCommandPalette
     v-if="commandContext"
     :items="paletteItems"
+    :initial-query="initialCommand"
     :line-count="commandContext.lineCount"
     @select="selectPaletteCommand"
     @preview-line="commandContext?.previewLine($event)"

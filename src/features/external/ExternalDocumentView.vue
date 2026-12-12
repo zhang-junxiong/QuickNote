@@ -15,6 +15,8 @@ import ActionMenu from "@/components/ui/ActionMenu.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
 import MarkdownEditor from "@/features/editor/MarkdownEditor.vue";
+import WritingLayoutControls from "@/features/editor/WritingLayoutControls.vue";
+import { useWritingLayout } from "@/features/editor/writing-layout";
 import ReferenceSplit from "@/features/editor/ReferenceSplit.vue";
 import type { ReferenceDocument } from "@/features/editor/reference-document";
 import {
@@ -90,6 +92,7 @@ const loading = ref(true);
 const saveResult = shallowRef<Promise<boolean> | null>(null);
 const saving = computed(() => saveResult.value !== null);
 const mode = ref<EditorRenderMode>("inline");
+const reading = ref(true);
 const quitLocked = computed(() => windowQuitGeneration.value !== null);
 const dirty = computed(() => content.value !== persisted.value);
 const persisted = ref("");
@@ -191,7 +194,8 @@ const { pickingImage, insertLocalImages } = useLocalImagePicker<ImageRequest>({
     const id = documentId.value;
     const originalPath = path.value;
     const renderMode = mode.value;
-    if (!canOpenDocumentDialog.value || !target || !id || !originalPath) return null;
+    if (reading.value || !canOpenDocumentDialog.value || !target || !id || !originalPath)
+      return null;
     return {
       insertion:
         typeof request === "object"
@@ -216,6 +220,10 @@ const { pickingImage, insertLocalImages } = useLocalImagePicker<ImageRequest>({
   },
 });
 const canUseEditorActions = computed(() => canOpenDocumentDialog.value && !pickingImage.value);
+const { width, immersive, choosingWidth, pageStyle, saveWidth, toggleImmersive } = useWritingLayout(
+  () => canUseEditorActions.value,
+  () => editor.value?.captureMarkdown() !== null && flushActiveTableEdit(),
+);
 const canApplyAnchor = computed(
   () =>
     !!editor.value &&
@@ -588,7 +596,7 @@ async function insertDroppedImage({ ticket, x, y }: DroppedImage) {
 
 function onImageShortcut(event: KeyboardEvent) {
   handleLocalImageShortcut(event, () => {
-    if (!editorMenuOpen()) pickLocalImages();
+    if (!reading.value && !editorMenuOpen()) pickLocalImages();
   });
 }
 
@@ -598,7 +606,36 @@ function editorMenuOpen() {
   );
 }
 
+const windowCommands = [
+  { id: "external.export", label: "导出当前文档", run: () => openDocumentExport() },
+  { id: "external.print", label: "打印当前文档", run: () => openDocumentExport("print") },
+  { id: "external.reading", label: "切换阅读与编辑", run: () => setMode("inline", !reading.value) },
+  { id: "external.immerse", label: "切换沉浸模式", shortcut: "F7", run: () => toggleImmersive() },
+  {
+    id: "external.outline",
+    label: "切换文档大纲",
+    shortcut: "Ctrl+Shift+1",
+    run: () => void toggleOutline(),
+  },
+  { id: "external.heading", label: "定位标题", shortcut: "Ctrl+P", run: openQuickHeadingSearch },
+  { id: "external.compare", label: "对照阅读", run: toggleReference },
+];
 function onNavigationShortcut(event: KeyboardEvent) {
+  if (
+    event.shiftKey &&
+    (event.ctrlKey || event.metaKey) &&
+    !event.altKey &&
+    !event.isComposing &&
+    !event.defaultPrevented &&
+    event.keyCode !== 229 &&
+    event.key.toLowerCase() === "p" &&
+    !editorMenuOpen() &&
+    canUseEditorActions.value
+  ) {
+    event.preventDefault();
+    if (!event.repeat) editor.value?.showCommandPalette(true);
+    return;
+  }
   if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
   const mod = (event.ctrlKey || event.metaKey) && !event.altKey;
   if (mod && !event.shiftKey && event.key.toLowerCase() === "p") {
@@ -739,13 +776,17 @@ watch([importTargetId, choosingImport], async ([workspaceId, open], [previousId]
  * 保存外部文件。保存期间的新输入不会被保存结果覆盖：
  * 基准始终取“实际写入磁盘的内容”，缓冲区仍有差异时保持未保存状态。
  */
-function setMode(nextMode: EditorRenderMode) {
-  if (nextMode === mode.value) return true;
+function setMode(nextMode: EditorRenderMode, read = false) {
+  if (!canUseEditorActions.value || movingReading.value) return false;
+  if (nextMode === mode.value && reading.value === read) return true;
   if (editor.value?.captureMarkdown() === null || !flushActiveTableEdit()) {
     toast.error("请完成当前输入后再切换模式");
     return false;
   }
+  const resumeEditing = reading.value && !read;
+  reading.value = read;
   mode.value = nextMode;
+  if (resumeEditing) void nextTick(() => editor.value?.focus());
   return true;
 }
 
@@ -801,6 +842,7 @@ const saves = new SerialSaveQueue<{ id: string; text: string }>(async ({ id, tex
 });
 
 async function save(): Promise<boolean> {
+  if (reading.value && !dirty.value && !saving.value) return true;
   if (!documentId.value || pickingImage.value) return false;
   if (flushActiveTableEdit() === false) {
     toast.error("请完成表格单元格编辑后再保存");
@@ -1035,17 +1077,27 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="external-shell" :inert="choosingImport">
+  <div class="external-shell" :class="{ immersive }" :style="pageStyle" :inert="choosingImport">
+    <WritingLayoutControls
+      :width="width"
+      :choosing="choosingWidth"
+      :immersive="immersive"
+      @exit="immersive = false"
+      @close="choosingWidth = false"
+      @save="saveWidth"
+    />
     <header class="external-header">
       <div class="external-title">
         <strong :title="name">{{ name || "外部文档" }}</strong>
         <div class="external-location">
-          <span>外部文档 · 保存到原文件</span>
+          <span>{{ reading ? "外部文档 · 只读浏览" : "外部文档 · 保存到原文件" }}</span>
           <code class="external-path" :title="path">{{ path }}</code>
         </div>
       </div>
       <div class="external-actions">
-        <span class="external-state" :class="{ dirty }">{{ dirty ? "未保存" : "已保存" }}</span>
+        <span class="external-state" :class="{ dirty }">{{
+          dirty ? "未保存" : reading ? "只读" : "已保存"
+        }}</span>
         <button
           type="button"
           class="btn"
@@ -1217,8 +1269,18 @@ onBeforeUnmount(() => {
       <div class="external-mode" role="group" aria-label="编辑模式">
         <button
           type="button"
-          :class="{ active: mode === 'inline' }"
-          :aria-pressed="mode === 'inline'"
+          :class="{ active: reading }"
+          :aria-pressed="reading"
+          title="阅读模式，单击打开链接"
+          @mousedown.left.prevent
+          @click="setMode('inline', true)"
+        >
+          阅读
+        </button>
+        <button
+          type="button"
+          :class="{ active: !reading && mode === 'inline' }"
+          :aria-pressed="!reading && mode === 'inline'"
           title="行内渲染（Ctrl+/ 切换）"
           @mousedown.left.prevent
           @click="setMode('inline')"
@@ -1236,52 +1298,54 @@ onBeforeUnmount(() => {
           源码
         </button>
       </div>
-      <ParagraphStyleSelect
-        :current="editor?.paragraphStyle"
-        :disabled="!canUseEditorActions"
-        @choose="editor?.setParagraphStyle($event)"
-      />
-      <span class="toolbar-divider" aria-hidden="true" />
-      <ActionMenu label="插入" align="start" :disabled="!canUseEditorActions">
-        <button
-          type="button"
-          role="menuitem"
+      <template v-if="!reading">
+        <ParagraphStyleSelect
+          :current="editor?.paragraphStyle"
           :disabled="!canUseEditorActions"
-          @click="editor?.insertLinkFromToolbar()"
-        >
-          插入链接<kbd aria-hidden="true">{{
-            getEditorFormatShortcut("link", app.editorFormatShortcuts)
-          }}</kbd>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          :disabled="!canUseEditorActions"
-          title="插入表格或调整当前表格尺寸"
-          @click="editor?.insertTableFromToolbar()"
-        >
-          插入表格<kbd aria-hidden="true">{{
-            getEditorFormatShortcut("table", app.editorFormatShortcuts)
-          }}</kbd>
-        </button>
-        <hr />
-        <button
-          type="button"
-          role="menuitem"
-          :disabled="!canUseEditorActions"
-          @click="pickLocalImages"
-        >
-          插入图片<kbd aria-hidden="true">Ctrl+Shift+I</kbd>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          :disabled="!canUseEditorActions"
-          @click="pasteClipboardImage"
-        >
-          粘贴图片
-        </button>
-      </ActionMenu>
+          @choose="editor?.setParagraphStyle($event)"
+        />
+        <span class="toolbar-divider" aria-hidden="true" />
+        <ActionMenu label="插入" align="start" :disabled="!canUseEditorActions">
+          <button
+            type="button"
+            role="menuitem"
+            :disabled="!canUseEditorActions"
+            @click="editor?.insertLinkFromToolbar()"
+          >
+            插入链接<kbd aria-hidden="true">{{
+              getEditorFormatShortcut("link", app.editorFormatShortcuts)
+            }}</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            :disabled="!canUseEditorActions"
+            title="插入表格或调整当前表格尺寸"
+            @click="editor?.insertTableFromToolbar()"
+          >
+            插入表格<kbd aria-hidden="true">{{
+              getEditorFormatShortcut("table", app.editorFormatShortcuts)
+            }}</kbd>
+          </button>
+          <hr />
+          <button
+            type="button"
+            role="menuitem"
+            :disabled="!canUseEditorActions"
+            @click="pickLocalImages"
+          >
+            插入图片<kbd aria-hidden="true">Ctrl+Shift+I</kbd>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            :disabled="!canUseEditorActions"
+            @click="pasteClipboardImage"
+          >
+            粘贴图片
+          </button>
+        </ActionMenu>
+      </template>
       <ActionMenu
         label="视图"
         align="start"
@@ -1314,6 +1378,18 @@ onBeforeUnmount(() => {
           @click="toggleReference"
         >
           对照阅读<kbd aria-hidden="true">{{ referenceSplitShortcut }}</kbd>
+        </button>
+        <hr />
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          :aria-checked="immersive"
+          @click="toggleImmersive"
+        >
+          沉浸模式<kbd aria-hidden="true">F7</kbd>
+        </button>
+        <button type="button" role="menuitem" @click="choosingWidth = true">
+          正文宽度…<kbd>{{ width ? width + " px" : "铺满" }}</kbd>
         </button>
       </ActionMenu>
       <ActionMenu label="更多" icon-only :disabled="!canUseEditorActions" align="end">
@@ -1387,6 +1463,7 @@ onBeforeUnmount(() => {
             :key="documentId"
             ref="editor"
             :model-value="content"
+            :commands="windowCommands"
             :note-path="path"
             :external-document-id="documentId || null"
             :document-key="documentId"
@@ -1396,7 +1473,8 @@ onBeforeUnmount(() => {
             :track-outline="outlineOpen"
             track-paragraph-style
             :mode="mode"
-            :read-only="quitLocked || movingReading"
+            :reading="reading && !quitLocked && !movingReading"
+            :read-only="reading || quitLocked || movingReading"
             :pick-local-images="pickLocalImages"
             :insert-clipboard-image="pasteClipboardImage"
             height="100%"
@@ -1429,6 +1507,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.external-shell.immersive :is(.external-header, .external-toolbar, .external-outline) {
+  display: none;
+}
 .external-shell {
   display: flex;
   height: 100vh;
@@ -1642,8 +1723,15 @@ onBeforeUnmount(() => {
   .external-toolbar :deep(.action-menu-trigger) {
     padding-inline: 5px;
   }
+  .external-toolbar :deep(.paragraph-style) {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .external-toolbar :deep(.action-menu-trigger .menu-caret) {
+    display: none;
+  }
   .external-toolbar .external-mode button {
-    padding-inline: 6px;
+    padding-inline: 4px;
   }
 }
 

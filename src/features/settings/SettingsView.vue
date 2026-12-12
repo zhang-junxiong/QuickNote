@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from "vue";
+import { searchSettings, type SettingHit } from "./settings-search";
 import { useRoute, useRouter } from "vue-router";
 import { normalizeApiError } from "@/services/ipc";
 import { useAsyncAction } from "@/services/async-action";
@@ -11,6 +12,14 @@ import {
   type EditorChineseTypingField,
   type EditorDisplayField,
 } from "@/stores/app";
+import { useWorkspaceStore } from "@/stores/workspace";
+import { useNoteSessionStore } from "@/stores/note-session";
+import {
+  chooseResumeMode,
+  readResumeMode,
+  saveSessionTabs,
+  type ResumeMode,
+} from "@/features/notes/workspace-resume";
 import { useToastStore } from "@/stores/toast";
 import type { HealthInfo, ThemeMode } from "@/types/api";
 import EditorFormatShortcuts from "./EditorFormatShortcuts.vue";
@@ -19,6 +28,28 @@ import { WINDOW_ZOOM_DEFAULT, windowZoomLevels } from "./window-zoom";
 
 const app = useAppStore();
 const toast = useToastStore();
+const workspace = useWorkspaceStore();
+const session = useNoteSessionStore();
+const resumeMode = ref<ResumeMode>("off");
+watch(
+  () => workspace.currentWorkspaceId,
+  (id) => {
+    resumeMode.value = id ? readResumeMode(id) : "off";
+  },
+  { immediate: true },
+);
+function changeResumeMode(event: Event) {
+  const input = event.currentTarget as HTMLSelectElement;
+  const mode = input.value as ResumeMode;
+  const id = workspace.currentWorkspaceId;
+  if (!id || !chooseResumeMode(id, mode)) {
+    input.value = resumeMode.value;
+    toast.error("无法保存启动偏好");
+    return;
+  }
+  resumeMode.value = mode;
+  saveSessionTabs(id, session.savedTabEntries(id));
+}
 const { pending, run } = useAsyncAction();
 
 const health = ref<HealthInfo | null>(null);
@@ -109,7 +140,50 @@ const activeSection = computed(() => {
   if (requested === "software-update" || requested === "about") return "updates";
   return sections.some((section) => section.id === requested) ? requested : "appearance";
 });
+const filterText = ref("");
+const settingsField = ref<HTMLInputElement>();
+const matches = computed(() => searchSettings(filterText.value, !!workspace.currentWorkspaceId));
+function focusSearch(e: KeyboardEvent) {
+  if (
+    e.isComposing ||
+    e.defaultPrevented ||
+    e.key.toLowerCase() !== "f" ||
+    !(e.ctrlKey || e.metaKey) ||
+    e.shiftKey ||
+    e.altKey ||
+    document.querySelector('[role="dialog"][aria-modal="true"]')
+  )
+    return;
+  e.preventDefault();
+  settingsField.value?.select();
+}
+onMounted(() => window.addEventListener("keydown", focusSearch));
+onBeforeUnmount(() => window.removeEventListener("keydown", focusSearch));
+async function revealSetting(hit: SettingHit | undefined) {
+  if (!hit) return;
+  filterText.value = "";
+  if (hit.section === "workspace") {
+    await router.push(hit.selector);
+    return;
+  }
+  await router.replace({ query: { ...route.query, section: hit.section }, hash: "" });
+  await nextTick();
+  const group = content.value?.querySelector<HTMLElement>(hit.selector);
+  if (!group) return;
+  if (group instanceof HTMLDetailsElement) group.open = true;
+  const control = group.matches("button,select,input")
+    ? group
+    : group.querySelector<HTMLElement>("input,button,select,summary");
+  group.scrollIntoView?.({ block: "center" });
+  if (!control) group.tabIndex = -1;
+  (control ?? group).focus({ preventScroll: true });
+  (group.closest(".inline-setting") ?? group).animate?.(
+    [{ backgroundColor: "var(--color-accent-soft)" }, { backgroundColor: "transparent" }],
+    { duration: 1300 },
+  );
+}
 function selectSection(id: string) {
+  filterText.value = "";
   void router.replace({ query: { ...route.query, section: id }, hash: "" });
   if (content.value) content.value.scrollTop = 0;
 }
@@ -142,6 +216,16 @@ async function runDiagnostics() {
 
     <div class="settings-body">
       <aside class="settings-sidebar">
+        <input
+          ref="settingsField"
+          v-model="filterText"
+          type="search"
+          class="settings-search"
+          aria-label="搜索设置"
+          placeholder="搜索设置   Ctrl+F"
+          @keydown.esc="filterText = ''"
+          @keydown.enter.prevent="!$event.isComposing && revealSetting(matches[0])"
+        />
         <nav class="settings-nav" aria-label="设置分类">
           <button
             v-for="item in sections"
@@ -159,7 +243,21 @@ async function runDiagnostics() {
           </RouterLink>
         </nav>
       </aside>
-      <div ref="content" class="settings-content">
+      <div ref="content" class="settings-content" :class="{ searching: filterText.trim() }">
+        <section v-if="filterText.trim()" class="panel settings-results">
+          <h2 role="status">
+            {{ matches.length ? "找到 " + matches.length + " 项设置" : "没有匹配的设置" }}
+          </h2>
+          <button
+            v-for="hit in matches"
+            :key="hit.selector"
+            type="button"
+            @click="revealSetting(hit)"
+          >
+            <span>{{ hit.label }}</span>
+            <small>{{ sections.find((s) => s.id === hit.section)?.label ?? "工作区与数据" }}</small>
+          </button>
+        </section>
         <section v-show="activeSection === 'appearance'" id="appearance" class="panel">
           <h2>外观</h2>
           <div class="theme-options">
@@ -176,7 +274,7 @@ async function runDiagnostics() {
           </div>
           <label class="inline-setting">
             <span>编辑器字号</span>
-            <select :value="app.editorFontSize" @change="changeFontSize">
+            <select id="editor-size" :value="app.editorFontSize" @change="changeFontSize">
               <option v-for="size in fontSizes" :key="size" :value="size">{{ size }} px</option>
             </select>
           </label>
@@ -202,11 +300,22 @@ async function runDiagnostics() {
               恢复 100%
             </button>
           </div>
+          <label v-if="workspace.currentWorkspaceId" class="inline-setting">
+            <span>启动时打开</span>
+            <select id="session-resume" :value="resumeMode" @change="changeResumeMode">
+              <option value="off">不恢复笔记</option>
+              <option value="last">上次打开的笔记</option>
+              <option value="tabs">上次的全部标签和位置</option>
+            </select>
+          </label>
+          <p v-if="workspace.currentWorkspaceId" class="muted">
+            仅在本机为当前工作区记住最近一次布局，最多 48 个标签。直接打开文件时优先显示该文件。
+          </p>
         </section>
 
         <section v-show="activeSection === 'editor'" id="editor" class="panel">
           <h2>编辑器</h2>
-          <fieldset class="setting-group">
+          <fieldset id="editor-pairs" class="setting-group">
             <legend>自动配对</legend>
             <div class="editor-options">
               <label class="inline-setting">
@@ -239,6 +348,7 @@ async function runDiagnostics() {
               <label class="inline-setting">
                 <input
                   type="checkbox"
+                  id="code-numbers"
                   :checked="app.editorCodeLineNumbers"
                   :disabled="!app.initialized || app.editorDisplayBusy.editorCodeLineNumbers"
                   @change="changeEditorDisplay('editorCodeLineNumbers', $event)"
@@ -248,6 +358,7 @@ async function runDiagnostics() {
               <label class="inline-setting">
                 <input
                   type="checkbox"
+                  id="code-wrap"
                   :checked="app.editorCodeWrapLongLines"
                   :disabled="!app.initialized || app.editorDisplayBusy.editorCodeWrapLongLines"
                   @change="changeEditorDisplay('editorCodeWrapLongLines', $event)"
@@ -257,6 +368,7 @@ async function runDiagnostics() {
               <label class="inline-setting">
                 <input
                   type="checkbox"
+                  id="heading-numbers"
                   :checked="app.editorHeadingNumbering"
                   :disabled="!app.initialized || app.editorDisplayBusy.editorHeadingNumbering"
                   @change="changeEditorDisplay('editorHeadingNumbering', $event)"
@@ -270,6 +382,7 @@ async function runDiagnostics() {
             <label class="inline-setting">
               <input
                 type="checkbox"
+                id="chinese-spaces"
                 :checked="app.editorChineseTypingSpacing"
                 :disabled="!app.initialized || app.editorChineseTypingBusy"
                 aria-describedby="editor-chinese-typing-help"
@@ -280,6 +393,7 @@ async function runDiagnostics() {
             <label class="inline-setting">
               <input
                 type="checkbox"
+                id="corner-quotes"
                 :checked="app.editorChineseTypingCornerQuotes"
                 :disabled="!app.initialized || app.editorChineseTypingBusy"
                 aria-describedby="editor-chinese-typing-help"
@@ -390,6 +504,46 @@ async function runDiagnostics() {
 .settings-sidebar {
   min-height: 0;
   overflow-y: auto;
+}
+.settings-search {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0 0 10px;
+  padding: 9px 10px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+.settings-search:focus-visible {
+  outline: 1px solid var(--color-accent);
+  outline-offset: -2px;
+}
+.settings-content.searching > :not(.settings-results) {
+  display: none !important;
+}
+.settings-results button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  padding: 12px 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
+  cursor: pointer;
+}
+.settings-results button:hover,
+.settings-results button:focus-visible {
+  background: var(--color-accent-soft);
+}
+.settings-results small {
+  color: var(--color-text-muted);
 }
 .settings-nav {
   display: flex;

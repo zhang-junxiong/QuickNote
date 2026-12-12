@@ -11,6 +11,8 @@ const props = withDefaults(
     node: FolderNode;
     revealRequest: number;
     depth?: number;
+    expansion?: { all: boolean };
+    revealPath?: string;
     notesByFolder?: ReadonlyMap<string, readonly NoteSummary[]>;
   }>(),
   {
@@ -26,7 +28,7 @@ const emit = defineEmits<{
 
 const workspace = useWorkspaceStore();
 const renaming = ref(false);
-const expanded = ref(props.depth < 1);
+const expanded = ref(props.expansion?.all ?? props.depth < 1);
 
 const active = computed(
   () => workspace.viewMode === "folder" && workspace.selectedFolder === props.node.path,
@@ -36,10 +38,21 @@ const hasChildren = computed(() => props.node.children.length > 0 || notes.value
 const indent = computed(() => `${10 + props.depth * 12}px`);
 
 watch(
+  () => props.expansion,
+  (request) => {
+    if (request) expanded.value = request.all;
+  },
+);
+watch(
   [() => workspace.selectedFolder, () => workspace.selectedPath, () => props.revealRequest],
   ([folder, path]) => {
-    const prefix = `${props.node.path}/`;
-    if (folder?.startsWith(prefix) || path?.startsWith(prefix)) expanded.value = true;
+    const prefix = props.node.path + "/";
+    if (
+      folder?.startsWith(prefix) ||
+      path?.startsWith(prefix) ||
+      props.revealPath?.startsWith(prefix)
+    )
+      expanded.value = true;
   },
   { immediate: true },
 );
@@ -68,6 +81,8 @@ function select() {
       <span v-else class="chevron-placeholder" />
       <button
         class="folder-select"
+        draggable="false"
+        aria-keyshortcuts="F2 Shift+F10 Delete"
         type="button"
         :title="node.path"
         :aria-pressed="active"
@@ -106,6 +121,8 @@ function select() {
         :key="child.path"
         :node="child"
         :reveal-request="revealRequest"
+        :reveal-path="revealPath"
+        :expansion="expansion"
         :depth="depth + 1"
         :notes-by-folder="notesByFolder"
         @create-child="emit('create-child', $event)"

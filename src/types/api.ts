@@ -441,7 +441,8 @@ export interface WriteNoteInput {
   expectedWorkspaceRoot?: string | null;
 }
 
-export type SyncChangeKind = "added" | "modified" | "deleted" | "renamed" | "conflict";
+export type SyncChangeKind =
+  "added" | "modified" | "deleted" | "renamed" | "conflict" | "delete-modify";
 export type SyncDirection = "local-to-remote" | "remote-to-local" | "both";
 
 export interface RemoteInfo {
@@ -609,7 +610,23 @@ export interface TeamBinding {
   remoteUrl: string;
 }
 
+export type TeamChoice = "local" | "remote" | "both";
+export interface TeamDecisions {
+  originalRevision: string;
+  choices: { path: string; choice: TeamChoice }[];
+}
+
+export interface TeamConflict {
+  path: string;
+  localId: string | null;
+  remoteId: string | null;
+  localText: string | null;
+  remoteText: string | null;
+  protected: boolean;
+}
 export interface TeamPreview {
+  details?: TeamConflict[];
+  resolutions?: { path: string; choice: TeamChoice; copy: string | null }[];
   revision: string;
   localChanges: SyncChange[];
   remoteChanges: SyncChange[];
