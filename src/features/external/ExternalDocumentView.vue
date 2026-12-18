@@ -90,6 +90,8 @@ const content = ref("");
 const revision = ref("");
 const loading = ref(true);
 const saveResult = shallowRef<Promise<boolean> | null>(null);
+const savingMarkdownCopy = ref(false);
+const saveFailure = ref("");
 const saving = computed(() => saveResult.value !== null);
 const mode = ref<EditorRenderMode>("inline");
 const reading = ref(true);
@@ -177,6 +179,7 @@ const canOpenDocumentDialog = computed(
     !!name.value &&
     !loading.value &&
     !saving.value &&
+    !savingMarkdownCopy.value &&
     !choosingImport.value &&
     !importing.value &&
     !importPreview.value &&
@@ -556,6 +559,9 @@ function onKeydown(event: KeyboardEvent) {
     if (event.shiftKey && key === "e") {
       event.preventDefault();
       if (!event.repeat) openDocumentExport("repeat");
+    } else if (event.shiftKey && key === "s") {
+      event.preventDefault();
+      if (!event.repeat) void saveMarkdownCopy();
     } else if (!event.shiftKey && key === "s") {
       event.preventDefault();
       if (!event.repeat) void save();
@@ -607,6 +613,7 @@ function editorMenuOpen() {
 }
 
 const windowCommands = [
+  { id: "external.saveCopy", label: "另存为 Markdown 副本", run: () => void saveMarkdownCopy() },
   { id: "external.export", label: "导出当前文档", run: () => openDocumentExport() },
   { id: "external.print", label: "打印当前文档", run: () => openDocumentExport("print") },
   { id: "external.reading", label: "切换阅读与编辑", run: () => setMode("inline", !reading.value) },
@@ -841,7 +848,31 @@ const saves = new SerialSaveQueue<{ id: string; text: string }>(async ({ id, tex
   persisted.value = document.content;
 });
 
+async function saveMarkdownCopy() {
+  if (!canUseEditorActions.value || editor.value?.hasEditingOverlay) return;
+  const markdown = flushActiveTableEdit() ? editor.value?.captureMarkdown() : null;
+  if (markdown == null) {
+    toast.info("请完成当前输入后再另存");
+    return;
+  }
+  const buffer = content.value;
+  savingMarkdownCopy.value = true;
+  try {
+    const output = await invokeCommand<string | null>("document_save_markdown_copy", {
+      title: name.value.replace(/\.(?:markdown|md)$/i, ""),
+      markdown: buffer.replace(/\r\n?/g, "\n") === markdown ? buffer : markdown,
+    });
+    if (output) toast.success(`已另存为 ${output}，原文件未修改`);
+  } catch (error) {
+    toast.error(`另存失败：${normalizeApiError(error).message}`);
+  } finally {
+    savingMarkdownCopy.value = false;
+    if (!disposed && !quitLocked.value) editor.value?.focus();
+  }
+}
+
 async function save(): Promise<boolean> {
+  if (savingMarkdownCopy.value) return false;
   if (reading.value && !dirty.value && !saving.value) return true;
   if (!documentId.value || pickingImage.value) return false;
   if (flushActiveTableEdit() === false) {
@@ -855,6 +886,7 @@ async function save(): Promise<boolean> {
 async function finishSave(writes: Promise<boolean>): Promise<boolean> {
   try {
     await writes;
+    saveFailure.value = "";
     if (flushActiveTableEdit() !== false && !dirty.value) {
       toast.success("外部文件已保存");
       return true;
@@ -862,7 +894,9 @@ async function finishSave(writes: Promise<boolean>): Promise<boolean> {
     toast.info("保存期间内容发生变化，仍有未保存内容，请再次保存");
     return false;
   } catch (error) {
-    toast.error(`保存失败：${normalizeApiError(error).message}`);
+    const failure = normalizeApiError(error);
+    saveFailure.value = `${failure.message}（${failure.code}）`;
+    toast.error(`保存失败：${saveFailure.value}`);
     return false;
   } finally {
     saveResult.value = null;
@@ -987,6 +1021,7 @@ onMounted(async () => {
       if (
         quitLocked.value ||
         saving.value ||
+        savingMarkdownCopy.value ||
         exportSnapshot.value ||
         pickingImage.value ||
         importing.value
@@ -1021,6 +1056,7 @@ onMounted(async () => {
     unlistenQuit = await listenForWindowQuit(async () => {
       if (
         saving.value ||
+        savingMarkdownCopy.value ||
         importing.value ||
         closing.value ||
         exportSnapshot.value ||
@@ -1124,6 +1160,18 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </header>
+
+    <div v-if="saveFailure" class="external-save-error" role="alert">
+      <div>保存失败，当前编辑内容已保留：{{ saveFailure }}</div>
+      <button
+        class="btn btn-primary"
+        type="button"
+        :disabled="!canUseEditorActions"
+        @click="saveMarkdownCopy"
+      >
+        另存为…
+      </button>
+    </div>
 
     <BaseDialog
       v-if="choosingImport"
@@ -1393,6 +1441,9 @@ onBeforeUnmount(() => {
         </button>
       </ActionMenu>
       <ActionMenu label="更多" icon-only :disabled="!canUseEditorActions" align="end">
+        <button type="button" role="menuitem" @click="saveMarkdownCopy">
+          另存为…<kbd aria-hidden="true">Ctrl+Shift+S</kbd>
+        </button>
         <button
           type="button"
           role="menuitem"
@@ -1507,6 +1558,17 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.external-save-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  color: var(--color-danger);
+  border-bottom: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+
 .external-shell.immersive :is(.external-header, .external-toolbar, .external-outline) {
   display: none;
 }

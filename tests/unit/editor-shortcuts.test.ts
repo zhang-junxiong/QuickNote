@@ -1562,6 +1562,81 @@ describe("Markdown 编辑快捷键", () => {
     expect(adapter.getValue()).toBe(nested);
   });
 
+  it.each(["inline", "source"] as const)("%s indents a new Chinese-numbered item", (mode) => {
+    const { adapter, view } = open("", mode);
+    adapter.insertText("1、事项");
+    expect(press(view, "Enter", false, false)).toBe(true);
+    expect(adapter.getValue()).toBe("1、事项\n2、");
+    expect(press(view, "Tab", false, false)).toBe(true);
+    expect(adapter.getValue()).toBe("1、事项\n  1、");
+    adapter.undo();
+    expect(adapter.getValue()).toBe("1、事项\n2、");
+    press(view, "Tab", false, false);
+    adapter.insertText("子项");
+    press(view, "Enter", false, false);
+    expect(adapter.getValue()).toBe("1、事项\n  1、子项\n  2、");
+    press(view, "Tab", true, false);
+    expect(adapter.getValue()).toBe("1、事项\n  1、子项\n2、");
+  });
+
+  it.each(["1. 事项", "1、事项"])("converts only the generated second item of %s", (first) => {
+    const { adapter, view } = open("", "inline");
+    adapter.insertText(first);
+    expect(press(view, "Enter", false, false)).toBe(true);
+    const before = adapter.getValue();
+    expect(adapter.runCommand("bulletList")).toBe(true);
+    expect(adapter.getValue()).toBe(first + "\n\n- ");
+    expect(adapter.getSelection()?.from).toBe(adapter.getValue().length);
+    expect(ensureSyntaxTree(view.state, view.state.doc.length, 100)?.topNode.lastChild?.name).toBe(
+      "BulletList",
+    );
+    adapter.undo();
+    expect(adapter.getValue()).toBe(before);
+    adapter.insertText("第二项");
+    expect(adapter.runCommand("bulletList")).toBe(true);
+    expect(adapter.getValue()).toBe(first + "\n- 第二项");
+  });
+  it.each(["inline", "source"] as const)("%s 退出中文子编号时只顺延冲突的同级后项", (mode) => {
+    const original =
+      "01、父项\n  01、子项\n  02、\n02、后项\n  01、后项的子项\n03、第三项\n08、跳号";
+    const { adapter, view } = open(original, mode);
+    adapter.setSelection(original.indexOf("  02、") + "  02、".length);
+    expect(press(view, "Tab", true, false)).toBe(true);
+    const expected = "01、父项\n  01、子项\n02、\n03、后项\n  01、后项的子项\n04、第三项\n08、跳号";
+    expect(adapter.getValue()).toBe(expected);
+    expect(adapter.getSelection()?.from).toBe(expected.indexOf("\n03、后项"));
+    adapter.undo();
+    expect(adapter.getValue()).toBe(original);
+    adapter.redo();
+    expect(adapter.getValue()).toBe(expected);
+  });
+
+  it("退出中间的空中文子项时，后面的子项仍属于原父项", () => {
+    const original = "1、父项\n  1、前子项\n  2、\n  3、后子项\n2、后父项";
+    const { adapter, view } = open(original);
+    adapter.setSelection(original.indexOf("  2、") + "  2、".length);
+    expect(press(view, "Tab", true, false)).toBe(true);
+    const expected = "1、父项\n  1、前子项\n  3、后子项\n2、\n3、后父项";
+    expect(adapter.getValue()).toBe(expected);
+    expect(adapter.getSelection()?.from).toBe(expected.indexOf("\n3、后父项"));
+    adapter.undo();
+    expect(adapter.getValue()).toBe(original);
+  });
+
+  it.each(["2、改无序", "2、"])("中文中间项 %s 改成无序时不会吞掉后项", (selected) => {
+    const original = "1、保留\n" + selected + "\n3、下一项";
+    const { adapter } = open(original);
+    adapter.setSelection(original.indexOf(selected) + selected.length);
+    expect(adapter.runCommand("bulletList")).toBe(true);
+    const expected =
+      selected === "2、" ? "1、保留\n\n- \n\n3、下一项" : "1、保留\n- 改无序\n\n3、下一项";
+    expect(adapter.getValue()).toBe(expected);
+    adapter.undo();
+    expect(adapter.getValue()).toBe(original);
+    adapter.redo();
+    expect(adapter.getValue()).toBe(expected);
+  });
+
   it("多位编号的列表按上一项的正文列缩进，回车继续子列表编号", () => {
     const { adapter, view } = open("10. 第一项", "source");
     adapter.setSelection(adapter.getValue().length);

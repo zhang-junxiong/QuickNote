@@ -2,6 +2,7 @@ import { createPinia } from "pinia";
 import { createApp, defineComponent, h, nextTick } from "vue";
 import { expect, it, vi } from "vitest";
 import ExternalDocumentView from "@/features/external/ExternalDocumentView.vue";
+import * as ipc from "@/services/ipc";
 import { externalService } from "@/services/open-files.service";
 import { workspaceService } from "@/services/workspace.service";
 import { useToastStore } from "@/stores/toast";
@@ -24,6 +25,66 @@ vi.mock("@/features/editor/MarkdownEditor.vue", () => ({
     },
   }),
 }));
+
+it("外部文档保存失败后可安全另存当前缓冲；取消不改原文或保存状态", async () => {
+  const original: ExternalDocument = {
+    id: "sample",
+    path: "sample.md",
+    name: "sample.md",
+    content: "磁盘原文\r\n",
+    revision: "r0",
+    modifiedAt: null,
+  };
+  vi.spyOn(workspaceService, "list").mockResolvedValue([]);
+  vi.spyOn(externalService, "read").mockResolvedValue(original);
+  vi.spyOn(externalService, "close").mockResolvedValue(undefined);
+  vi.spyOn(externalService, "takeReadingActions").mockResolvedValue([]);
+  vi.spyOn(externalService, "takeAnchor").mockResolvedValue(null);
+  const write = vi.spyOn(externalService, "write").mockRejectedValue(new Error("原路径不可写"));
+  const realInvoke = ipc.invokeCommand;
+  const copy = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce("D:/temp/copy.md");
+  vi.spyOn(ipc, "invokeCommand").mockImplementation((command, args) =>
+    command === "document_save_markdown_copy" ? copy(args) : realInvoke(command, args),
+  );
+  const host = document.body.appendChild(document.createElement("div"));
+  const app = createApp(ExternalDocumentView).use(createPinia());
+  app.mount(host);
+  try {
+    await vi.waitFor(() => expect(host.querySelector("textarea")).not.toBeNull());
+    host.querySelector<HTMLButtonElement>(".external-mode button[title^=行内]")!.click();
+    await nextTick();
+    const input = host.querySelector("textarea")!;
+    input.value = "仍未保存的正文\n";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    const shortcut = (shiftKey: boolean) =>
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "s", ctrlKey: true, shiftKey, cancelable: true }),
+      );
+    shortcut(false);
+    await vi.waitFor(() =>
+      expect(host.querySelector(".external-save-error")?.textContent).toContain("原路径不可写"),
+    );
+
+    host.querySelector<HTMLButtonElement>(".external-save-error button")!.click();
+    await vi.waitFor(() => expect(copy).toHaveBeenCalledTimes(1));
+    expect(useToastStore().items.some(({ message }) => message.includes("已另存为"))).toBe(false);
+    expect(host.querySelector(".external-state")?.textContent).toBe("未保存");
+
+    shortcut(true);
+    await vi.waitFor(() => expect(copy).toHaveBeenCalledTimes(2));
+    expect(copy).toHaveBeenLastCalledWith({ title: "sample", markdown: "仍未保存的正文\n" });
+    expect(useToastStore().items.some(({ message }) => message.includes("D:/temp/copy.md"))).toBe(
+      true,
+    );
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("textarea")?.value).toBe("仍未保存的正文\n");
+    expect(host.querySelector(".external-state")?.textContent).toBe("未保存");
+  } finally {
+    app.unmount();
+    host.remove();
+  }
+});
 
 it.each(["恢复原文", "继续编辑", "首次失败重试"])(
   "首次保存尚未返回时再次手动保存（%s）",

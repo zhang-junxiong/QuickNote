@@ -1,6 +1,6 @@
 [package]
 name = "quicknote"
-version = "0.1.33"
+version = "0.1.34"
 description = "QuickNote — 本地优先的 Windows Markdown 笔记应用"
 authors = ["QuickNote"]
 edition = "2021"
@@ -46,7 +46,7 @@ base64 = "0.23"
 
 [target.'cfg(windows)'.dependencies]
 # Use the existing windows-rs version for the Shell recycle-only handoff.
-windows = { version = "0.62.2", features = ["Win32_System_Com","Win32_UI_Shell"] }
+windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell"] }
 clipboard-win = "5"
 windows-sys = { version = "0.61.2", features = [
   "Win32_Storage_FileSystem",

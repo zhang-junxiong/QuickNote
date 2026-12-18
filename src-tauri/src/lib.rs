@@ -266,6 +266,7 @@ pub fn run() {
             commands::cloud::cloud_unbind_workspace,
             commands::config::config_get,
             commands::config::config_update,
+            commands::document_export::document_save_markdown_copy,
             commands::document_export::document_export_html,
             commands::document_export::document_export_docx,
             commands::document_export::document_export_image,

@@ -1,6 +1,6 @@
 import { isolateHistory } from "@codemirror/commands";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { EditorSelection } from "@codemirror/state";
+import { EditorSelection, type ChangeSpec } from "@codemirror/state";
 import { EditorView, type Command, type KeyBinding } from "@codemirror/view";
 import { handwrittenTableWidth, serializeRow } from "./table-model";
 import { focusInsertedTable } from "./table-widget";
@@ -186,6 +186,116 @@ export function continueChineseNumberOnEnter(view: EditorView, event: KeyboardEv
     scrollIntoView: true,
   });
   return true;
+}
+
+/** Indent or lift a newly continued Chinese number without changing its Markdown spelling. */
+export function indentEmptyChineseNumber(view: EditorView, event: KeyboardEvent): boolean {
+  if (
+    event.key !== "Tab" ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.target !== view.contentDOM
+  )
+    return false;
+
+  const { state } = view;
+  const { main, ranges } = state.selection;
+  if (ranges.length !== 1 || !main.empty) return false;
+  const line = state.doc.lineAt(main.head);
+  const marker = /^( *)(\d+)、([ \t]*)$/.exec(line.text);
+  if (!marker || main.head < line.from + marker[1]!.length + marker[2]!.length + 1) return false;
+  if (
+    state.readOnly ||
+    !state.facet(EditorView.editable) ||
+    view.compositionStarted ||
+    event.isComposing ||
+    event.keyCode === 229
+  )
+    return true;
+
+  const tree = ensureSyntaxTree(state, line.to, 40);
+  if (!tree) return true;
+  let node = tree.resolveInner(line.from + marker[1]!.length, 1);
+  while (node.parent && node.name !== "Paragraph") node = node.parent;
+  if (node.name !== "Paragraph") return false;
+
+  const column = marker[1]!.length;
+  const parse = /^( *)(\d+)、(.*)$/;
+  const following =
+    line.number < state.doc.lines && parse.exec(state.doc.line(line.number + 1).text);
+  if (following && following[1]!.length > column) return true;
+
+  let previousChild: string | undefined;
+  for (let number = line.number - 1; number > 0; number--) {
+    const previous = parse.exec(state.doc.line(number).text);
+    if (!previous) break;
+    const previousColumn = previous[1]!.length;
+    if (event.shiftKey ? previousColumn >= column : previousColumn > column) {
+      if (!event.shiftKey && previousColumn === column + 2) previousChild ??= previous[2]!;
+      continue;
+    }
+    if (!previous[3]!.trim() || (!event.shiftKey && previousColumn !== column)) break;
+    const ordinal = event.shiftKey ? previous[2]! : previousChild;
+    const next =
+      ordinal === undefined ? "1" : (BigInt(ordinal) + 1n).toString().padStart(ordinal.length, "0");
+    const targetColumn = event.shiftKey ? previousColumn : column + 2;
+    const insert = " ".repeat(targetColumn) + next + "、" + marker[3]!;
+    let destination = line;
+    if (event.shiftKey) {
+      // Put the new parent-level item after the old parent's remaining
+      // children, so lifting a blank item doesn't give it new children.
+      for (let index = line.number + 1; index <= state.doc.lines; index++) {
+        const sibling = state.doc.line(index);
+        if (!sibling.text.trim()) break;
+        const entry = parse.exec(sibling.text);
+        if (!entry) {
+          // If a following child has continuation text, don't split its block.
+          if (destination !== line || /^ +/.test(sibling.text)) return true;
+          break;
+        }
+        if (entry[1]!.length <= targetColumn) break;
+        destination = sibling;
+      }
+    }
+    const changes: ChangeSpec[] =
+      destination === line
+        ? [{ from: line.from, to: line.to, insert }]
+        : [
+            { from: line.from, to: line.to + 1 },
+            { from: destination.to, insert: "\n" + insert },
+          ];
+    if (event.shiftKey) {
+      // Shift only the colliding sequential siblings; keep deliberate gaps,
+      // descendant numbers and the text of all following items unchanged.
+      let occupied = BigInt(next);
+      for (let index = destination.number + 1; index <= state.doc.lines; index++) {
+        const sibling = state.doc.line(index);
+        const entry = parse.exec(sibling.text);
+        if (!entry || entry[1]!.length < targetColumn) break;
+        if (entry[1]!.length > targetColumn) continue;
+        const digits = entry[2]!;
+        if (BigInt(digits) !== occupied) break;
+        occupied += 1n;
+        const from = sibling.from + targetColumn;
+        changes.push({
+          from,
+          to: from + digits.length,
+          insert: occupied.toString().padStart(digits.length, "0"),
+        });
+      }
+    }
+    const changeSet = state.changes(changes);
+    view.dispatch({
+      changes: changeSet,
+      selection: EditorSelection.cursor(changeSet.mapPos(destination.to, 1)),
+      annotations: isolateHistory.of("full"),
+      scrollIntoView: true,
+      userEvent: "input.format",
+    });
+    return true;
+  }
+  return false;
 }
 
 export const inlineParagraphKeys: readonly KeyBinding[] = [

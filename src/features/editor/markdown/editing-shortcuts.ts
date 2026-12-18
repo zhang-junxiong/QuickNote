@@ -365,7 +365,17 @@ export function listStyleChanges(state: EditorState, ordered: boolean): ChangeSp
       .map((range) => state.doc.lineAt(range.from).number),
   );
   const entries = selectedLineNumbers(state)
-    .map((number) => getListLine(state, number))
+    .map((number) => {
+      const entry = getListLine(state, number);
+      // Chinese enumeration is plain Markdown text, not a native ListMark.
+      // For an explicit switch to bullets, replace its prefix instead of stacking markers.
+      const chinese = !ordered && !entry.marker && cursorLines.has(number)
+        ? /^\d+、[ \t]*/.exec(entry.line.text.slice(entry.indent.length))?.[0]
+        : undefined;
+      return chinese
+        ? { ...entry, marker: chinese.trimEnd(), bodyStart: entry.range.from + chinese.length }
+        : entry;
+    })
     .filter(
       ({ line, range, item, marker }) =>
         (line.text.trim() || cursorLines.has(line.number)) &&
@@ -377,6 +387,7 @@ export function listStyleChanges(state: EditorState, ordered: boolean): ChangeSp
   if (remove) return removeListMarkers(state, entries);
   const changes: ChangeSpec[] = [];
   const indentShifts = new Map<number, number>();
+  const entryLines = new Set(entries.map(({ line }) => line.number));
   const numbering = new Map<number, { next: number; delimiter: string }>();
   let previous = 0;
   for (const { line, indent, range, item, marker, bodyStart } of entries) {
@@ -424,7 +435,33 @@ export function listStyleChanges(state: EditorState, ordered: boolean): ChangeSp
         }
       }
     }
+    // An empty bullet cannot interrupt the paragraph of the preceding item.
+    // Separate it when converting just this marker, before the user types its body.
+    if (
+      !ordered &&
+      marker &&
+      bodyStart === line.to &&
+      !hasChildren &&
+      line.number > 1 &&
+      !entryLines.has(line.number - 1) &&
+      state.doc.line(line.number - 1).text.trim()
+    ) {
+      changes.push({ from: line.from, insert: "\n" });
+    }
     changes.push({ from: range.from, to: bodyStart, insert: prefix });
+    if (!ordered && marker.endsWith("、")) {
+      // Chinese numbers are plain text in CommonMark. Without a separator,
+      // the first following plain item becomes a lazy continuation of the bullet.
+      for (let number = line.number + 1; number <= state.doc.lines; number++) {
+        const following = state.doc.line(number);
+        const chinese = /^([ \t]*)\d+、/.exec(following.text);
+        if (!chinese || entryLines.has(number)) break;
+        if (countColumn(chinese[1]!, markdownTabSize) > countColumn(indent, markdownTabSize))
+          continue;
+        changes.push({ from: following.from, insert: "\n" });
+        break;
+      }
+    }
   }
   for (const [number, width] of indentShifts) {
     changes.push({ from: state.doc.line(number).from, insert: " ".repeat(width) });

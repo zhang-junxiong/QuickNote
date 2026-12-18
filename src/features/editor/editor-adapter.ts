@@ -147,6 +147,7 @@ import { structuralEditorShortcut } from "./markdown/structural-shortcuts";
 import { styleDeletionChanges, styleDeletionScopeAt, styleScopeAt } from "./markdown/style-scope";
 import {
   continueChineseNumberOnEnter,
+  indentEmptyChineseNumber,
   inlineParagraphKeys,
   sourceListParagraphBreak,
 } from "./markdown/paragraph-break";
@@ -614,6 +615,7 @@ export function createEditorExtensions(options: EditorStateOptions = {}): Extens
     Prec.highest(
       keymap.of([
         { any: continueChineseNumberOnEnter },
+        { any: indentEmptyChineseNumber },
         { key: "Enter", run: continueOrderedTask },
         { any: exitEmptyListOnEnter },
       ]),

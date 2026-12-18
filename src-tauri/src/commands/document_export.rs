@@ -1,5 +1,5 @@
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -7,6 +7,7 @@ use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::notes::ensure_expected_root;
+use crate::domain::dto::MAX_NOTE_BYTES;
 use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::atomic::write_atomic;
 use crate::filesystem::paths::{display_path, validate_relative, WorkspaceRoot};
@@ -158,6 +159,66 @@ pub(crate) fn validate_export_destination(
     }
 }
 
+// A rescue copy never replaces an existing file, even if it appears after the dialog.
+fn persist_markdown_copy(path: &Path, markdown: &str) -> Result<String, AppError> {
+    let output = validate_export_destination(path, "md")?;
+    let directory = output
+        .parent()
+        .ok_or_else(|| AppError::invalid_argument("另存位置缺少父目录"))?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".quicknote-tmp-")
+        .tempfile_in(directory)?;
+    temp.write_all(markdown.as_bytes())?;
+    temp.as_file().sync_all()?;
+    temp.persist_noclobber(&output).map_err(|failure| {
+        if failure.error.kind() == io::ErrorKind::AlreadyExists {
+            AppError::new(
+                ErrorCode::NoteAlreadyExists,
+                "目标文件已存在，请换一个文件名",
+            )
+        } else {
+            AppError::from(failure.error)
+        }
+    })?;
+    Ok(display_path(&output))
+}
+
+#[tauri::command]
+pub async fn document_save_markdown_copy(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    title: String,
+    markdown: String,
+) -> Result<Option<String>, AppError> {
+    if (window.label() != "main" && !window.label().starts_with("external-"))
+        || state.quit.is_active()
+    {
+        return Err(AppError::invalid_argument("请在打开笔记的窗口中另存为"));
+    }
+    if markdown.len() as u64 > MAX_NOTE_BYTES {
+        return Err(AppError::invalid_argument("笔记内容超过 8MB，无法另存"));
+    }
+    run_blocking("document_save_markdown_copy", move || {
+        let Some(path) = app
+            .dialog()
+            .file()
+            .set_title("另存为 Markdown 副本（仅正文，不复制附件）")
+            .set_file_name(export_filename(&format!("{title} - 副本"), "md"))
+            .add_filter("Markdown", &["md"])
+            .set_parent(&window)
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = path
+            .into_path()
+            .map_err(|_| AppError::invalid_argument("请选择本地 Markdown 文件位置"))?;
+        persist_markdown_copy(&path, &markdown).map(Some)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn document_export_html(
     app: AppHandle,
@@ -251,6 +312,24 @@ mod tests {
             linked: false,
             pending_anchor: None,
         }
+    }
+
+    #[test]
+    fn markdown_rescue_copy_keeps_source_and_refuses_existing_destination() {
+        let folder = tempfile::tempdir().unwrap();
+        let original = folder.path().join("原笔记.md");
+        let target = folder.path().join("救援副本");
+        fs::write(&original, "原文").unwrap();
+        let draft = "# 未保存正文\r\n\r\n- 第二行\r\n";
+        persist_markdown_copy(&target, draft).unwrap();
+        let copy = target.with_extension("md");
+        assert_eq!(fs::read(&copy).unwrap(), draft.as_bytes());
+        assert!(persist_markdown_copy(&original, "不能覆盖原件").is_err());
+        assert!(persist_markdown_copy(&copy, "不能覆盖副本").is_err());
+        assert!(persist_markdown_copy(&target.with_extension("txt"), draft).is_err());
+        assert_eq!(fs::read_to_string(&original).unwrap(), "原文");
+        assert_eq!(fs::read(&copy).unwrap(), draft.as_bytes());
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
     }
 
     #[test]

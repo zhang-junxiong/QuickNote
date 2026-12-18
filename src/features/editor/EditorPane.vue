@@ -17,7 +17,7 @@ import {
   type DocumentOutputAction,
 } from "@/features/export/print-shortcut";
 import type { OutlineSectionMove } from "@/features/notes/outline-section-move";
-import { ApiError, normalizeApiError } from "@/services/ipc";
+import { ApiError, invokeCommand, normalizeApiError } from "@/services/ipc";
 import {
   noteService,
   type LinkTargetPreview,
@@ -156,6 +156,7 @@ const exportSnapshot = shallowRef<{
 const saveAsSnapshot = shallowRef<{ source: DuplicateNoteSource; markdown: string } | null>(null);
 const saveAsError = ref("");
 const savingDuplicate = ref(false);
+const savingMarkdownCopy = ref(false);
 interface LinkReadingOrigin {
   origin: NoteNavigationLocation;
   originEditor: InstanceType<typeof MarkdownEditor> | null;
@@ -1314,8 +1315,32 @@ async function confirmSaveAs(folder: string, name: string) {
   }
 }
 
+async function rescueMarkdownCopy() {
+  if (savingMarkdownCopy.value || session.exitLocked || !session.path || !commitTableInput())
+    return;
+  const markdown = editor.value?.captureMarkdown();
+  if (markdown == null) {
+    toast.info("请完成当前输入后再另存");
+    return;
+  }
+  const buffer = session.content;
+  savingMarkdownCopy.value = true;
+  try {
+    const output = await invokeCommand<string | null>("document_save_markdown_copy", {
+      title: title.value,
+      markdown: buffer.replace(/\r\n?/g, "\n") === markdown ? buffer : markdown,
+    });
+    if (output) toast.success(`已另存为 ${output}，原文件未修改`);
+  } catch (error) {
+    toast.error(`另存失败：${normalizeApiError(error).message}`);
+  } finally {
+    savingMarkdownCopy.value = false;
+    if (!session.exitLocked) void focus();
+  }
+}
+
 async function saveNow() {
-  if (session.exitLocked || !commitTableInput()) return;
+  if (session.exitLocked || savingMarkdownCopy.value || !commitTableInput()) return;
   const saved = await session.flush();
   if (saved) {
     toast.success("已保存到 Markdown 文件");
@@ -1886,7 +1911,17 @@ onBeforeUnmount(() => {
         <span>{{ session.saveError.message }}（{{ session.saveError.code }}）</span>
       </div>
       <div class="banner-actions">
-        <button class="btn" type="button" @click="saveNow">重试保存</button>
+        <button class="btn" type="button" :disabled="savingMarkdownCopy" @click="saveNow">
+          重试保存
+        </button>
+        <button
+          class="btn btn-primary"
+          type="button"
+          :disabled="savingMarkdownCopy"
+          @click="rescueMarkdownCopy"
+        >
+          另存为…
+        </button>
       </div>
     </div>
 
