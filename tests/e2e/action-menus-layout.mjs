@@ -31,7 +31,7 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
  switch(command){
  case 'plugin:event|listen':return 1;
  case 'plugin:event|unlisten':case 'note_mark_opened':case 'recovery_get':return null;
- case 'sync_local_overview':return {kind:'unbound',lastSuccess:null,failed:false};
+ case 'sync_local_overview':return innerWidth===390?{kind:'whole',lastSuccess:null,failed:true}:{kind:'unbound',lastSuccess:null,failed:false};
  case 'workspace_get_status':return active;
  case 'workspace_list':return [active];
  case 'workspace_scan':return {root:active.root,entries:['工作','阅读'].map(relativePath=>({relativePath,name:relativePath,isDir:true,size:0,modifiedAt:null})),warnings:[],truncated:false};
@@ -124,6 +124,46 @@ async function check(page, width, height) {
   await page.evaluate(() => document.fonts.ready);
   await page.mouse.move(2, 2);
   await page.waitForFunction(() => !!document.querySelector(".statusbar"));
+  // Measure rendered colors, including the dark theme applied after mount.
+  for (const selector of [".create-note", ".mode-switch .active"]) {
+    const ratio = await page.locator(selector).evaluate(async (node) => {
+      await Promise.all(node.getAnimations().map((animation) => animation.finished));
+      const luminance = (rgb) => {
+        const [r, g, b] = rgb.match(/[\d.]+/g).map((part) => {
+          const v = Number(part) / 255;
+          return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const style = getComputedStyle(node);
+      const a = luminance(style.color);
+      const b = luminance(style.backgroundColor);
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    });
+    assert.ok(ratio >= 4.5, selector + " contrast: " + ratio);
+  }
+  if (width > 700) {
+    const folder = sidebar.locator(".folder-tools .sidebar-section-title");
+    assert.ok(await folder.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    for (const label of await folder.locator(":scope > span, .open-folder span").all()) {
+      assert.ok(
+        await label.evaluate(
+          (el) => el.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight)),
+        ),
+      );
+    }
+  } else {
+    for (const w of [320, 401, 540, 541, 700, width]) {
+      await page.setViewportSize({ width: w, height });
+      const status = page.locator(".statusbar");
+      assert.match(await status.innerText(), /已保存到本机/);
+      assert.match(await status.innerText(), /上次同步失败/);
+      assert.ok(
+        await status.evaluate((el) => el.scrollWidth <= el.clientWidth),
+        "status overflow at " + w,
+      );
+    }
+  }
   const geometry = await page.evaluate(() => {
     const rect = (name) => document.querySelector(name).getBoundingClientRect();
     const toolbar = rect(".editor-toolbar"),
@@ -153,6 +193,40 @@ async function check(page, width, height) {
   );
   await closed(page);
   await shot("normal");
+  const typography = await page.evaluate(() => {
+    const style = (selector) => getComputedStyle(document.querySelector(selector));
+    const title = style(".cm-content > .cm-md-h1");
+    return {
+      top: parseFloat(title.paddingTop),
+      h1: parseFloat(title.fontSize),
+      h2: parseFloat(style(".cm-md-h2").fontSize),
+      text: parseFloat(style(".cm-content").fontSize),
+      motion: parseFloat(style(".doc-tab-close").transitionDuration),
+    };
+  });
+  assert.ok(typography.h1 > typography.h2 && typography.h2 > typography.text);
+  assert.ok(typography.top <= 2, "title should not duplicate the page top inset");
+  assert.equal(typography.motion === 0, width === 390);
+  const marker = page.locator(".cm-md-list-marker").filter({ hasText: "1." }).first();
+  assert.ok(
+    await marker.evaluate((el) => {
+      const theme = getComputedStyle(document.documentElement);
+      const swatch = document.createElement("span");
+      swatch.style.color = theme.getPropertyValue("--color-text-muted");
+      document.body.appendChild(swatch);
+      const expected = getComputedStyle(swatch).color;
+      swatch.remove();
+      return getComputedStyle(el.querySelector("span") ?? el).color === expected;
+    }),
+    "ordered marker must not inherit a light-only syntax color",
+  );
+  const mode = (name) => bar.getByRole("button", { name, exact: true });
+  await mode("源码").click();
+  await page.locator(".cm-line").filter({ hasText: "# 产品设计周记" }).waitFor();
+  assert.equal(await page.locator(".cm-md-h1").count(), 0);
+  await mode("行内").click();
+  await page.locator(".cm-md-h1").waitFor();
+  assert.equal(await page.evaluate(() => qa.session.content === qa.body), true);
 
   // Opening a second menu dismisses the previous one. No invisible role=menu
   // may linger, as that blocks the editor's normal keyboard handlers.
@@ -276,7 +350,38 @@ async function check(page, width, height) {
   await pane("正文");
   await body.focus();
   await page.keyboard.press("Control+p");
-  await page.getByRole("combobox", { name: "按文件名或路径查找笔记" }).waitFor();
+  const quick = page.getByRole("combobox", { name: "按文件名或路径查找笔记" });
+  await quick.waitFor();
+  const results = page.locator("#quick-open-results");
+  assert.deepEqual(await results.locator(".result-group").allInnerTexts(), [
+    "最近打开",
+    "其他笔记",
+  ]);
+  await page.locator("#quick-open-preview p[aria-busy=false]").waitFor();
+  await shot("quick-open");
+  for (let i = 0; i < 3; i++) await quick.press("ArrowDown");
+  assert.equal(await quick.getAttribute("aria-activedescendant"), "quick-open-option-3");
+  assert.equal(
+    await results.locator('[aria-selected="true"]').getAttribute("id"),
+    "quick-open-option-3",
+  );
+  await quick.fill(">新建");
+  const command = results.getByRole("option").filter({ hasText: "新建笔记" });
+  assert.equal(await command.locator("kbd").innerText(), "Ctrl+N");
+  assert.equal(await results.locator(".result-group").count(), 0);
+  assert.equal(await results.getAttribute("aria-label"), "快捷命令");
+  assert.ok(
+    await command.evaluate((row) => {
+      const key = row.querySelector("kbd").getBoundingClientRect();
+      const bounds = row.getBoundingClientRect();
+      return (
+        key.left >= row.querySelector("strong").getBoundingClientRect().right &&
+        bounds.right - key.right < 16 &&
+        row.scrollWidth <= row.clientWidth
+      );
+    }),
+  );
+  await shot("quick-commands");
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => !document.querySelector('[role="dialog"][aria-modal="true"]'));
   assert.equal(await page.evaluate(() => window.qa.session.content === window.qa.body), true);
@@ -307,6 +412,7 @@ try {
     const page = await browser.newPage({
       viewport: { width, height },
       timezoneId: "Asia/Shanghai",
+      reducedMotion: width === 390 ? "reduce" : "no-preference",
     });
     page.setDefaultTimeout(8000);
     const errors = [];

@@ -56,6 +56,17 @@ await desktop(
     await content.focus();
     await page.keyboard.press("Control+End");
     await page.keyboard.insertText("保留输入");
+    await page.waitForFunction(() =>
+      document.querySelector(".cm-content").innerText.includes("保留输入"),
+    );
+    await page.keyboard.press("Control+z");
+    await page.waitForFunction(
+      () => !document.querySelector(".cm-content").innerText.includes("保留输入"),
+    );
+    await page.keyboard.press("Control+y");
+    await page.waitForFunction(() =>
+      document.querySelector(".cm-content").innerText.includes("保留输入"),
+    );
     await button("阅读").click();
     assert.equal(await content.getAttribute("contenteditable"), "false");
     assert.equal(await button("插入").count(), 0);

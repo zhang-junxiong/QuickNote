@@ -1,0 +1,78 @@
+/* Shared by quick open and the editor command palette. */
+.palette-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  color: var(--color-text-muted);
+}
+
+.palette-field > svg {
+  position: absolute;
+  left: 11px;
+  pointer-events: none;
+}
+
+.palette-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px 8px 36px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.palette-field:focus-within {
+  color: var(--color-accent);
+}
+
+.palette-field input:focus-visible {
+  outline-offset: -1px;
+}
+
+.palette-field input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.palette-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  max-height: min(330px, 48vh);
+  overflow-y: auto;
+  scroll-padding-block: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.palette-list [role="option"] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.palette-list [aria-selected="true"] {
+  background: var(--color-accent-soft);
+  box-shadow: inset 3px 0 var(--color-accent);
+}
+
+.palette-list kbd,
+.command-palette .line-action kbd {
+  margin-left: auto;
+  max-width: 52%;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  color: var(--color-text-muted);
+  background: var(--color-surface);
+  font: 12px/1.5 var(--font-ui);
+  text-align: right;
+}

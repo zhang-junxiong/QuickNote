@@ -44,7 +44,11 @@ export function useEditorDocumentTabs(ports: EditorDocumentTabPorts) {
   const { workspace, session, openFiles, toast, actionLock, editingLocked } = ports;
   function workspaceNameOf(id: string | null): string {
     if (!id) return "";
-    return workspace.workspaces.find((item) => item.id === id)?.name ?? "";
+    const owner = workspace.workspaces.find((item) => item.id === id);
+    if (!owner) return "";
+    return workspace.workspaces.some((item) => item.id !== id && item.name === owner.name)
+      ? `${owner.name}（${owner.root}）`
+      : owner.name;
   }
 
   function titleOfPath(value: string): string {

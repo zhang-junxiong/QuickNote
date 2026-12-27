@@ -132,7 +132,11 @@ try {
     await page.keyboard.press("Escape");
     await page.getByLabel("搜索当前文档标题").waitFor({ state: "hidden" });
     await button("更多").click();
-    assert.equal(await popup.getByRole("menuitem").count(), 4);
+    const actions = ["另存为…", "导出", "打印", "编辑命令", "编辑帮助"];
+    assert.equal(await popup.getByRole("menuitem").count(), actions.length);
+    for (const name of actions) {
+      assert.equal(await popup.getByRole("menuitem", { name, exact: true }).count(), 1);
+    }
     assert.ok(
       await popup.evaluate((el) => {
         const r = el.getBoundingClientRect();

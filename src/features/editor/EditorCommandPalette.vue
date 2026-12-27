@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, useId, watch } from "vue";
 import { frequentCommands, recordCommand } from "./command-history";
+import AppIcon from "@/components/ui/AppIcon.vue";
+import "@/styles/palette.css";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
 import type { EditorMenuItem } from "./EditorContextMenu.vue";
 import { parseEditorLineJump, type EditorLineTarget } from "./editor-line-jump";
@@ -195,26 +197,31 @@ async function onKeydown(event: KeyboardEvent) {
     @close="emit('close')"
   >
     <div class="command-palette">
-      <input
-        ref="input"
-        v-model="query"
-        class="command-filter"
-        type="text"
-        :role="lineQuery ? undefined : 'combobox'"
-        :aria-label="lineQuery ? '输入行号或行和列' : globalOnly ? '搜索全局命令' : '搜索编辑命令'"
-        :aria-autocomplete="lineQuery ? undefined : 'list'"
-        :aria-controls="lineQuery ? undefined : listId"
-        :aria-expanded="lineQuery ? undefined : true"
-        :aria-activedescendant="matches.length ? optionId(active) : undefined"
-        :aria-describedby="lineQuery ? lineDescriptionId : undefined"
-        :aria-invalid="lineQuery?.kind === 'invalid' ? true : undefined"
-        :placeholder="lineQuery ? '例如 :12 或 :12:5' : '搜索命令或快捷键…'"
-        autocomplete="off"
-        spellcheck="false"
-        @compositionstart="composing = true"
-        @compositionend="composing = false"
-        @keydown="onKeydown"
-      />
+      <div class="palette-field">
+        <AppIcon name="search" :size="16" />
+        <input
+          ref="input"
+          v-model="query"
+          class="command-filter"
+          type="text"
+          :role="lineQuery ? undefined : 'combobox'"
+          :aria-label="
+            lineQuery ? '输入行号或行和列' : globalOnly ? '搜索全局命令' : '搜索编辑命令'
+          "
+          :aria-autocomplete="lineQuery ? undefined : 'list'"
+          :aria-controls="lineQuery ? undefined : listId"
+          :aria-expanded="lineQuery ? undefined : true"
+          :aria-activedescendant="matches.length ? optionId(active) : undefined"
+          :aria-describedby="lineQuery ? lineDescriptionId : undefined"
+          :aria-invalid="lineQuery?.kind === 'invalid' ? true : undefined"
+          :placeholder="lineQuery ? '例如 :12 或 :12:5' : '搜索命令或快捷键…'"
+          autocomplete="off"
+          spellcheck="false"
+          @compositionstart="composing = true"
+          @compositionend="composing = false"
+          @keydown="onKeydown"
+        />
+      </div>
       <div v-if="lineQuery" :id="lineDescriptionId">
         <button v-if="lineTarget" class="btn line-action" type="button" @click="selectLine">
           跳到第 {{ lineTarget.line }} 行{{
@@ -228,9 +235,9 @@ async function onKeydown(event: KeyboardEvent) {
         v-else
         :id="listId"
         ref="list"
-        class="command-results"
+        class="command-results palette-list"
         role="listbox"
-        aria-label="编辑命令"
+        :aria-label="globalOnly ? '全局命令' : '编辑命令'"
       >
         <li
           v-for="(item, index) in matches"
@@ -256,55 +263,14 @@ async function onKeydown(event: KeyboardEvent) {
 <style scoped>
 .command-palette {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
-}
-
-.command-filter {
-  width: 100%;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
-}
-
-.command-results {
-  display: grid;
-  gap: var(--space-1);
-  max-height: min(330px, 48vh);
-  overflow-y: auto;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.command-results li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: 6px var(--space-2);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-
-.command-results li[aria-selected="true"] {
-  background: var(--color-accent-soft);
 }
 
 .line-action {
   display: flex;
   justify-content: space-between;
   width: 100%;
-}
-
-.command-palette kbd {
-  flex-shrink: 0;
-  color: var(--color-text-muted);
-  font-size: 12px;
 }
 
 .command-palette p {

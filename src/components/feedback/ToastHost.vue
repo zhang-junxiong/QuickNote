@@ -85,13 +85,13 @@ const toast = useToastStore();
 .toast-enter-active,
 .toast-leave-active {
   transition:
-    opacity 160ms ease,
-    transform 160ms ease;
+    opacity var(--motion-panel) ease,
+    transform var(--motion-panel) ease;
 }
 
 .toast-enter-from,
 .toast-leave-to {
   opacity: 0;
-  transform: translateY(6px);
+  transform: translateY(3px);
 }
 </style>

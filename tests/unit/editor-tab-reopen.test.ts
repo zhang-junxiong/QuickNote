@@ -7,6 +7,7 @@ import type { NoteDocument, WorkspaceRecord, WorkspaceStatus } from "@/types/api
 
 const mocks = vi.hoisted(() => ({
   read: vi.fn(),
+  stat: vi.fn(),
   write: vi.fn(),
   getStatus: vi.fn(),
   switchTo: vi.fn(),
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/services/note.service", () => ({
   noteService: {
     read: mocks.read,
+    stat: mocks.stat,
     write: mocks.write,
     markOpened: vi.fn().mockResolvedValue(undefined),
     list: vi.fn().mockResolvedValue([]),
@@ -116,6 +118,40 @@ beforeEach(async () => {
 });
 
 afterEach(() => session.reset());
+
+it.each([true, false])(
+  "retains an externally moved editor across a refresh (poll first: %s)",
+  async (pollFirst) => {
+    await session.open(sameName, a.id);
+    workspace.selectNote(sameName);
+    disk.delete(`${a.id}:${sameName}`);
+    mocks.stat.mockRejectedValue({ code: "NOTE_NOT_FOUND", message: "文件已删除" });
+    if (pollFirst) await session.pollExternal();
+    await workspace.refreshNotes();
+    if (!pollFirst) await session.pollExternal();
+    expect(workspace.selectedPath).toBe(sameName);
+    expect(workspace.notes).toEqual([]);
+    expect(session.content).toBe("A synthetic note");
+    expect(session.conflict?.reason).toBe("deleted");
+    expect(mocks.write).not.toHaveBeenCalled();
+  },
+);
+
+it("clears a missing selection without a matching active session, root and workspace", async () => {
+  workspace.selectNote(sameName);
+  await workspace.refreshNotes();
+  expect(workspace.selectedPath).toBeNull();
+  await session.open(sameName, a.id);
+  for (const target of [
+    { ...a, root: b.root },
+    { ...a, id: b.id },
+  ]) {
+    workspace.status = status(target);
+    workspace.selectNote(sameName);
+    await workspace.refreshNotes();
+    expect(workspace.selectedPath).toBeNull();
+  }
+});
 
 it("reads a tab's heading source only for its original workspace and root", async () => {
   await session.open(sameName, a.id);

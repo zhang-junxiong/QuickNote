@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp, nextTick, type App } from "vue";
 import { createPinia } from "pinia";
+import { useAppStore } from "@/stores/app";
 import { useToastStore } from "@/stores/toast";
 import { noteService } from "@/services/note.service";
 import { workspaceService } from "@/services/workspace.service";
@@ -31,6 +32,32 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.restoreAllMocks();
 });
+
+it("shows the configured shortcut and follows preference updates without registering it", async () => {
+  const pinia = createPinia();
+  const preferences = useAppStore(pinia);
+  const register = vi.spyOn(systemService, "registerShortcut").mockRejectedValue(new Error());
+  vi.spyOn(workspaceService, "getStatus").mockResolvedValue({
+    configured: false,
+    root: null,
+    exists: false,
+  });
+  app = createApp(QuickCaptureView).use(pinia);
+  app.mount(document.body.appendChild(document.createElement("div")));
+  expect(document.querySelector(".quick-shortcut")).toBeNull();
+  preferences.quickCaptureShortcut = "Ctrl+Alt+Shift+F6";
+  preferences.initialized = true;
+  await nextTick();
+  const hint = document.querySelector<HTMLElement>(".quick-shortcut")!;
+  expect(hint.textContent?.trim()).toBe("Ctrl+Alt+Shift+F6");
+  expect(hint.title).toBe("Ctrl+Alt+Shift+F6");
+  preferences.quickCaptureShortcut = "Ctrl+Alt+Q";
+  await nextTick();
+  expect(hint.textContent?.trim()).toBe("Ctrl+Alt+Q");
+  expect(hint.title).toBe("Ctrl+Alt+Q");
+  expect(register).not.toHaveBeenCalled();
+});
+
 it("quick capture's append mode keeps a rejected entry on screen and closes only after retrying the same entry successfully", async () => {
   const pinia = createPinia();
   saveDailyPreferences("ws", { capture: true, folder: "记录" });

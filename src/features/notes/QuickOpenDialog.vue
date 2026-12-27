@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
+import AppIcon from "@/components/ui/AppIcon.vue";
+import "@/styles/palette.css";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
 import QuickOpenNotePreview from "./QuickOpenNotePreview.vue";
 import type { NoteSummary, SearchContentMatch } from "@/types/api";
@@ -30,7 +32,7 @@ const emit = defineEmits<{
 }>();
 
 type Scope = "notes" | "headings" | "body" | "screens" | "commands" | "line";
-type Result = { key: string; label: string; context?: string } & (
+type Result = { key: string; label: string; context?: string; shortcut?: string } & (
   | { note: NoteSummary }
   | { heading: QuickOpenHeading }
   | { command: string }
@@ -105,12 +107,12 @@ const results = computed<Result[]>(() => {
   }
   if (scope.value === "commands") {
     const term = searchText.value.trim().normalize("NFKC").toLowerCase();
-    const items = frequentCommands(props.commands ?? [])
+    const items: Result[] = frequentCommands(props.commands ?? [])
       .filter((c) => (c.label + " " + c.id + " " + (c.shortcut ?? "")).toLowerCase().includes(term))
       .map((c) => ({
         key: "cmd-" + c.id,
         label: c.label,
-        context: c.shortcut,
+        shortcut: c.shortcut,
         command: c.id,
       }));
     if (props.lineCount && term)
@@ -137,6 +139,22 @@ const results = computed<Result[]>(() => {
     note,
   }));
 });
+// Ranking already places previously opened notes first. Group without
+// changing the option order, active index or the keyboard navigation.
+const recentCount = computed(() => {
+  if (scope.value !== "notes" || searchText.value.trim()) return 0;
+  return results.value.filter(
+    (result) => "note" in result && Date.parse(result.note.lastOpenedAt ?? "") > 0,
+  ).length;
+});
+const listLabel = computed(() => {
+  if (scope.value === "commands") return "快捷命令";
+  if (scope.value === "body") return "正文搜索结果";
+  if (scope.value === "line") return "跳转到行";
+  if (searchingHeadings.value) return "当前文档标题";
+  return searchText.value.trim() ? "笔记搜索结果" : "笔记";
+});
+
 const highlightedNote = computed(() => {
   const result = results.value[active.value];
   return result && "note" in result ? result.note : null;
@@ -326,46 +344,49 @@ async function onKeydown(event: KeyboardEvent) {
         @open="(hit) => emit('selectMatch', hit.relativePath, hit.contentMatch)"
       />
       <template v-else>
-        <input
-          ref="input"
-          v-model="query"
-          class="quick-open-input"
-          type="text"
-          role="combobox"
-          :aria-label="
-            scope === 'body'
-              ? '搜索正文'
-              : scope === 'commands'
-                ? '搜索快捷命令'
-                : scope === 'line'
-                  ? '跳转到行'
+        <div class="palette-field">
+          <AppIcon name="search" :size="16" />
+          <input
+            ref="input"
+            v-model="query"
+            class="quick-open-input"
+            type="text"
+            role="combobox"
+            :aria-label="
+              scope === 'body'
+                ? '搜索正文'
+                : scope === 'commands'
+                  ? '搜索快捷命令'
+                  : scope === 'line'
+                    ? '跳转到行'
+                    : searchingHeadings
+                      ? '搜索当前文档标题'
+                      : '按文件名或路径查找笔记'
+            "
+            aria-autocomplete="list"
+            aria-controls="quick-open-results"
+            :aria-expanded="open"
+            :aria-activedescendant="results.length ? resultId(active) : undefined"
+            :aria-describedby="highlightedNote && previewTarget ? 'quick-open-preview' : undefined"
+            :placeholder="
+              scope === 'commands'
+                ? '输入命令或快捷键…'
+                : scope === 'body'
+                  ? '搜索本工作区笔记正文…'
                   : searchingHeadings
-                    ? '搜索当前文档标题'
-                    : '按文件名或路径查找笔记'
-          "
-          aria-autocomplete="list"
-          aria-controls="quick-open-results"
-          :aria-expanded="open"
-          :aria-activedescendant="results.length ? resultId(active) : undefined"
-          :aria-describedby="highlightedNote && previewTarget ? 'quick-open-preview' : undefined"
-          :placeholder="
-            scope === 'commands'
-              ? '输入命令或快捷键…'
-              : scope === 'body'
-                ? '搜索本工作区笔记正文…'
-                : searchingHeadings
-                  ? '搜索标题或上级标题…'
-                  : canSearchHeadings
-                    ? '文件名或路径，@ 标题，> 命令，: 行号…'
-                    : '搜索文件名或路径…'
-          "
-          autocomplete="off"
-          spellcheck="false"
-          :readonly="busy"
-          @compositionstart="composing = true"
-          @compositionend="composing = false"
-          @keydown="onKeydown"
-        />
+                    ? '搜索标题或上级标题…'
+                    : canSearchHeadings
+                      ? '文件名或路径，@ 标题，> 命令，: 行号…'
+                      : '搜索文件名或路径…'
+            "
+            autocomplete="off"
+            spellcheck="false"
+            :readonly="busy"
+            @compositionstart="composing = true"
+            @compositionend="composing = false"
+            @keydown="onKeydown"
+          />
+        </div>
         <div v-if="previous.length && !query && scope === 'notes'" class="recent-terms">
           <span>最近搜索</span>
           <button
@@ -385,25 +406,36 @@ async function onKeydown(event: KeyboardEvent) {
         <ul
           id="quick-open-results"
           ref="list"
-          class="quick-open-results"
+          class="quick-open-results palette-list"
           role="listbox"
-          :aria-label="searchingHeadings ? '当前文档标题' : '笔记'"
+          :aria-label="listLabel"
         >
-          <li
-            v-for="(result, index) in results"
-            :id="resultId(index)"
-            :key="result.key"
-            role="option"
-            :aria-selected="index === active"
-            :aria-disabled="busy"
-            :title="result.context ?? result.label"
-            @mousedown.prevent
-            @pointermove="!busy && (active = index)"
-            @click="select(result)"
-          >
-            <strong>{{ result.label }}</strong>
-            <span v-if="result.context" class="muted">{{ result.context }}</span>
-          </li>
+          <template v-for="(result, index) in results" :key="result.key">
+            <li
+              v-if="recentCount && (index === 0 || index === recentCount)"
+              role="presentation"
+              class="result-group"
+            >
+              {{ index === 0 ? "最近打开" : "其他笔记" }}
+            </li>
+            <li
+              :id="resultId(index)"
+              role="option"
+              :aria-selected="index === active"
+              :aria-disabled="busy"
+              :title="result.context ?? result.label"
+              @mousedown.prevent
+              @pointermove="!busy && (active = index)"
+              @click="select(result)"
+            >
+              <AppIcon v-if="'note' in result" class="result-icon" name="file" :size="16" />
+              <span class="result-text">
+                <strong>{{ result.label }}</strong>
+                <span v-if="result.context" class="result-context">{{ result.context }}</span>
+              </span>
+              <kbd v-if="result.shortcut">{{ result.shortcut }}</kbd>
+            </li>
+          </template>
         </ul>
         <QuickOpenNotePreview
           v-if="highlightedNote && previewTarget"
@@ -450,70 +482,83 @@ async function onKeydown(event: KeyboardEvent) {
   border-radius: 4px;
   cursor: pointer;
 }
-.quick-open {
-  display: grid;
-  gap: var(--space-3);
+.recent-terms button:hover,
+.quick-open-scope button:hover:not(:disabled) {
+  background: var(--color-surface-muted);
+  color: var(--color-text);
 }
 
-.quick-open-input {
-  width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
+.quick-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
 }
 
 .quick-open-scope {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1);
+  gap: 2px;
 }
 
 .quick-open-scope button {
-  padding: 4px 10px;
-  border: 1px solid var(--color-border);
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 0;
   border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  color: var(--color-text);
-  font: inherit;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  cursor: pointer;
 }
 
 .quick-open-scope button[aria-pressed="true"] {
   background: var(--color-accent-soft);
   color: var(--color-accent);
+  font-weight: 600;
 }
 
-.quick-open-results {
+@media (max-width: 440px) {
+  .quick-open-scope button {
+    padding-inline: 5px;
+  }
+}
+
+.quick-open-results:has(+ .quick-open-preview) {
+  max-height: clamp(108px, 100vh - 354px, 320px);
+}
+
+.result-group {
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.result-icon {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+[aria-selected="true"] .result-icon {
+  color: var(--color-accent);
+}
+
+.result-text {
   display: grid;
-  gap: var(--space-1);
-  max-height: min(340px, 50vh);
-  overflow-y: auto;
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  min-width: 0;
 }
 
-.quick-open-results li {
-  display: grid;
-  gap: 2px;
-  padding: 6px var(--space-2);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  overflow-wrap: anywhere;
+.result-text strong {
+  font-weight: 600;
 }
 
-.quick-open-results li[aria-selected="true"] {
-  background: var(--color-accent-soft);
+.result-context {
+  color: var(--color-text-muted);
+  font-size: 12px;
 }
 
 .quick-open-results li[aria-disabled="true"] {
   cursor: wait;
-}
-
-.quick-open-results .muted {
-  font-size: 12px;
 }
 
 .quick-open-message {

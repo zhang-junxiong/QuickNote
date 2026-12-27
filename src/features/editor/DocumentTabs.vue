@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { tabContexts } from "./tab-labels";
+import { tabContexts, tabWorkspaceLabels } from "./tab-labels";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import ContextActions from "@/components/ui/ContextActions.vue";
 import { menuPoint } from "@/features/notes/file-actions";
@@ -14,6 +14,23 @@ const props = defineProps<{
 }>();
 const mixedSources = computed(() => new Set(props.tabs.map((tab) => tab.workspaceId)).size > 1);
 const contexts = computed(() => tabContexts(props.tabs));
+const workspaceLabels = computed(() => tabWorkspaceLabels(props.tabs));
+function tabDescription(tab: EditorTab) {
+  return [
+    tab.workspaceName,
+    tab.relativePath ?? tab.absolutePath ?? tab.label,
+    tab.tabPinned && "已固定",
+    tab.dirty && "未保存",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+function closeLabel(tab: EditorTab) {
+  if (tab.workspaceName || mixedSources.value || tab.kind === "external")
+    return `关闭 ${tabDescription(tab)}`;
+  const context = contexts.value.get(tab.key);
+  return `关闭 ${context ? context + "/" : ""}${tab.label}`;
+}
 const strip = ref<HTMLElement>();
 watch(
   () => props.tabs.find((tab) => tab.active)?.key,
@@ -121,11 +138,8 @@ function activate(event: MouseEvent, tab: EditorTab) {
           class="doc-tab"
           :class="{ active: tab.active }"
           :aria-selected="tab.active"
-          :title="
-            [tab.workspaceName, tab.relativePath ?? tab.absolutePath ?? tab.label]
-              .filter(Boolean)
-              .join(' · ')
-          "
+          :aria-label="tabDescription(tab)"
+          :title="tabDescription(tab)"
           @pointerdown="start($event, tab)"
           @pointermove="move"
           @pointerup="end"
@@ -142,18 +156,18 @@ function activate(event: MouseEvent, tab: EditorTab) {
           <span
             v-if="tab.workspaceName && (mixedSources || tab.kind === 'external')"
             class="doc-tab-ws"
-            >{{ tab.workspaceName }}</span
+            >{{ workspaceLabels.get(tab.workspaceName) }}</span
           >
         </button>
         <button
           type="button"
           class="doc-tab-close"
-          :aria-label="`关闭 ${contexts.has(tab.key) ? contexts.get(tab.key) + '/' : ''}${tab.label}`"
-          :title="`关闭 ${tab.relativePath ?? tab.absolutePath ?? tab.label}`"
+          :aria-label="closeLabel(tab)"
+          :title="`关闭 ${tabDescription(tab)}`"
           :disabled="locked"
           @click="emit('close', tab)"
         >
-          <span aria-hidden="true">×</span>
+          <AppIcon name="x" :size="14" />
         </button>
       </div>
     </div>
@@ -244,9 +258,6 @@ function activate(event: MouseEvent, tab: EditorTab) {
   white-space: nowrap;
 }
 
-.doc-tab-item.drag-target {
-  box-shadow: inset 0 -3px var(--color-accent);
-}
 .doc-tab {
   touch-action: pan-y;
 }
@@ -283,13 +294,14 @@ function activate(event: MouseEvent, tab: EditorTab) {
 }
 
 .doc-tab-close {
+  display: grid;
+  place-items: center;
   width: 24px;
   height: 24px;
   flex: 0 0 24px;
   margin-right: 3px;
   padding: 0;
   border-radius: 4px;
-  font: 16px / 1 sans-serif;
 }
 
 .doc-tab-close:hover:not(:disabled) {
@@ -305,7 +317,16 @@ function activate(event: MouseEvent, tab: EditorTab) {
 .doc-tab-item.active {
   border-color: var(--color-border);
   background: var(--color-surface);
+  box-shadow: inset 0 2px var(--color-accent);
   color: var(--color-text);
+}
+
+.doc-tab-item.drag-target {
+  box-shadow: inset 0 -3px var(--color-accent);
+}
+
+.doc-tab-item:has(.doc-tab-context):has(.doc-tab-ws) {
+  max-width: 288px;
 }
 
 .doc-tab-label {
@@ -316,13 +337,14 @@ function activate(event: MouseEvent, tab: EditorTab) {
 .doc-tab-context {
   color: var(--color-text-muted);
   font-size: 11px;
-  max-width: 50%;
+  max-width: min(50%, 88px);
   overflow: hidden;
   text-overflow: ellipsis;
   flex-shrink: 0;
 }
 
 .doc-tab-ws {
+  flex-shrink: 0;
   padding: 1px 5px;
   border-radius: 999px;
   max-width: 96px;

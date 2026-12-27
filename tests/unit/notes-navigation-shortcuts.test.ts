@@ -200,6 +200,37 @@ describe("工作区导航快捷键", () => {
     document.body.replaceChildren();
   });
 
+  it.each([
+    ["whole", true, "上次同步失败"],
+    ["paused", true, "同步已暂停"],
+    ["disabled", false, "同步已关闭"],
+    ["team", false, "上次同步 12/18 09:15"],
+  ] as const)("状态栏分开显示本地保存和 %s 同步状态", async (kind, failed, expected) => {
+    const originalInvoke = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke)
+      .mockClear()
+      .mockImplementation(async (command, args) =>
+        command === "sync_local_overview"
+          ? { kind, failed, lastSuccess: "2026-12-18T09:15:00" }
+          : originalInvoke(command, args),
+      );
+    workspace.status = { ...workspace.status!, id: "ws-b", root: "D:/notes" };
+    await session.open(first.relativePath, "ws-b");
+    await nextTick();
+    const badge = document.querySelector<HTMLAnchorElement>(".statusbar .sync-badge")!;
+    expect(document.querySelector(".save-badge")?.textContent).toContain("已保存到本机");
+    expect(badge.textContent?.trim()).toBe(expected);
+    expect(badge.getAttribute("aria-label")).toBe(expected);
+    expect(badge.title).toContain(expected + "。未自动检查远端");
+    expect(badge.getAttribute("href")).toBe(kind === "team" ? "/sync?tab=team-directory" : "/sync");
+    expect(badge.classList.contains("failed")).toBe(kind === "whole" && failed);
+    expect(badge.querySelector(".sync-time")?.textContent?.trim()).toBe(
+      kind === "team" ? "09:15" : undefined,
+    );
+    const commands = vi.mocked(invoke).mock.calls.map(([command]) => command);
+    expect(commands.filter((name) => name.startsWith("sync_"))).toEqual(["sync_local_overview"]);
+  });
+
   it("进入 Wiki 前保留未提交表格和保存失败的笔记", async () => {
     const openWiki = async () => {
       document.querySelector<HTMLButtonElement>('.topbar button[aria-label="工具"]')!.click();

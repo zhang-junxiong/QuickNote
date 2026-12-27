@@ -9,7 +9,6 @@ const emit = defineEmits<{ "open-note": [path: string] }>();
 const workspace = useWorkspaceStore();
 const active = computed(() => workspace.selectedPath === props.note.relativePath);
 const name = computed(() => props.note.relativePath.split("/").pop() ?? props.note.relativePath);
-const indent = computed(() => `${29 + props.depth * 12}px`);
 </script>
 
 <template>
@@ -19,9 +18,10 @@ const indent = computed(() => `${29 + props.depth * 12}px`);
     draggable="false"
     type="button"
     :class="{ active }"
-    :style="{ paddingLeft: indent }"
+    :style="{ '--tree-depth': depth }"
     :title="note.relativePath"
     :aria-pressed="active"
+    :aria-current="active ? 'true' : undefined"
     @click="emit('open-note', note.relativePath)"
   >
     <AppIcon name="file" :size="15" />
@@ -33,10 +33,11 @@ const indent = computed(() => `${29 + props.depth * 12}px`);
 .tree-note {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   width: 100%;
   min-width: 0;
   padding: 6px 5px;
+  padding-left: clamp(29px, 29px + var(--tree-depth) * 12px, 100% - 80px);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -54,8 +55,13 @@ const indent = computed(() => `${29 + props.depth * 12}px`);
 
 .tree-note.active {
   background: var(--color-accent-soft);
+  box-shadow: inset 3px 0 var(--color-accent);
   color: var(--color-accent);
   font-weight: 600;
+}
+
+.tree-note:focus-visible {
+  outline-offset: -2px;
 }
 
 .tree-note :deep(svg) {

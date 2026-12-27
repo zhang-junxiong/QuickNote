@@ -1075,7 +1075,7 @@ defineExpose({
           aria-label="清空搜索"
           @click="clearSearchInput"
         >
-          ×
+          <AppIcon name="x" :size="15" />
         </button>
       </div>
       <div
@@ -1279,7 +1279,15 @@ defineExpose({
           >
             <span class="note-title-row">
               <span class="note-title">{{ note.title }}</span>
-              <span v-if="note.pinned" class="pin-badge" title="已置顶">★</span>
+              <span
+                v-if="note.pinned"
+                class="pin-badge"
+                role="img"
+                aria-label="已置顶"
+                title="已置顶"
+              >
+                <AppIcon name="star" :size="14" />
+              </span>
             </span>
             <span class="note-meta">
               <span class="note-path">{{ note.relativePath }}</span>
@@ -1549,7 +1557,13 @@ defineExpose({
   color: var(--color-text-muted);
 }
 
+.search-box:focus-within {
+  border-color: var(--color-accent);
+  background: var(--color-surface);
+}
+
 .search-box input {
+  min-width: 0;
   width: 100%;
   border: 0;
   background: transparent;
@@ -1564,6 +1578,12 @@ defineExpose({
 }
 
 .search-clear {
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  height: 24px;
+  margin-block: -2px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--color-text-muted);
@@ -1660,6 +1680,7 @@ defineExpose({
 }
 
 .note-item.active {
+  box-shadow: inset 3px 0 var(--color-accent);
   background: var(--color-accent-soft);
 }
 
@@ -1679,9 +1700,13 @@ defineExpose({
 }
 
 .pin-badge {
+  display: inline-flex;
   flex-shrink: 0;
   color: var(--color-accent);
-  font-size: 12px;
+}
+
+.pin-badge :deep(svg) {
+  fill: currentColor;
 }
 
 .match-badge {
@@ -1866,6 +1891,13 @@ defineExpose({
   );
   background-size: 200% 100%;
   animation: shimmer 1.4s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-item {
+    animation: none;
+    background: var(--color-surface-muted);
+  }
 }
 
 @keyframes shimmer {

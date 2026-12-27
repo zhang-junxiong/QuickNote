@@ -1049,7 +1049,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
         title="新建 Markdown 笔记"
         @click="createNote()"
       >
-        <AppIcon name="plus" />
+        <AppIcon name="file-plus" :size="16" />
         新建
       </button>
     </header>
@@ -1230,20 +1230,21 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
         v-model="session.writingStatisticsMetric"
         :statistics="writingStatistics"
       />
-      <span
-        v-if="workspace.selectedPath"
-        class="status-item mono status-path"
-        :title="workspace.selectedPath"
-      >
-        {{ workspace.selectedPath }}
+      <span class="status-spacer">
+        <span
+          v-if="workspace.selectedPath"
+          class="mono status-path"
+          :title="workspace.selectedPath"
+        >
+          {{ workspace.selectedPath }}
+        </span>
       </span>
-      <span class="status-spacer" />
       <LocalSyncBadge
         v-if="workspace.configured"
         @click.capture="!finishTableEdit() && $event.preventDefault()"
       />
       <WindowZoomIndicator />
-      <span class="status-item">v{{ app.version }}</span>
+      <span class="status-item status-version">v{{ app.version }}</span>
     </footer>
     <AttachmentManager
       v-if="attachments"
@@ -1341,7 +1342,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
   place-items: center;
   border-radius: 7px;
   background: var(--color-accent);
-  color: #fff;
+  color: var(--color-on-accent);
   font-size: 13px;
   font-weight: 700;
 }
@@ -1354,6 +1355,11 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
 
 .topbar-spacer {
   flex: 1;
+}
+
+.create-note :deep(svg) {
+  width: 16px;
+  height: 16px;
 }
 
 .note-list-toggle[aria-expanded="true"] {
@@ -1511,6 +1517,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
 .statusbar {
   display: flex;
   align-items: center;
+  white-space: nowrap;
   gap: var(--space-3);
   height: 28px;
   flex-shrink: 0;
@@ -1525,14 +1532,26 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
   display: flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
+}
+
+.statusbar :deep(.writing-statistics) {
+  flex-shrink: 1;
   min-width: 0;
 }
 
+.statusbar :deep(.writing-statistics-trigger) {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .status-path {
+  display: block;
   overflow: hidden;
   max-width: 360px;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .status-dot {
@@ -1571,6 +1590,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
 
 .status-spacer {
   flex: 1;
+  min-width: 0;
 }
 
 @media (max-width: 1024px) {
@@ -1603,10 +1623,10 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
 
   .statusbar {
     gap: var(--space-2);
-    white-space: nowrap;
   }
 
-  .status-path {
+  .status-path,
+  .status-version {
     display: none;
   }
 
@@ -1620,7 +1640,12 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
   }
 }
 
-@media (max-width: 400px) {
+@media (max-width: 540px) {
+  .statusbar {
+    gap: var(--space-1);
+    padding-inline: var(--space-2);
+  }
+
   .status-workspace,
   .status-note-count {
     display: none;

@@ -46,7 +46,9 @@ window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebvie
  case 'note_mark_opened':return null;
  case 'note_list':return [...documents].filter(([k])=>k.startsWith(id+':')).map(([,d])=>({relativePath:d.relativePath,title:d.relativePath.split('/').at(-1).slice(0,-3),modifiedAt:null,size:d.content.length,pinned:false,lastOpenedAt:null}));
  case 'note_read':return structuredClone(documents.get(key));
- case 'note_stat':return {...documents.get(key),exists:true};
+ case 'note_stat':
+  if (!documents.has(key)) throw {code:'NOTE_NOT_FOUND',message:'合成文件已移走'};
+  return {...documents.get(key),exists:true};
  case 'note_write':{
   if(qa.failWrites) throw {code:'IO_ERROR',message:'合成保存失败，保留草稿',retryable:true};
   if(args.expectedWorkspaceRoot!==statuses.find(s=>s.id===id)?.root)throw new Error('Wrong workspace root');
@@ -118,17 +120,64 @@ try {
       await page.waitForFunction((text) => qa.session.content.includes(text), text);
     };
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    const assertSourceVisible = async (item) => {
+      const badge = item.locator(".doc-tab-ws");
+      assert.ok(
+        await badge.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          const title = el.parentElement.getBoundingClientRect();
+          return (
+            el.scrollWidth <= el.clientWidth + 1 &&
+            box.left >= title.left &&
+            box.right <= title.right + 1
+          );
+        }),
+        `Workspace badge clipped at ${width}px: ${await badge.textContent()}`,
+      );
+    };
     for (const item of await page.locator(".doc-tab-item").all()) {
+      await assertSourceVisible(item);
       assert.ok(await item.locator(".doc-tab-close").isVisible());
       assert.ok(
         await item.evaluate((el) => {
           const c = el.querySelector(".doc-tab-close").getBoundingClientRect();
           const p = el.parentElement.getBoundingClientRect();
-          return c.width >= 24 && c.left >= p.left && c.right <= p.right + 1;
+          return c.width >= 24 && c.height >= 24 && c.left >= p.left && c.right <= p.right + 1;
         }),
       );
     }
+    assert.ok(
+      await page
+        .locator(".doc-tab-item.active")
+        .evaluate((el) => getComputedStyle(el).boxShadow.includes("inset")),
+    );
     await page.screenshot({ path: path.join(evidence, `tabs-${width}.png`) });
+    const prefix = "研发中心共享文档工作区";
+    const notePath = await page.evaluate(() => qa.notePath);
+    await page.evaluate((prefix) => {
+      qa.workspace.workspaces = qa.statuses.map((s) => ({ ...s, name: prefix + s.name.at(-1) }));
+    }, prefix);
+    for (const owner of ["A", "B"]) {
+      const item = tab(new RegExp(`….*${owner}$`));
+      await assertSourceVisible(item);
+      const label = `${prefix}${owner} · ${notePath}`;
+      assert.equal(await item.getByRole("tab", { name: label, exact: true }).count(), 1);
+      assert.equal(
+        await item.getByRole("button", { name: "关闭 " + label, exact: true }).count(),
+        1,
+      );
+    }
+    await page.screenshot({ path: path.join(evidence, `long-sources-${width}.png`) });
+    await page.evaluate(() => {
+      qa.workspace.workspaces = qa.statuses.map((s) => ({ ...s, name: "工作笔记" }));
+    });
+    const badges = await page.locator(".doc-tab-ws").allTextContents();
+    assert.notEqual(badges[0], badges[2]);
+    for (const id of ["a", "b"]) {
+      const name = `工作笔记（D:/Synthetic/Tabs/${id}） · ${notePath}`;
+      assert.equal(await page.getByRole("tab", { name, exact: true }).count(), 1);
+    }
+    await page.evaluate(() => (qa.workspace.workspaces = qa.statuses));
     await type(" B_保留");
     await tab("隔离工作区A").getByRole("tab").click();
     await selected("qa-a");
@@ -175,11 +224,33 @@ try {
           !qa.documents.get("qa-b:" + qa.notePath).content.includes("A_保留"),
       ),
     );
+    // A foreground listing can arrive before or after the external change poll.
+    // The same editor (including its undo history) must survive either ordering.
+    await page.evaluate(async (pollFirst) => {
+      qa.originalEditor = document.querySelector(".cm-content");
+      qa.documents.delete("qa-a:" + qa.notePath);
+      if (pollFirst) await qa.session.pollExternal();
+      await qa.workspace.refreshNotes();
+      if (!pollFirst) await qa.session.pollExternal();
+    }, width === 800);
+    await page.getByText("文件已在 QuickNote 外部被删除").waitFor();
+    assert.ok(
+      await page.evaluate(
+        () =>
+          qa.originalEditor?.isConnected &&
+          qa.originalEditor.innerText.includes("FAIL_草稿") &&
+          qa.session.saveState === "conflict" &&
+          !qa.documents.has("qa-a:" + qa.notePath),
+      ),
+    );
+    await page.screenshot({ path: path.join(evidence, `moved-${width}.png`) });
     assert.deepEqual(await page.evaluate(() => qa.unexpected), []);
     assert.deepEqual(errors, []);
     results.push({
       viewport: `${width}x${height}`,
       sameNameWorkspaceIsolation: true,
+      distinctWorkspaceBadges: true,
+      removedFileRetainsEditor: true,
       longLabelsAndCloseButtons: true,
       switchRetainsEdits: true,
       backgroundCloseAndReopen: true,

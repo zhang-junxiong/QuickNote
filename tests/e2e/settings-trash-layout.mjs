@@ -119,6 +119,24 @@ try {
     const managementLink = nav.getByRole("link", { name: /^工作区管理与备份/ });
     assert.equal(await managementLink.getAttribute("href"), "#/workspaces");
     assert.ok(await managementLink.evaluate((el) => el.classList.contains("settings-nav-item")));
+    await page.keyboard.press("Control+f");
+    const search = page.getByRole("searchbox", { name: "搜索设置" });
+    assert.ok(
+      await search.evaluate(
+        (el) =>
+          document.activeElement === el &&
+          getComputedStyle(el).outlineStyle === "solid" &&
+          parseFloat(getComputedStyle(el).outlineWidth) >= 2,
+      ),
+      "settings search has visible keyboard focus",
+    );
+    await search.fill("快捷键");
+    await page.locator(".settings-results").waitFor();
+    await noHorizontalOverflow(page, ".settings-content");
+    await page.screenshot({ path: path.join(evidence, `settings-search-${width}.png`) });
+    await search.fill("行号");
+    await search.press("Enter");
+    await page.locator("#code-numbers:focus").waitFor();
     for (const [label, section] of [
       ["外观", "appearance"],
       ["编辑器", "editor"],
@@ -132,10 +150,16 @@ try {
       assert.equal(await button.getAttribute("aria-current"), "page");
       assert.equal(await nav.locator('[aria-current="page"]').count(), 1);
       assert.ok(
+        await button.evaluate((el) => getComputedStyle(el).boxShadow.includes("inset")),
+        "active category has its own marker",
+      );
+      assert.ok(
         await button.evaluate((el) => document.activeElement === el),
         "category retains keyboard focus",
       );
       await noHorizontalOverflow(page, ".settings-page");
+      await noHorizontalOverflow(page, ".settings-sidebar");
+      await noHorizontalOverflow(page, ".settings-content");
       assert.equal(
         await page.getByRole("button", { name: /创建备份|从备份恢复|确认永久删除/ }).count(),
         0,
@@ -286,6 +310,7 @@ try {
     results.push({
       viewport: `${width}x${height}`,
       settingsCategories: 5,
+      settingsSearchFocus: true,
       shortcutPreserved: true,
       deepLinks: true,
       backupCancelNoWrite: true,

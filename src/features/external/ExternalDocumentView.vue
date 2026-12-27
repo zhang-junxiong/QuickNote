@@ -1820,7 +1820,7 @@ onBeforeUnmount(() => {
 
 .external-mode button.active {
   background: var(--color-accent);
-  color: #ffffff;
+  color: var(--color-on-accent);
 }
 
 .import-preview {
@@ -1908,7 +1908,7 @@ onBeforeUnmount(() => {
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--color-warning);
-  color: #fff;
+  color: var(--color-on-warning);
   font-size: 11px;
 }
 

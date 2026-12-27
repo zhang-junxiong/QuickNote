@@ -211,7 +211,19 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         selectedPath.value &&
         !notes.value.some((note) => note.relativePath === selectedPath.value)
       ) {
-        selectedPath.value = null;
+        // The disk listing may arrive before the editor detects an external move.
+        // Keep that editor mounted until the user resolves or closes its buffer.
+        const missing = selectedPath.value;
+        const { useNoteSessionStore } = await import("./note-session");
+        if (request !== listToken || !isCurrentWorkspace(workspaceId, workspaceRoot)) return;
+        const session = useNoteSessionStore();
+        if (
+          selectedPath.value === missing &&
+          (session.path !== missing ||
+            session.workspaceId !== workspaceId ||
+            session.workspaceRoot !== workspaceRoot)
+        )
+          selectedPath.value = null;
       }
       if (!silent) error.value = null;
     } catch (unknownError) {

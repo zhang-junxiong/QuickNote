@@ -185,6 +185,11 @@ async function checkNoteListLayout(page, width) {
   await page.getByRole("button", { name: "收起侧栏（Ctrl+Shift+L）", exact: true }).click();
   await state(false);
   assert.ok((await paneWidth(sidebar)) < treeWidth);
+  for (const item of await sidebar.locator(".nav-item").all()) {
+    assert.ok(await item.getAttribute("title"));
+    assert.ok(await item.locator("svg path").count());
+  }
+  await page.screenshot({ path: path.join(evidence, `compact-icons-${width}.png`) });
   await more.focus();
   await page.keyboard.press("ArrowDown");
   await page.getByRole("menuitem", { name: "待办事项" }).waitFor();
@@ -307,6 +312,23 @@ try {
         .count(),
       0,
     );
+    const shapes = [];
+    for (const selector of [
+      ".create-note",
+      ".sidebar [aria-label='新建文件夹']",
+      ".sidebar [title='打开今日笔记']",
+      ".sidebar [title='设置']",
+    ]) {
+      const icon = page.locator(selector + " svg");
+      assert.equal(await icon.getAttribute("aria-hidden"), "true");
+      shapes.push(
+        await icon.evaluate((svg) =>
+          [...svg.querySelectorAll("path")].map((p) => p.getAttribute("d")).join(" "),
+        ),
+      );
+    }
+    assert.ok(shapes.every(Boolean));
+    assert.equal(new Set(shapes).size, shapes.length);
     assert.equal(await rootFile().count(), 1);
     assert.equal(await page.locator('.tree-note[title="项目/说明.markdown"]').count(), 1);
     await noOverflow(page);
@@ -345,6 +367,25 @@ try {
     );
     await navigate();
     assert.equal(await nested.getAttribute("aria-pressed"), "true");
+    assert.ok(await nested.evaluate((el) => getComputedStyle(el).boxShadow.includes("inset")));
+    const folder = page.locator(".folder-row.active");
+    await folder.waitFor();
+    assert.notEqual(
+      await folder.evaluate((el) => getComputedStyle(el).backgroundColor),
+      await nested.evaluate((el) => getComputedStyle(el).backgroundColor),
+    );
+    for (const control of await page
+      .locator(
+        ".folder-actions > button, .folder-actions .action-menu-trigger, .folder-row .chevron, .folder-add",
+      )
+      .all()) {
+      const hit = await control.boundingBox();
+      assert.ok(
+        hit && hit.width >= 24 && hit.height >= 24,
+        await control.getAttribute("aria-label"),
+      );
+    }
+    await page.screenshot({ path: path.join(evidence, `selection-${width}.png`) });
     await page.getByRole("button", { name: "在 项目/子目录 下新建子文件夹", exact: true }).click();
     await page.getByRole("textbox", { name: "文件夹名称" }).fill("新增子文件夹");
     await page.getByRole("button", { name: "创建", exact: true }).click();

@@ -75,47 +75,68 @@ onBeforeUnmount(() => abort.abort());
 .context-menu {
   position: fixed;
   z-index: 75;
+  width: max-content;
   min-width: min(196px, calc(100vw - 12px));
   max-width: calc(100vw - 12px);
   max-height: calc(100vh - 12px);
   overflow: auto;
-  padding: 5px;
+  overscroll-behavior: contain;
+  scroll-padding-block: var(--space-1);
+  padding: var(--space-1);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
   color: var(--color-text);
   box-shadow: var(--shadow-md);
+  font: 400 13px / 1.45 var(--font-ui);
 }
 .context-menu :deep(button) {
   display: flex;
   width: 100%;
-  justify-content: space-between;
+  min-height: 32px;
+  justify-content: flex-start;
   align-items: center;
-  gap: 14px;
+  gap: var(--space-2);
   border: 0;
   background: transparent;
   border-radius: var(--radius-sm);
-  padding: 7px 10px;
+  padding: var(--space-1) var(--space-2);
   color: inherit;
-  font-size: 13px;
+  font: inherit;
   cursor: pointer;
   text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-.context-menu :deep(button:hover:enabled),
+.context-menu :deep(button:disabled) {
+  opacity: 0.48;
+  cursor: default;
+}
+.context-menu :deep(button:enabled:hover) {
+  background: var(--color-surface-muted);
+}
 .context-menu :deep(button:focus-visible) {
-  color: var(--color-accent);
   background: var(--color-accent-soft);
+  outline: 2px solid var(--color-accent);
   outline-offset: -2px;
 }
 .context-menu :deep(kbd) {
-  font: 11px var(--font-ui);
+  margin-inline-start: auto;
+  padding-inline-start: var(--space-2);
+  white-space: nowrap;
+  font: 12px var(--font-ui);
+  font-variant-numeric: tabular-nums;
   color: var(--color-text-muted);
 }
 .context-menu :deep(.danger) {
   color: var(--color-danger);
 }
+.context-menu :deep(button.danger:enabled:is(:hover, :focus-visible)) {
+  background: var(--color-danger-soft);
+  outline-color: var(--color-danger);
+}
 .context-menu :deep(hr) {
-  margin: 4px 5px;
+  margin: var(--space-1) var(--space-2);
   height: 1px;
   background: var(--color-border);
   border: 0;

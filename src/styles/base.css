@@ -115,8 +115,8 @@ pre,
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background 120ms ease,
-    border-color 120ms ease;
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
 }
 
 .btn:hover:not(:disabled) {
@@ -126,7 +126,7 @@ pre,
 .btn-primary {
   border-color: var(--color-accent);
   background: var(--color-accent);
-  color: #ffffff;
+  color: var(--color-on-accent);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -142,7 +142,7 @@ pre,
 .btn-danger {
   border-color: var(--color-danger);
   background: var(--color-danger);
-  color: #ffffff;
+  color: var(--color-on-danger);
 }
 
 .btn-danger:hover:not(:disabled) {
@@ -165,6 +165,32 @@ pre,
   background: transparent;
   color: var(--color-text-muted);
   cursor: pointer;
+}
+
+/* Restrict hover feedback to controls. Editor and panel geometry stay fixed. */
+.icon-btn,
+.mode-switch button,
+.external-mode button,
+.doc-tab-close,
+.sidebar .nav-item,
+.sidebar .tree-note,
+.sidebar .folder-row,
+.note-item {
+  transition: background-color var(--motion-fast) ease;
+}
+
+:is(.mode-switch, .external-mode) button:not(.active):hover:enabled {
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+}
+
+:is(.mode-switch, .external-mode) button:focus-visible {
+  outline-offset: -2px;
+}
+
+:is(.mode-switch, .external-mode) button.active:focus-visible {
+  outline-color: var(--color-on-accent);
+  outline-offset: -3px;
 }
 
 .icon-btn:hover:not(:disabled) {

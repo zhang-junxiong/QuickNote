@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from "vue";
+import AppIcon from "./AppIcon.vue";
 
 const props = withDefaults(
   defineProps<{
@@ -48,7 +49,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
               :disabled="!dismissible"
               @click="emit('close')"
             >
-              ×
+              <AppIcon name="x" :size="16" />
             </button>
           </header>
           <div class="dialog-body">
@@ -65,19 +66,20 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
 <style scoped>
 .dialog-overlay {
+  --dialog-gutter: var(--space-4);
   position: fixed;
   inset: 0;
   z-index: 80;
   display: grid;
   place-items: center;
-  padding: var(--space-4);
+  padding: var(--dialog-gutter);
   background: rgb(15 23 42 / 38%);
   backdrop-filter: blur(1.5px);
 }
 
 .dialog {
-  max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 64px);
+  max-width: calc(100vw - 2 * var(--dialog-gutter));
+  max-height: calc(100vh - 2 * var(--dialog-gutter));
   display: flex;
   flex-direction: column;
   border: 1px solid var(--color-border);
@@ -89,25 +91,38 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
 .dialog-header {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
   border-bottom: 1px solid var(--color-border);
 }
 
 .dialog-header h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.dialog-header .icon-btn {
+  flex-shrink: 0;
+  padding: 0;
 }
 
 .dialog-body {
+  min-height: 0;
   padding: var(--space-4);
-  overflow-y: auto;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .dialog-footer {
   display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
@@ -115,14 +130,35 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
   background: var(--color-surface-muted);
 }
 
+@media (max-width: 480px), (max-height: 420px) {
+  .dialog-overlay {
+    --dialog-gutter: var(--space-2);
+  }
+
+  .dialog-header,
+  .dialog-footer {
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .dialog-body {
+    padding: var(--space-3);
+  }
+
+  .dialog-footer :deep(.btn) {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 .dialog-enter-active,
 .dialog-leave-active {
-  transition: opacity 140ms ease;
+  transition: opacity var(--motion-panel) ease;
 }
 
 .dialog-enter-active .dialog,
 .dialog-leave-active .dialog {
-  transition: transform 140ms ease;
+  transition: transform var(--motion-panel) ease;
 }
 
 .dialog-enter-from,
@@ -132,6 +168,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 
 .dialog-enter-from .dialog,
 .dialog-leave-to .dialog {
-  transform: translateY(6px) scale(0.99);
+  transform: translateY(3px);
 }
 </style>

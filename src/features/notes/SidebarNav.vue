@@ -377,7 +377,7 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
         :disabled="!workspace.configured"
         @click="emit('open-daily')"
       >
-        <AppIcon name="edit" /><span class="nav-label">今日笔记</span>
+        <AppIcon name="calendar" /><span class="nav-label">今日笔记</span>
       </button>
       <ActionMenu
         :key="folderTreeKey"
@@ -491,7 +491,7 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
             :disabled="folderBusy"
             @click="emit('open-folder')"
           >
-            <AppIcon name="folder" :size="14" /><span>打开</span>
+            <AppIcon name="folder-open" :size="15" /><span>打开</span>
           </button>
           <button
             class="section-action"
@@ -501,7 +501,7 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
             :disabled="folderBusy || !workspace.configured"
             @click="promptFolder(null)"
           >
-            <AppIcon name="plus" :size="15" />
+            <AppIcon name="folder-plus" :size="16" />
           </button>
         </div>
       </div>
@@ -694,8 +694,8 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
   background: var(--color-accent-soft);
 }
 .folder-actions :deep(.action-menu-trigger.icon-only) {
-  width: 22px;
-  min-height: 22px;
+  width: 24px;
+  min-height: 24px;
 }
 .folder-list {
   display: flex;
@@ -730,13 +730,22 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
   color: var(--color-text);
 }
 
-.nav-item.active,
 .nav-more :deep(.action-menu-trigger.active),
 .nav-more :deep(.action-menu-trigger[aria-expanded="true"]),
 .nav-more [aria-current="page"] {
   background: var(--color-accent-soft);
   color: var(--color-accent);
   font-weight: 600;
+}
+
+.nav-item.active {
+  font-weight: 600;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.nav-item.active :deep(svg) {
+  color: var(--color-accent);
 }
 
 .nav-item :deep(svg) {
@@ -776,18 +785,20 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
 }
 
 .sidebar-section-title {
+  white-space: nowrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px 6px;
+  padding: 0 4px 6px;
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.02em;
   color: var(--color-text-muted);
   text-transform: uppercase;
 }
 
 .folder-tools {
+  container: folder-tools / inline-size;
   flex-shrink: 0;
   min-width: 0;
   margin-bottom: -8px;
@@ -797,6 +808,16 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+@container folder-tools (max-width: 175px) {
+  .sidebar-section-title {
+    padding-inline: 3px;
+  }
+
+  .open-folder :deep(svg) {
+    display: none;
+  }
 }
 
 .folder-picker {
@@ -823,8 +844,9 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
 
 .section-action {
   display: inline-grid;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   place-items: center;
   border: 0;
   border-radius: 4px;
@@ -866,6 +888,10 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
   margin-top: auto;
   padding-top: var(--space-3);
   border-top: 1px solid var(--color-border);
+}
+
+.sidebar.collapsed {
+  padding-inline: 10px;
 }
 
 .sidebar.collapsed .nav-label,

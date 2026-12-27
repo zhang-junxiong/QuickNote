@@ -502,6 +502,7 @@ async function runDiagnostics() {
   min-height: 0;
 }
 .settings-sidebar {
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
 }
@@ -516,8 +517,9 @@ async function runDiagnostics() {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
 }
-.settings-search:focus-visible {
-  outline: 1px solid var(--color-accent);
+.settings-search:focus {
+  border-color: var(--color-accent);
+  outline: 2px solid var(--color-accent);
   outline-offset: -2px;
 }
 .settings-content.searching > :not(.settings-results) {
@@ -542,8 +544,12 @@ async function runDiagnostics() {
 .settings-results button:focus-visible {
   background: var(--color-accent-soft);
 }
+.settings-results button span {
+  font-weight: 500;
+}
 .settings-results small {
   color: var(--color-text-muted);
+  font-size: 12px;
 }
 .settings-nav {
   display: flex;
@@ -582,7 +588,7 @@ async function runDiagnostics() {
 }
 .settings-nav-item[aria-current="page"] {
   background: var(--color-accent-soft);
-  border-color: var(--color-accent-soft);
+  box-shadow: inset 3px 0 var(--color-accent);
   color: var(--color-accent);
 }
 .settings-content {
@@ -603,18 +609,16 @@ async function runDiagnostics() {
 .settings-content fieldset {
   min-inline-size: 0;
 }
-.setting-group {
-  margin: var(--space-4) 0 0;
+.setting-group,
+.editor-chinese-typing {
+  margin: var(--space-3) 0 0;
   padding: var(--space-3);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
 }
-.setting-group legend {
-  padding: 0 var(--space-1);
+.settings-content legend {
+  padding: 0;
   font-weight: 600;
-}
-.setting-group .editor-options {
-  margin-top: 0;
 }
 @media (max-width: 680px) {
   .settings-page {
@@ -627,7 +631,7 @@ async function runDiagnostics() {
     gap: var(--space-3);
   }
   .settings-sidebar {
-    overflow: visible;
+    max-height: 42vh;
   }
   .settings-nav {
     flex-direction: row;
@@ -635,10 +639,11 @@ async function runDiagnostics() {
     gap: 4px;
   }
   .settings-nav-item {
-    padding: 8px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
   }
   .settings-nav-item span {
-    font-size: 12px;
+    font-size: 13px;
   }
   .settings-nav-item small {
     display: none;
@@ -646,22 +651,26 @@ async function runDiagnostics() {
   .settings-content .panel {
     padding: var(--space-3);
   }
-  .kv {
+  .settings-content .kv {
     grid-template-columns: 90px minmax(0, 1fr);
     gap: 8px;
+  }
+  .settings-results button {
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
   }
 }
 
 .settings-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
 }
 
 .settings-header h1 {
   margin: 0;
-  font-size: 26px;
+  font-size: clamp(22px, 4vw, 26px);
   font-weight: 700;
 }
 
@@ -680,43 +689,48 @@ async function runDiagnostics() {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  color: var(--color-text-muted);
-  font-size: 13px;
+  min-height: 24px;
+  color: var(--color-text);
+  font-size: 14px;
 }
 
-.window-zoom-setting {
+.inline-setting input[type="checkbox"] {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  accent-color: var(--color-accent);
+}
+
+#appearance .inline-setting {
   flex-wrap: wrap;
-  margin-top: var(--space-2);
-}
-
-.editor-options {
-  display: grid;
-  justify-items: start;
-  gap: var(--space-2);
   margin-top: var(--space-3);
 }
 
-.editor-pair-help {
-  margin: 0;
-  font-size: 13px;
+#appearance .inline-setting > :first-child {
+  min-width: 5em;
 }
 
+.editor-options,
 .editor-chinese-typing {
   display: grid;
-  min-inline-size: 0;
-  gap: var(--space-2);
-  margin: var(--space-4) 0 0;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  padding: var(--space-3);
+  justify-items: start;
+  gap: var(--space-1);
 }
 
-.editor-chinese-typing legend {
-  padding: 0 var(--space-1);
-  font-weight: 600;
+#appearance > .muted,
+.editor-pair-help {
+  margin: var(--space-1) 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.editor-pair-help {
+  margin-inline-start: calc(16px + var(--space-2));
 }
 
 .inline-setting select {
+  max-width: 100%;
   min-height: 32px;
   padding: 5px 9px;
   border: 1px solid var(--color-border);
@@ -724,6 +738,11 @@ async function runDiagnostics() {
   background: var(--color-surface);
   color: var(--color-text);
   font-size: 13px;
+}
+
+.inline-setting select:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
 }
 
 .dev-panel summary {

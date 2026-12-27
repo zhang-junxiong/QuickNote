@@ -73,16 +73,43 @@ describe("folder tree notes", () => {
   it("expands and collapses a directory containing files but no subdirectories", async () => {
     await mountTree(folder("Inbox"), new Map([["Inbox", [note("Inbox/实际文件.markdown")]]]));
     const toggle = document.querySelector<HTMLButtonElement>("button.chevron")!;
+    const icon = () => folderButton("Inbox").querySelector("svg")!.innerHTML;
+    const opened = icon();
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(fileButton("Inbox/实际文件.markdown")?.textContent?.trim()).toBe("实际文件.markdown");
     toggle.click();
     await nextTick();
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(icon()).not.toBe(opened);
     expect(fileButton("Inbox/实际文件.markdown")).toBeUndefined();
     folderButton("Inbox").click();
     await nextTick();
+    expect(icon()).toBe(opened);
     expect(fileButton("Inbox/实际文件.markdown")).toBeDefined();
     expect(workspace.selectedFolder).toBe("Inbox");
+  });
+
+  it("distinguishes the current file from the selected folder and keeps full paths", async () => {
+    const path = "客户/交付材料/验收记录/项目长期跟进";
+    const first = path + "/五月会议纪要.md";
+    const second = path + "/六月会议纪要.md";
+    const events = await mountTree(folder(path), new Map([[path, [note(first), note(second)]]]));
+    const directory = folderButton(path);
+    directory.click();
+    workspace.selectedPath = first;
+    await nextTick();
+    expect(directory.getAttribute("aria-pressed")).toBe("true");
+    expect(directory.hasAttribute("aria-current")).toBe(false);
+    expect(fileButton(first)?.getAttribute("aria-current")).toBe("true");
+    expect(fileButton(second)?.hasAttribute("aria-current")).toBe(false);
+    fileButton(second)!.click();
+    expect(events.open).toHaveBeenCalledExactlyOnceWith(second);
+    workspace.selectedPath = second;
+    await nextTick();
+    expect(fileButton(first)?.hasAttribute("aria-current")).toBe(false);
+    expect(fileButton(second)?.getAttribute("aria-current")).toBe("true");
+    expect(directory.title).toBe(path);
+    expect(directory.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("keeps existing folder selection and child creation when no notes map is supplied", async () => {

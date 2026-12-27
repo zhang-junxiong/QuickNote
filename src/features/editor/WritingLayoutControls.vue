@@ -66,7 +66,7 @@ const valid = computed(() => selected.value === 0 || validPageWidth(result.value
   z-index: 10;
   opacity: 0;
   padding: 4px 24px 3px;
-  transition: opacity 120ms ease;
+  transition: opacity var(--motion-fast) ease;
   clip-path: inset(0 0 calc(100% - 12px) 0);
 }
 .immersive-handle:hover,

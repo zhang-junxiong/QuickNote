@@ -2117,7 +2117,7 @@ onBeforeUnmount(() => {
 
 .mode-switch button.active {
   background: var(--color-accent);
-  color: #ffffff;
+  color: var(--color-on-accent);
 }
 
 .toolbar-divider {

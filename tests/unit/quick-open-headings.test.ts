@@ -28,7 +28,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-async function open(headings?: readonly QuickOpenHeading[], headingsOnly = false) {
+async function open(headings?: readonly QuickOpenHeading[], headingsOnly = false, notes = [note]) {
   const shown = ref(true);
   const select = vi.fn();
   const selectHeading = vi.fn();
@@ -38,7 +38,7 @@ async function open(headings?: readonly QuickOpenHeading[], headingsOnly = false
       h(QuickOpenDialog, {
         open: shown.value,
         headings,
-        notes: headingsOnly ? undefined : [note],
+        notes: headingsOnly ? undefined : notes,
         busy: false,
         onSelect: select,
         onSelectHeading: selectHeading,
@@ -74,6 +74,24 @@ it("按标题和上级路径模糊搜索，并保留重名标题的文档顺序"
   expect(rankQuickOpenHeadings(headings, "笔本 检项")).toEqual([headings[1]]);
   expect(rankQuickOpenHeadings(headings, "ＡＰＩ")).toEqual([headings[2]]);
   expect(rankQuickOpenHeadings(headings, "不存在")).toEqual([]);
+});
+
+it("最近打开分组不会占用结果索引，筛选后只显示匹配笔记", async () => {
+  const recent = { ...note, relativePath: "会议/本周.md", lastOpenedAt: "2026-12-10T08:00:00Z" };
+  const ui = await open(headings, false, [note, recent]);
+  const groups = () =>
+    [...ui.dialog().querySelectorAll(".result-group")].map((el) => el.textContent);
+  expect(groups()).toEqual(["最近打开", "其他笔记"]);
+  expect(ui.results()).toHaveLength(2);
+  expect(ui.results()[0]?.textContent).toContain("本周.md");
+  press(ui.input(), "ArrowDown");
+  await nextTick();
+  expect(ui.input().getAttribute("aria-activedescendant")).toBe(ui.results()[1]?.id);
+  press(ui.input(), "Enter");
+  expect(ui.select).toHaveBeenCalledExactlyOnceWith(note.relativePath);
+  await search(ui.input(), "本周");
+  expect(groups()).toEqual([]);
+  expect(ui.results()[0]?.getAttribute("aria-selected")).toBe("true");
 });
 
 it("默认搜索笔记，@ 和 ＠ 临时搜索标题，删除前缀后回到显式范围", async () => {

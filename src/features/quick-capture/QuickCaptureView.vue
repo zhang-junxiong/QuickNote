@@ -10,6 +10,7 @@ import { noteService } from "@/services/note.service";
 import { systemService } from "@/services/system.service";
 import { listenForWindowQuit, windowQuitGeneration } from "@/services/window-quit";
 import { useDailyCapture } from "./daily-capture";
+import { useAppStore } from "@/stores/app";
 import { useNoteSessionStore } from "@/stores/note-session";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
@@ -21,6 +22,7 @@ const targetWorkspaceId = ref<string | null>(
   typeof route.query.workspaceId === "string" ? route.query.workspaceId : null,
 );
 
+const app = useAppStore();
 const workspace = useWorkspaceStore();
 const session = useNoteSessionStore();
 const toast = useToastStore();
@@ -354,7 +356,9 @@ onBeforeUnmount(() => {
           <span class="save-dot" />
           {{ saveLabel }}
         </span>
-        <span class="quick-shortcut">Ctrl+Shift+N</span>
+        <span v-if="app.initialized" class="quick-shortcut" :title="app.quickCaptureShortcut">
+          {{ app.quickCaptureShortcut }}
+        </span>
       </div>
     </header>
 
@@ -498,6 +502,7 @@ onBeforeUnmount(() => {
 
 .quick-brand {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 7px;
   color: var(--color-text);
@@ -513,12 +518,14 @@ onBeforeUnmount(() => {
 
 .quick-meta {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: var(--space-3);
 }
 
 .save-badge {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 5px;
   padding: 2px 8px;
@@ -553,9 +560,20 @@ onBeforeUnmount(() => {
 }
 
 .quick-shortcut {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--color-text-muted);
   font-family: var(--font-mono);
   font-size: 12px;
+}
+
+@media (max-width: 360px) {
+  .quick-header,
+  .quick-meta {
+    gap: var(--space-2);
+  }
 }
 
 .quick-path {

@@ -35,7 +35,6 @@ const active = computed(
 );
 const notes = computed(() => props.notesByFolder.get(props.node.path) ?? []);
 const hasChildren = computed(() => props.node.children.length > 0 || notes.value.length > 0);
-const indent = computed(() => `${10 + props.depth * 12}px`);
 
 watch(
   () => props.expansion,
@@ -66,17 +65,18 @@ function select() {
 
 <template>
   <div class="folder-node">
-    <div class="folder-row" :class="{ active }" :style="{ paddingLeft: indent }">
+    <div class="folder-row" :class="{ active }" :style="{ '--tree-depth': depth }">
       <button
         v-if="hasChildren"
         class="chevron"
         type="button"
         :aria-label="expanded ? '收起文件夹' : '展开文件夹'"
+        :aria-description="node.path"
         :class="{ expanded }"
         :aria-expanded="expanded"
         @click="expanded = !expanded"
       >
-        <AppIcon name="chevron" :size="12" />
+        <AppIcon name="chevron" :size="14" />
       </button>
       <span v-else class="chevron-placeholder" />
       <button
@@ -88,7 +88,7 @@ function select() {
         :aria-pressed="active"
         @click="select"
       >
-        <AppIcon name="folder" :size="15" />
+        <AppIcon :name="hasChildren && expanded ? 'folder-open' : 'folder'" :size="15" />
         <span class="folder-name">{{ node.name }}</span>
       </button>
       <button
@@ -98,7 +98,7 @@ function select() {
         :aria-label="'重命名文件夹 ' + node.path"
         @click="renaming = true"
       >
-        <AppIcon name="edit" :size="13" />
+        <AppIcon name="edit" :size="14" />
       </button>
       <button
         class="folder-add"
@@ -107,7 +107,7 @@ function select() {
         :aria-label="`在 ${node.path} 下新建子文件夹`"
         @click="emit('create-child', node.path)"
       >
-        <AppIcon name="plus" :size="13" />
+        <AppIcon name="folder-plus" :size="15" />
       </button>
     </div>
     <OrganizeDialog
@@ -148,22 +148,26 @@ function select() {
 .folder-row {
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 1px 5px 1px 10px;
+  gap: 1px;
+  /* Keep room for the three 24px controls, icon and name in a narrow tree. */
+  padding: 1px 1px 1px clamp(0px, 4px + var(--tree-depth) * 12px, 100% - 126px);
   border-radius: var(--radius-sm);
   color: var(--color-text-muted);
   font-size: 13px;
 }
 
-.folder-row:hover {
+.folder-row:hover,
+.folder-row.active {
   background: var(--color-surface);
   color: var(--color-text);
 }
 
 .folder-row.active {
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
   font-weight: 600;
+}
+
+.folder-row button:focus-visible {
+  outline-offset: -2px;
 }
 
 .folder-row :deep(svg) {
@@ -174,7 +178,7 @@ function select() {
 .folder-add {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -191,8 +195,8 @@ function select() {
 }
 
 .folder-add {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
   justify-content: center;
   padding: 0;
@@ -205,25 +209,28 @@ function select() {
   opacity: 1;
 }
 
-.folder-add:hover {
+.folder-add:hover,
+.chevron:hover {
   background: var(--color-surface-muted);
+  color: var(--color-text);
 }
 
 .chevron,
 .chevron-placeholder {
   display: inline-grid;
-  width: 14px;
-  height: 14px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
   place-items: center;
   border: 0;
   background: transparent;
   color: var(--color-text-muted);
-  cursor: pointer;
 }
 
 .chevron {
   padding: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
 }
 
 .chevron.expanded :deep(svg) {
