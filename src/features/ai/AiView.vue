@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import {
+  computed,
+  defineAsyncComponent,
+  nextTick,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  watch,
+} from "vue";
+import { evidenceVisit, questionBytes, questionByteLimit } from "./evidence-visit";
+const BriefReview = defineAsyncComponent(() => import("./BriefReview.vue"));
 import { onBeforeRouteLeave, useRouter } from "vue-router";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
 import WikiDiff from "@/features/wiki/WikiDiff.vue";
@@ -20,7 +30,7 @@ import { normalizeApiError } from "@/services/ipc";
 import { useNoteSessionStore } from "@/stores/note-session";
 import { useWorkspaceStore } from "@/stores/workspace";
 
-type Tab = "ask" | "organize" | "settings";
+type Tab = "ask" | "organize" | "brief" | "settings";
 type ClearSelection = { index: boolean; conversations: boolean; organizeHistory: boolean };
 type Confirmation = "delete-key" | "clear-local" | "rebuild-index";
 type Job = { workspaceId: string; operationId: string | null; label: string };
@@ -28,6 +38,7 @@ type Job = { workspaceId: string; operationId: string | null; label: string };
 const tabs: { id: Tab; label: string }[] = [
   { id: "ask", label: "问答" },
   { id: "organize", label: "整理" },
+  { id: "brief", label: "多笔记汇总" },
   { id: "settings", label: "设置" },
 ];
 const taskOptions: { id: AiTask; label: string }[] = [
@@ -84,14 +95,40 @@ const evidence = ref<AiEvidence[]>([]);
 const answer = ref("");
 const history = ref<AiConversation[] | null>(null);
 const truncated = ref(false);
+const coverage = ref("");
+const submitted = ref("");
+const resultMode = ref<SearchMode>("auto");
+const turnId = ref<string | null>(null);
+const bytes = computed(() => questionBytes(question.value));
+const missingScope = computed(() => !!status.value && status.value.settings.folders.length === 0);
+const invalidQuestion = computed(
+  () =>
+    !question.value.trim() ||
+    bytes.value > questionByteLimit ||
+    missingScope.value ||
+    !status.value,
+);
+const pendingSettings = computed(() => {
+  const current = status.value?.settings;
+  return (
+    !!current &&
+    (current.enabled !== enabled.value ||
+      JSON.stringify(scope.value.allow) !== JSON.stringify(current.folders) ||
+      JSON.stringify(scope.value.exclude) !== JSON.stringify(current.exclusions) ||
+      JSON.stringify(tasks.value) !== JSON.stringify(current.tasks) ||
+      budgetOptions.some((o) => budget.value[o.id] !== money(savedBudget.value[o.id])))
+  );
+});
 
 const selected = ref("");
 const organizeHistory = ref<OrganizeRecord[] | null>(null);
 const review = ref<{ draft: OrganizeReview; undo: boolean } | null>(null);
 
-const busy = computed(() => active.value !== null);
+const briefing = ref(false);
+const busy = computed(() => active.value !== null || briefing.value);
 const canSend = (task: AiTask) =>
   Boolean(
+    !pendingSettings.value &&
     status.value?.credentialConfigured &&
     status.value.settings.enabled &&
     status.value.settings.tasks.includes(task),
@@ -180,6 +217,29 @@ function acceptStatus(next: AiStatus) {
   }
 }
 
+// Key and usage updates must not erase edits to the per-workspace form.
+function refreshMeters(next: AiStatus) {
+  if (!status.value) return;
+  status.value = {
+    ...status.value,
+    usage: next.usage,
+    credentialConfigured: next.credentialConfigured,
+  };
+  if (!next.credentialConfigured) semantic.value = false;
+}
+async function updateUsage() {
+  const id = current.value,
+    root = workspace.root;
+  if (!id) return;
+  try {
+    const next = await aiService.status(id);
+    if (id === current.value && root === workspace.root) refreshMeters(next);
+  } catch {
+    if (id === current.value && root === workspace.root)
+      notice.value = "未能刷新用量，请在设置中重新核对。";
+  }
+}
+
 function isCurrent(job: Job): boolean {
   return current.value === job.workspaceId && active.value === job;
 }
@@ -202,6 +262,7 @@ async function run<T>(
   } catch (cause) {
     if (isCurrent(job)) error.value = normalizeApiError(cause).message;
   } finally {
+    if (network && isCurrent(job)) await updateUsage();
     if (active.value === job) active.value = null;
   }
 }
@@ -225,6 +286,9 @@ function detach() {
 }
 
 function resetSearch() {
+  coverage.value = "";
+  turnId.value = null;
+  submitted.value = "";
   searchState.value = null;
   evidence.value = [];
   answer.value = "";
@@ -240,6 +304,7 @@ watch(
     status.value = null;
     selected.value = "";
     question.value = "";
+    semantic.value = false;
     error.value = "";
     notice.value = "";
     clear.value = { index: false, conversations: false, organizeHistory: false };
@@ -248,8 +313,42 @@ watch(
     review.value = null;
     organizeHistory.value = null;
     resetSearch();
+    tab.value = "ask";
     if (id)
-      void run("读取 AI 设置", ({ workspaceId }) => aiService.status(workspaceId), acceptStatus);
+      void run(
+        "读取 AI 设置",
+        ({ workspaceId }) => aiService.status(workspaceId),
+        (next) => {
+          acceptStatus(next);
+          const visit = evidenceVisit.value;
+          evidenceVisit.value = null;
+          if (
+            !visit ||
+            visit.workspaceId !== id ||
+            visit.root !== workspace.root ||
+            visit.settingsRevision !== next.settingsRevision
+          )
+            return;
+          question.value = visit.question;
+          void nextTick(() => {
+            if (current.value !== id || workspace.root !== visit.root) return;
+            const turn = visit.turnId;
+            if (!turn) {
+              search(visit.mode, false);
+              return;
+            }
+            void run(
+              "重新核对问答来源",
+              () => aiService.history(id),
+              (items) => {
+                const saved = items.find((i) => i.id === turn);
+                if (saved) chooseConversation(saved);
+                else notice.value = "原回答的来源已变化，请重新检索。";
+              },
+            );
+          });
+        },
+      );
   },
   { immediate: true },
 );
@@ -262,7 +361,14 @@ watch(allowedNotes, (items) => {
       "";
   }
 });
-onBeforeRouteLeave(detach);
+onBeforeRouteLeave(() => {
+  if (briefing.value) {
+    error.value = "请先等待汇总操作完成，或取消任务。";
+    return false;
+  }
+  detach();
+  return true;
+});
 onBeforeUnmount(detach);
 
 function selectTab(next: Tab) {
@@ -273,11 +379,20 @@ function selectTab(next: Tab) {
   tab.value = next;
 }
 
+watch(
+  question,
+  (value) => {
+    if (submitted.value && value.trim() !== submitted.value) resetSearch();
+  },
+  { flush: "sync" },
+);
 function search(mode: SearchMode, remote: boolean) {
   const text = question.value.trim();
-  if (!text || busy.value) return;
+  if (invalidQuestion.value || busy.value || (remote && !canSend("ask"))) return;
   resetSearch();
-  const useSemantic = semantic.value;
+  submitted.value = text;
+  resultMode.value = mode;
+  const useSemantic = remote && semantic.value && canSend("index");
   void run(
     remote ? "OpenAI 正在生成答案" : "在本机检索",
     async ({ workspaceId, operationId }) => {
@@ -287,14 +402,32 @@ function search(mode: SearchMode, remote: boolean) {
           state: result.state,
           evidence: result.turn?.evidence ?? [],
           answer: result.turn?.answer ?? "",
-          truncated: false,
+          truncated: result.truncated,
+          fragments: result.fragments,
+          semanticFragments: result.semanticFragments,
+          turnId: result.turn?.id ?? null,
         };
       }
       const result = await aiService.search(workspaceId, text, mode);
-      return { ...result, answer: "" };
+      return { ...result, answer: "", turnId: null };
     },
     (result) => {
+      if (question.value.trim() !== text) return;
+      turnId.value = result.turnId;
       searchState.value = result.state;
+      const info =
+        result.state === "noWiki"
+          ? "尚未检索原稿"
+          : result.semanticFragments > 0
+            ? "语义与关键词 · " + result.semanticFragments + " 个可用向量片段"
+            : useSemantic
+              ? "没有可用向量，已改用关键词"
+              : "关键词检索";
+      coverage.value = info + " · 本次范围 " + result.fragments + " 段";
+      if (useSemantic && !result.semanticFragments && result.state !== "noWiki") {
+        semantic.value = false;
+        indexPlan.value = null;
+      }
       evidence.value = result.evidence;
       answer.value = result.answer;
       truncated.value = result.truncated;
@@ -315,7 +448,10 @@ function loadHistory() {
 }
 
 function chooseConversation(turn: AiConversation) {
+  resetSearch();
   question.value = turn.question;
+  turnId.value = turn.id;
+  submitted.value = turn.question.trim();
   answer.value = turn.answer;
   evidence.value = turn.evidence;
   searchState.value = turn.evidence.some((item) => item.kind === "wiki") ? "wiki" : "raw";
@@ -328,7 +464,21 @@ async function openEvidence(item: AiEvidence) {
     async (job) => {
       await aiService.validateEvidence(job.workspaceId, item);
       if (!isCurrent(job)) return;
+      const remember = () => {
+        if (!workspace.root || !status.value) return;
+        const { relativePath, wikiRoot, wikiDocument, lineStart, lineEnd, kind, revision } = item;
+        evidenceVisit.value = {
+          workspaceId: job.workspaceId,
+          root: workspace.root,
+          settingsRevision: status.value.settingsRevision,
+          question: submitted.value,
+          mode: resultMode.value,
+          turnId: turnId.value,
+          source: { relativePath, wikiRoot, wikiDocument, lineStart, lineEnd, kind, revision },
+        };
+      };
       if (item.kind === "wiki" && item.wikiRoot !== null && item.wikiDocument !== null) {
+        remember();
         await router.push({
           name: "wiki",
           query: {
@@ -348,6 +498,14 @@ async function openEvidence(item: AiEvidence) {
         throw new Error(notes.saveError?.message ?? "来源文件无法打开。");
       }
       if (!isCurrent(job)) return;
+      if (
+        notes.dirty ||
+        notes.baseRevision !== item.revision ||
+        notes.workspaceId !== job.workspaceId ||
+        notes.path !== item.relativePath
+      )
+        throw new Error("来源已变化或有未保存编辑，请先核对原稿后再检索。");
+      remember();
       workspace.selectNote(item.relativePath);
       await router.push("/");
     },
@@ -374,6 +532,7 @@ function saveSettings() {
     },
     (next) => {
       acceptStatus(next);
+      if (!canSend("index")) semantic.value = false;
       resetSearch();
       indexPlan.value = null;
       notice.value = "已保存当前工作区的 AI 设置。";
@@ -392,7 +551,7 @@ function saveKey() {
       return aiService.status(workspaceId);
     },
     (next) => {
-      acceptStatus(next);
+      refreshMeters(next);
       notice.value = "全局 API Key 已保存。";
     },
   );
@@ -420,7 +579,7 @@ function confirmAction() {
         return aiService.status(workspaceId);
       },
       (next) => {
-        acceptStatus(next);
+        refreshMeters(next);
         notice.value = "全局 API Key 已清除。";
       },
     );
@@ -438,14 +597,16 @@ function confirmAction() {
     );
   } else if (action === "rebuild-index") {
     const plan = indexPlan.value;
-    if (!plan) return;
+    if (!plan || !canSend("index")) return;
     void run(
       "正在向量化所列片段",
-      ({ workspaceId, operationId }) =>
-        aiService.rebuildIndex(workspaceId, operationId!, plan.revision),
-      (count) => {
-        indexPlan.value = { ...plan, indexed: count };
-        notice.value = `已更新 ${count} 个片段的本机索引。`;
+      async ({ workspaceId, operationId }) => {
+        await aiService.rebuildIndex(workspaceId, operationId!, plan.revision);
+        return aiService.indexPlan(workspaceId);
+      },
+      (next) => {
+        indexPlan.value = next;
+        notice.value = "索引已更新，当前可用 " + next.indexed + " 个片段。";
       },
       true,
     );
@@ -454,7 +615,7 @@ function confirmAction() {
 
 function generateOrganize() {
   const path = selected.value;
-  if (!path || review.value) return;
+  if (!path || review.value || !canSend("organize")) return;
   void run(
     "OpenAI 正在生成整理候选",
     async (job) => {
@@ -555,6 +716,12 @@ function applyReview() {
         {{ item.label }}
       </button>
     </nav>
+    <div v-if="pendingSettings && tab !== 'settings'" class="row wrap" role="status">
+      工作区设置尚未保存。当前只使用已保存的本机检索范围，已暂停发送给模型。
+      <button class="btn" type="button" :disabled="busy" @click="selectTab('settings')">
+        核对设置
+      </button>
+    </div>
     <div v-if="active" class="row wrap" role="status">
       {{ active.label }}…
       <button v-if="active.operationId" class="btn" type="button" @click="cancel">取消任务</button>
@@ -569,21 +736,28 @@ function applyReview() {
 
     <section v-else-if="tab === 'ask'" class="panel ai-section">
       <h2>证据问答</h2>
+      <div v-if="missingScope" class="row wrap">
+        <span>还没有授权检索的目录。仅本地检索不需要启用 AI 或配置 Key。</span>
+        <button class="btn" type="button" @click="selectTab('settings')">选择检索范围</button>
+      </div>
       <form class="ai-stack" @submit.prevent="search('auto', false)">
         <label>
           问题或关键词
-          <textarea v-model="question" rows="3" maxlength="1000" :disabled="busy" />
+          <textarea v-model="question" rows="3" :maxlength="questionByteLimit" :disabled="busy" />
         </label>
-        <label v-if="canSend('ask')" class="row">
+        <span v-if="bytes > questionByteLimit" role="alert" class="ai-error"
+          >已输入 {{ bytes }} 字节，请缩短到 {{ questionByteLimit }} 字节以内。</span
+        >
+        <label v-if="canSend('ask') && canSend('index')" class="row">
           <input v-model="semantic" type="checkbox" :disabled="busy" />
-          语义检索（会将问题发给 OpenAI 生成向量）
+          语义检索（仅提问时使用，有可用索引才发送问题生成向量）
         </label>
         <div class="row wrap">
-          <button class="btn" type="submit" :disabled="busy || !question.trim()">本地检索</button>
+          <button class="btn" type="submit" :disabled="busy || invalidQuestion">本地检索</button>
           <button
             class="btn btn-primary"
             type="button"
-            :disabled="busy || !question.trim() || !canSend('ask')"
+            :disabled="busy || invalidQuestion || !canSend('ask')"
             @click="search('auto', true)"
           >
             向 OpenAI 提问
@@ -593,7 +767,7 @@ function applyReview() {
           </button>
         </div>
       </form>
-      <p v-if="!canSend('ask')" class="muted">
+      <p v-if="!pendingSettings && !canSend('ask') && !missingScope" class="muted">
         可继续本地检索。向 OpenAI 提问需要启用问答并配置全局 API Key。
       </p>
       <div v-if="searchState === 'noWiki'" class="ai-stack">
@@ -617,6 +791,7 @@ function applyReview() {
       <p v-else-if="searchState === 'noEvidence'">当前授权范围内没有足够证据。</p>
       <p v-else-if="searchState === 'raw'" class="muted">结果来自原始笔记。</p>
       <p v-else-if="searchState === 'wiki'" class="muted">结果来自已发布 Wiki。</p>
+      <p v-if="coverage" class="muted">{{ coverage }}</p>
       <p v-if="truncated" class="muted">本次已达到检索上限，可缩小范围或细化问题。</p>
       <p v-if="answer" class="ai-answer">{{ answer }}</p>
       <ul v-if="evidence.length" class="ai-list" aria-label="已核对的证据">
@@ -648,6 +823,15 @@ function applyReview() {
       </section>
     </section>
 
+    <BriefReview
+      v-else-if="tab === 'brief' && current && status"
+      :key="current"
+      :workspace-id="current"
+      :sources="allowedNotes"
+      :can-ask="canSend('ask')"
+      @usage="updateUsage"
+      @lock="briefing = $event"
+    />
     <section v-else-if="tab === 'organize'" class="panel ai-section">
       <h2>笔记整理</h2>
       <p class="muted">仅发送选中笔记正文，确认后才修改原稿。</p>
@@ -679,7 +863,9 @@ function applyReview() {
           </button>
         </div>
       </div>
-      <p v-if="!canSend('organize')" class="muted">启用笔记整理并配置全局 API Key 后可生成候选。</p>
+      <p v-if="!pendingSettings && !canSend('organize')" class="muted">
+        启用笔记整理并配置全局 API Key 后可生成候选。
+      </p>
       <ul v-if="organizeHistory?.length" class="ai-list" aria-label="整理历史">
         <li v-for="item in organizeHistory" :key="item.id" class="row wrap ai-record">
           <div class="ai-path">
@@ -797,6 +983,12 @@ function applyReview() {
               </div>
             </div>
           </div>
+          <div v-if="pendingSettings" class="row wrap" role="status">
+            有未保存的工作区设置，模型请求已暂停。保存全局 Key 不会提交这些修改。
+            <button class="btn" type="button" :disabled="busy" @click="acceptStatus(status)">
+              恢复已保存设置
+            </button>
+          </div>
           <p class="muted ai-meters">
             今日 USD {{ money(status.usage.todayMicros) }} · 本月 USD
             {{ money(status.usage.monthMicros) }} · 已预留 USD
@@ -848,14 +1040,21 @@ function applyReview() {
           <button
             class="btn"
             type="button"
-            :disabled="busy || !indexPlan?.fragments || !canSend('index')"
+            :disabled="busy || !indexPlan?.pending || !canSend('index')"
             @click="confirmation = 'rebuild-index'"
           >
-            重建语义索引
+            更新语义索引
           </button>
         </div>
         <div v-if="indexPlan" class="ai-stack">
-          <p>计划 {{ indexPlan.fragments }} 个片段 · 已有 {{ indexPlan.indexed }} 个可用索引片段</p>
+          <p>
+            已采集 {{ indexPlan.fragments }} 个片段 · 可用向量 {{ indexPlan.indexed }} 个 ·
+            本批待处理 {{ indexPlan.pending }} 个
+          </p>
+          <p v-if="indexPlan.truncated">已达到采集上限，请缩小授权范围后复核。</p>
+          <p v-if="indexPlan.pending + indexPlan.indexed < indexPlan.fragments">
+            每批最多 128 段，后续批次仍需你确认。
+          </p>
           <details v-if="indexPlan.paths.length">
             <summary>来源文件（{{ indexPlan.paths.length }}）</summary>
             <ul class="ai-path">
@@ -892,7 +1091,7 @@ function applyReview() {
       :open="confirmation !== null"
       :title="
         confirmation === 'rebuild-index'
-          ? '确认重建语义索引'
+          ? '确认更新语义索引'
           : confirmation === 'delete-key'
             ? '确认清除全局 Key'
             : '确认清理'
@@ -900,7 +1099,7 @@ function applyReview() {
       @close="confirmation = null"
     >
       <p v-if="confirmation === 'rebuild-index'">
-        {{ indexPlan?.fragments }} 个片段将发送到 OpenAI。
+        本次将发送 {{ indexPlan?.pending }} 个片段到 OpenAI，已匹配的片段不会重复发送。
       </p>
       <p v-else-if="confirmation === 'delete-key'">
         所有工作区会停止使用此 Key，仍保留各自的授权与预算设置。

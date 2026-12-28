@@ -274,6 +274,7 @@ fn walk(base: &Path, dir: &Path, depth: usize, accumulator: &mut ScanAccumulator
                 relative_path,
                 name,
                 is_dir: true,
+                modified_ns: None,
                 modified_at,
                 size: 0,
             });
@@ -283,6 +284,11 @@ fn walk(base: &Path, dir: &Path, depth: usize, accumulator: &mut ScanAccumulator
                 relative_path,
                 name,
                 is_dir: false,
+                modified_ns: metadata
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as u64),
                 modified_at,
                 size,
             });

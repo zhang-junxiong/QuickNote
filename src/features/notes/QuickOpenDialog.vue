@@ -437,6 +437,14 @@ async function onKeydown(event: KeyboardEvent) {
             </li>
           </template>
         </ul>
+        <div v-if="scope === 'body' && body.hasMore.value && !body.busy.value" class="row wrap">
+          <span v-if="body.error.value && body.hits.value.length" role="alert">{{
+            body.error.value
+          }}</span>
+          <button type="button" class="btn" :disabled="busy" @click="body.loadMore">
+            {{ body.error.value ? "重试检索" : "加载更多正文结果" }}
+          </button>
+        </div>
         <QuickOpenNotePreview
           v-if="highlightedNote && previewTarget"
           :note="highlightedNote"

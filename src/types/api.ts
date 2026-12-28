@@ -275,6 +275,18 @@ export interface ImportPreview {
   previewToken: string;
 }
 
+export interface BackupPreview {
+  revision: string;
+  notes: string[];
+  attachments: string[];
+  other: string[];
+  totalBytes: number;
+  draftCount: number | null;
+  referencesIncomplete: boolean;
+  skippedPrivate: number;
+  warnings: string[];
+}
+
 export interface BackupCreateResult {
   path: string;
   bytes: number;
@@ -364,6 +376,7 @@ export interface TrashItem {
 }
 
 export interface RecoveryDraft {
+  draftId?: string;
   relativePath: string;
   content: string;
   baseRevision: string;

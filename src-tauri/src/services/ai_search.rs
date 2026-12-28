@@ -19,14 +19,14 @@ const MAX_CORPUS_BYTES: usize = 24 * 1024 * 1024;
 const MAX_CHUNKS: usize = 4_096;
 const MAX_WIKIS: usize = 32;
 const MAX_WIKI_FILES: usize = 1_024;
-const MAX_EMBEDDINGS: usize = 128;
+mod vectors;
+pub use vectors::vector_plan;
 const MAX_VECTOR_DIMENSIONS: usize = 3_072;
 const MAX_RESULTS: usize = 5;
 const MAX_QUERY_BYTES: usize = 2_048;
 const MAX_ANSWER_BYTES: usize = 12_288;
 const MAX_TURNS: usize = 32;
 const MAX_STATE_BYTES: usize = wiki_model::MAX_DOCUMENT_BYTES;
-const INDEX_VERSION: u32 = 1;
 const HISTORY_VERSION: u32 = 2;
 const INDEX_FILE: &str = "vectors.json";
 const HISTORY_FILE: &str = "conversations.json";
@@ -53,6 +53,7 @@ pub struct Chunk {
 
 #[derive(Debug, Default)]
 pub struct Corpus {
+    pub index_scope: String,
     pub has_wiki: bool,
     pub truncated: bool,
     pub chunks: Vec<Chunk>,
@@ -95,17 +96,8 @@ pub struct SearchResult {
     pub state: SearchState,
     pub evidence: Vec<Evidence>,
     pub truncated: bool,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VectorIndex {
-    version: u32,
-    workspace_id: String,
-    corpus_revision: String,
-    model: String,
-    dimensions: usize,
-    vectors: Vec<Vec<f32>>,
+    pub fragments: usize,
+    pub semantic_fragments: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -447,12 +439,12 @@ fn embedding_chunks(corpus: &Corpus) -> Vec<&Chunk> {
         .iter()
         .filter(|chunk| chunk.kind == EvidenceKind::Note);
     let mut entries = Vec::new();
-    while entries.len() < MAX_EMBEDDINGS {
+    while entries.len() < MAX_CHUNKS {
         match (wiki.next(), notes.next()) {
             (None, None) => break,
             (Some(one), Some(two)) => {
                 entries.push(one);
-                if entries.len() < MAX_EMBEDDINGS {
+                if entries.len() < MAX_CHUNKS {
                     entries.push(two);
                 }
             }
@@ -462,6 +454,7 @@ fn embedding_chunks(corpus: &Corpus) -> Vec<&Chunk> {
     entries
 }
 
+#[cfg(test)]
 pub fn embedding_inputs(corpus: &Corpus) -> Vec<String> {
     embedding_chunks(corpus)
         .into_iter()
@@ -543,58 +536,6 @@ fn valid_vector(vector: &[f32], dimensions: usize) -> bool {
         && (1..=MAX_VECTOR_DIMENSIONS).contains(&dimensions)
         && vector.iter().all(|value| value.is_finite())
         && vector.iter().any(|value| *value != 0.0)
-}
-
-fn index(local: &Path, workspace_id: &str, corpus: &Corpus) -> Option<VectorIndex> {
-    let saved = read_state::<VectorIndex>(local, INDEX_FILE)
-        .ok()
-        .flatten()?;
-    (saved.version == INDEX_VERSION
-        && saved.workspace_id == workspace_id
-        && saved.corpus_revision == corpus_revision(corpus)
-        && saved.vectors.len() == embedding_chunks(corpus).len()
-        && saved
-            .vectors
-            .iter()
-            .all(|vector| valid_vector(vector, saved.dimensions)))
-    .then_some(saved)
-}
-
-pub fn index_size(local: &Path, workspace_id: &str, corpus: &Corpus) -> usize {
-    index(local, workspace_id, corpus).map_or(0, |index| index.vectors.len())
-}
-
-pub fn save_index(
-    local: &Path,
-    workspace_id: &str,
-    corpus: &Corpus,
-    model: &str,
-    vectors: Vec<Vec<f32>>,
-) -> Result<(), AppError> {
-    let dimensions = vectors.first().map_or(0, Vec::len);
-    if model.is_empty()
-        || vectors.is_empty()
-        || vectors.len() != embedding_chunks(corpus).len()
-        || vectors
-            .iter()
-            .any(|vector| !valid_vector(vector, dimensions))
-    {
-        return Err(AppError::invalid_argument(
-            "语义索引与当前文本、模型或向量尺寸不匹配",
-        ));
-    }
-    write_state(
-        local,
-        INDEX_FILE,
-        &VectorIndex {
-            version: INDEX_VERSION,
-            workspace_id: workspace_id.to_owned(),
-            corpus_revision: corpus_revision(corpus),
-            model: model.to_owned(),
-            dimensions,
-            vectors,
-        },
-    )
 }
 
 fn clear_state(local: &Path, name: &str) -> Result<(), AppError> {
@@ -740,34 +681,34 @@ pub fn search(
     if query.is_empty() || query.len() > MAX_QUERY_BYTES {
         return Err(AppError::invalid_argument("请输入不超过 2048 字节的查询"));
     }
-    let result = |state, hits: Vec<&Chunk>| SearchResult {
+    let result = |state, hits: Vec<&Chunk>, semantic_fragments: usize| SearchResult {
         state,
         evidence: hits.into_iter().map(evidence).collect(),
         truncated: corpus.truncated,
+        fragments: corpus.chunks.len(),
+        semantic_fragments,
     };
     if matches!(mode, SearchMode::Auto) && !corpus.has_wiki {
-        return Ok(result(SearchState::NoWiki, Vec::new()));
+        return Ok(result(SearchState::NoWiki, Vec::new(), 0));
     }
     let words = terms(&query.to_lowercase());
     let semantic = query_embedding
-        .and_then(|(model, query_vector)| {
-            let saved = index(local, workspace_id, corpus)?;
-            if saved.model != model || !valid_vector(query_vector, saved.dimensions) {
-                return None;
-            }
-            Some(
-                embedding_chunks(corpus)
-                    .into_iter()
-                    .zip(saved.vectors)
-                    .map(|(chunk, vector)| (chunk, cosine(query_vector, &vector)))
-                    .collect::<Vec<_>>(),
-            )
+        .map(|(model, query_vector)| {
+            let saved = vector_plan(local, workspace_id, corpus, model);
+            embedding_chunks(corpus)
+                .into_iter()
+                .zip(saved.vectors)
+                .filter_map(|(chunk, vector)| {
+                    let v = vector?;
+                    valid_vector(query_vector, v.len()).then(|| (chunk, cosine(query_vector, &v)))
+                })
+                .collect::<Vec<_>>()
         })
         .unwrap_or_default();
     if matches!(mode, SearchMode::Auto) {
         let wiki = ranked(corpus, &words, &semantic, EvidenceKind::Wiki);
         if !wiki.is_empty() {
-            return Ok(result(SearchState::Wiki, wiki));
+            return Ok(result(SearchState::Wiki, wiki, semantic.len()));
         }
     }
     let raw = ranked(corpus, &words, &semantic, EvidenceKind::Note);
@@ -776,7 +717,7 @@ pub fn search(
     } else {
         SearchState::Raw
     };
-    Ok(result(state, raw))
+    Ok(result(state, raw, semantic.len()))
 }
 
 pub fn revalidate(corpus: &Corpus, selected: &[Evidence]) -> bool {
@@ -1088,16 +1029,17 @@ mod tests {
         let corpus = collect(&root, &local.path().join("wiki"), |_| true).unwrap();
         let partition = local.path().join("uuid-one");
         assert_eq!(embedding_inputs(&corpus).len(), 1);
-        save_index(
-            &partition,
-            "one",
-            &corpus,
-            "test-model",
-            vec![vec![1.0, 0.0]],
-        )
-        .unwrap();
-        assert_eq!(index_size(&partition, "one", &corpus), 1);
-        assert_eq!(index_size(&partition, "two", &corpus), 0);
+        vector_plan(&partition, "one", &corpus, "test-model")
+            .save(&partition, vec![vec![1.0, 0.0]])
+            .unwrap();
+        assert_eq!(
+            vector_plan(&partition, "one", &corpus, "test-model").indexed,
+            1
+        );
+        assert_eq!(
+            vector_plan(&partition, "two", &corpus, "test-model").indexed,
+            0
+        );
         let semantic = search(
             &partition,
             "one",
@@ -1123,12 +1065,18 @@ mod tests {
             SearchState::NoEvidence
         );
         let revoked = collect(&root, &local.path().join("wiki"), |_| false).unwrap();
-        assert_eq!(index_size(&partition, "one", &revoked), 0);
+        assert_eq!(
+            vector_plan(&partition, "one", &revoked, "test-model").indexed,
+            0
+        );
         assert!(!revalidate(&revoked, &semantic.evidence));
         fs::write(&original, "# 新松树\n松树在山上\n").unwrap();
         let updated = collect(&root, &local.path().join("wiki"), |_| true).unwrap();
         assert!(!same_corpus(&corpus, &updated));
-        assert_eq!(index_size(&partition, "one", &updated), 0);
+        assert_eq!(
+            vector_plan(&partition, "one", &updated, "test-model").indexed,
+            0
+        );
         assert!(!root.path().join(INDEX_FILE).exists());
         clear_index(&partition).unwrap();
         assert!(!partition.join(INDEX_FILE).exists());

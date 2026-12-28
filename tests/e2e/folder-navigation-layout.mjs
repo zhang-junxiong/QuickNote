@@ -219,7 +219,7 @@ async function checkNoteListLayout(page, width) {
   await toggle.click();
   await state(false);
   for (const [title, mode] of [
-    ["最近编辑", "recent"],
+    ["最近打开", "recent"],
     ["回收站", "trash"],
     ["恢复中心", "recovery"],
   ]) {

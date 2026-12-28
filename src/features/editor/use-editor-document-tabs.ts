@@ -101,6 +101,13 @@ export function useEditorDocumentTabs(ports: EditorDocumentTabPorts) {
       editingLocked.value = false;
       actionLock.busy = false;
     }
+    if (
+      tab.kind === "workspace" &&
+      session.path === tab.relativePath &&
+      session.workspaceId === tab.workspaceId &&
+      !session.exitLocked
+    )
+      ports.focus();
   }
 
   async function openTab(tab: EditorTab) {

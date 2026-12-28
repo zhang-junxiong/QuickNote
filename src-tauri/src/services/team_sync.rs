@@ -1,3 +1,4 @@
+pub(crate) mod activity;
 mod resolutions;
 pub use resolutions::Decisions;
 

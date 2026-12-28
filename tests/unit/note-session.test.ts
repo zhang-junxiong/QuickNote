@@ -224,6 +224,7 @@ describe("note-session 保存链路", () => {
       "本地未保存内容",
       "rev-start",
       null,
+      expect.any(String),
     );
   });
 
@@ -265,7 +266,13 @@ describe("note-session 保存链路", () => {
     expect(session.content).toBe(draft);
     expect(session.baseRevision).toBe("rev-table");
     expect(session.conflict).toEqual({ reason: "modified", diskRevision: "rev-external" });
-    expect(mocks.recoveryPut).toHaveBeenCalledWith("Inbox/a.md", draft, "rev-table", null);
+    expect(mocks.recoveryPut).toHaveBeenCalledWith(
+      "Inbox/a.md",
+      draft,
+      "rev-table",
+      null,
+      expect.any(String),
+    );
     expect(mocks.write).not.toHaveBeenCalled();
   });
 
@@ -299,7 +306,13 @@ describe("note-session 保存链路", () => {
     mocks.read.mockResolvedValueOnce(documentOf(disk, "rev-external"));
     await expect(session.useDiskVersion()).resolves.toBe(true);
     expect(session.content).toBe(disk);
-    expect(mocks.recoveryPut).toHaveBeenLastCalledWith("Inbox/a.md", draft, "rev-table", null);
+    expect(mocks.recoveryPut).toHaveBeenLastCalledWith(
+      "Inbox/a.md",
+      draft,
+      "rev-table",
+      null,
+      expect.any(String),
+    );
   });
 
   it("另存副本等待期间收到表格输入时保留原笔记的后续编辑", async () => {
@@ -354,6 +367,57 @@ describe("note-session 保存链路", () => {
       null,
     );
     expect(store.recoveryDraft).toBeNull();
+  });
+
+  it("保留待处理草稿；继续编辑不允许用旧稿覆盖，也不会按路径清除", async () => {
+    const draft = {
+      relativePath: "Inbox/a.md",
+      draftId: "d1",
+      content: "唯一恢复稿",
+      baseRevision: "r1",
+      savedAt: "2026-12-27",
+    };
+    mocks.read.mockResolvedValue(documentOf("原文", "r1"));
+    mocks.recoveryGet.mockResolvedValue(draft);
+    store = useNoteSessionStore();
+    await store.open(draft.relativePath);
+    store.updateContent("继续写入");
+    expect(await store.restoreRecoveryDraft()).toBe(false);
+    await store.flushUntilClean();
+    expect(store.content).toBe("继续写入");
+    expect(store.recoveryDraft).toEqual(draft);
+    expect(await store.restoreRecoveryDraft()).toBe(false);
+    expect(mocks.recoveryRemove).not.toHaveBeenCalled();
+    expect(mocks.write).toHaveBeenCalledTimes(1);
+  });
+
+  it("磁盘已变更时拒绝直接恢复，保留原稿和旧草稿", async () => {
+    mocks.read.mockResolvedValue(documentOf("新磁盘文本", "r2"));
+    mocks.recoveryGet.mockResolvedValue({
+      relativePath: "Inbox/a.md",
+      content: "旧草稿",
+      baseRevision: "r1",
+      savedAt: "2026-12-27",
+    });
+    store = useNoteSessionStore();
+    await store.open("Inbox/a.md");
+    expect(await store.restoreRecoveryDraft()).toBe(false);
+    expect(store.content).toBe("新磁盘文本");
+    expect(store.recoveryDraft?.content).toBe("旧草稿");
+    expect(mocks.write).not.toHaveBeenCalled();
+  });
+
+  it("无改动的缺源标签允许退出，但刷盘不清除冲突或报告已保存", async () => {
+    mocks.read.mockResolvedValue(documentOf("原文", "r1"));
+    mocks.stat.mockRejectedValueOnce({ code: "NOTE_NOT_FOUND", message: "已移动" });
+    store = useNoteSessionStore();
+    await store.open("Inbox/a.md");
+    await store.pollExternal();
+    expect(await store.flushUntilClean()).toBe(true);
+    expect(store.saveState).toBe("conflict");
+    expect(store.conflict?.reason).toBe("deleted");
+    expect(mocks.write).not.toHaveBeenCalled();
+    expect(await store.close()).toBe(true);
   });
 
   it("保存进行中再次刷盘不会使用过期版本号", async () => {

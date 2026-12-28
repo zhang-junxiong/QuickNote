@@ -17,6 +17,17 @@ let workspace: ReturnType<typeof useWorkspaceStore>;
 
 beforeEach(() => {
   vi.spyOn(workspaceService, "legacyPending").mockResolvedValue([]);
+  vi.spyOn(backupService, "preview").mockResolvedValue({
+    notes: ["测试.md"],
+    attachments: ["文件.png"],
+    other: ["其他.csv"],
+    totalBytes: 1052,
+    skippedPrivate: 1,
+    draftCount: 2,
+    warnings: [],
+    referencesIncomplete: false,
+    revision: "confirmed",
+  });
 });
 afterEach(() => {
   mounted?.unmount();
@@ -130,6 +141,30 @@ it("allows restoring without a workspace while disabling creation of an empty ba
   expect(document.querySelector<HTMLElement>("#workspace")!.style.display).not.toBe("none");
 });
 
+async function reviewAndConfirm() {
+  button("创建备份…").click();
+  await vi.waitFor(() => expect(document.querySelector(".backup-review")).not.toBeNull());
+  button("确认并选择保存位置…").click();
+  await nextTick();
+}
+
+it("shows the included and excluded files before opening the picker and supports cancellation", async () => {
+  const pick = vi.spyOn(backupService, "pickOutput");
+  const create = vi.spyOn(backupService, "create");
+  await open("/workspaces?tab=backup");
+  button("创建备份…").click();
+  await vi.waitFor(() =>
+    expect(document.querySelector(".backup-review")?.textContent).toContain("其他.csv"),
+  );
+  expect(document.querySelector(".backup-review")?.textContent).toContain("2 份");
+  expect(backupService.preview).toHaveBeenCalledWith("ws-test", "D:/测试笔记", false);
+  button("取消备份").click();
+  await nextTick();
+  expect(document.querySelector(".backup-review")).toBeNull();
+  expect(pick).not.toHaveBeenCalled();
+  expect(create).not.toHaveBeenCalled();
+});
+
 it.each([
   { id: "ws-other", root: "D:/测试笔记" },
   { id: "ws-test", root: "D:/已移动的笔记" },
@@ -147,7 +182,7 @@ it.each([
     await open("/workspaces?tab=backup");
     const error = vi.spyOn(useToastStore(), "error");
     const start = button("创建备份…");
-    start.click();
+    await reviewAndConfirm();
     start.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await nextTick();
     expect(picker).toHaveBeenCalledTimes(1);
@@ -180,8 +215,7 @@ it("releases backup busy state on picker cancellation and freezes the chosen Git
   });
   await open("/workspaces?tab=backup");
   const start = button("创建备份…");
-  start.click();
-  await nextTick();
+  await reviewAndConfirm();
   expect(start.disabled).toBe(true);
   expect(button("从备份恢复…").disabled).toBe(true);
   finishPicker(null);
@@ -191,13 +225,13 @@ it("releases backup busy state on picker cancellation and freezes the chosen Git
   const includeGit = document.querySelector<HTMLInputElement>("#backup .checkbox input")!;
   includeGit.checked = true;
   includeGit.dispatchEvent(new Event("change", { bubbles: true }));
-  start.click();
   await nextTick();
+  await reviewAndConfirm();
   includeGit.checked = false;
   includeGit.dispatchEvent(new Event("change", { bubbles: true }));
   finishPicker("D:/隔离备份.zip");
   await vi.waitFor(() =>
-    expect(create).toHaveBeenCalledExactlyOnceWith("D:/隔离备份.zip", true, "ws-test"),
+    expect(create).toHaveBeenCalledExactlyOnceWith("D:/隔离备份.zip", true, "ws-test", "confirmed"),
   );
   expect(picker).toHaveBeenCalledTimes(2);
   await vi.waitFor(() => expect(start.disabled).toBe(false));

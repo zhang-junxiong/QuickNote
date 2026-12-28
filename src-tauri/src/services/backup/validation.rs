@@ -28,7 +28,7 @@ pub(super) fn zip_error(error: zip::result::ZipError) -> AppError {
 }
 
 /// 路径是否相同或位于另一个路径内部（Windows 下不区分大小写）。
-pub(super) fn is_same_or_inside(path: &Path, root: &Path) -> bool {
+pub(crate) fn is_same_or_inside(path: &Path, root: &Path) -> bool {
     let path_key = display_path(path)
         .trim_end_matches(['\\', '/'])
         .to_lowercase();

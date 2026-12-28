@@ -28,6 +28,8 @@ import DailyNoteActions from "./DailyNoteActions.vue";
 import LocalSyncBadge from "@/features/sync/LocalSyncBadge.vue";
 import { useWorkspaceSession } from "./use-workspace-session";
 import { defineAsyncComponent } from "vue";
+import { evidenceVisit, evidenceRange } from "@/features/ai/evidence-visit";
+import type { ProjectView } from "./project-views";
 import SidebarNav from "./SidebarNav.vue";
 import PanelDivider from "./PanelDivider.vue";
 import { usePanelLayout } from "./panel-layout";
@@ -51,6 +53,11 @@ const noteList = ref<InstanceType<typeof NoteListPane> | null>(null);
 const sidebar = ref<InstanceType<typeof SidebarNav> | null>(null);
 const editorPane = ref<InstanceType<typeof EditorPane> | null>(null);
 const unlisteners: Array<() => void> = [];
+let disposed = false;
+function trackListener(remove: () => void) {
+  if (disposed) remove();
+  else unlisteners.push(remove);
+}
 const defaultAppsPrompt = ref(false);
 const dismissedWorkspaceError = shallowRef<typeof workspace.error>(null);
 const visibleWorkspaceError = computed(() =>
@@ -61,6 +68,67 @@ const quickHeadingNavigation =
   shallowRef<ReturnType<InstanceType<typeof EditorPane>["prepareHeadingNavigation"]>>(null);
 const quickOpening = ref(false);
 const globalCommandsOpen = ref(false);
+const ProjectViews = defineAsyncComponent(() => import("./ProjectViews.vue"));
+const showingViews = ref(false);
+const applyingView = ref(false);
+function showViews() {
+  if (workspace.configured && !session.exitLocked && !applyingView.value && finishTableEdit())
+    showingViews.value = true;
+}
+async function openProjectView(view: ProjectView) {
+  const id = workspace.currentWorkspaceId,
+    base = workspace.root;
+  if (!id || !base || applyingView.value || session.exitLocked || !finishTableEdit()) return;
+  const same = () =>
+    id === workspace.currentWorkspaceId && base === workspace.root && !session.exitLocked;
+  showingViews.value = false;
+  applyingView.value = true;
+  try {
+    if (session.loading || session.moveLocked || !(await session.flushUntilClean()) || !same()) {
+      toast.error("当前编辑尚未保存或工作区已变化，未打开视图。");
+      return;
+    }
+    const known = new Set(workspace.notes.map((item) => item.relativePath));
+    const paths = view.paths.filter((p) => known.has(p));
+    const target = paths.includes(view.active) ? view.active : paths[0];
+    if (
+      view.folder &&
+      !workspace.scan?.entries.some((f) => f.isDir && f.relativePath === view.folder)
+    ) {
+      toast.error("视图的目录已不存在。请重新选择范围。");
+      return;
+    }
+    if (target) {
+      const opened = await session.open(target, id);
+      if (!same()) return;
+      if (
+        !opened ||
+        session.workspaceId !== id ||
+        session.workspaceRoot !== base ||
+        session.path !== target
+      ) {
+        toast.error(session.saveError?.message ?? "未能打开所选视图的笔记");
+        return;
+      }
+      workspace.selectNote(target);
+      session.addViewTabs(id, paths);
+    }
+    workspace.selectFolder(view.folder);
+    await nextTick();
+    if (!same()) return;
+    if (view.query) {
+      workspace.searchOptions = { ...view.options };
+      revealNoteList();
+      await noteList.value?.restoreSearch(view.query);
+    } else if (target) showCompactEditor();
+    else revealNoteList();
+    if (same() && paths.length !== view.paths.length)
+      toast.info("已跳过 " + (view.paths.length - paths.length) + " 篇缺失的笔记");
+  } finally {
+    applyingView.value = false;
+  }
+}
+
 const AttachmentManager = defineAsyncComponent(() => import("./AttachmentManager.vue"));
 const attachments = ref<{ id: string; root: string } | null>(null);
 function showAttachments() {
@@ -91,6 +159,7 @@ const commands = computed<WindowCommand[]>(() => {
   ];
   if (workspace.configured)
     entries.push(
+      { id: "app.projectViews", label: "项目视图", run: showViews },
       { id: "app.new", label: "新建笔记", shortcut: "Ctrl+N", run: () => createNote() },
       { id: "app.open", label: "快速打开笔记", shortcut: "Ctrl+P", run: openQuickOpen },
       {
@@ -100,6 +169,14 @@ const commands = computed<WindowCommand[]>(() => {
         run: () => void showWorkspaceSearch(),
       },
       { id: "app.sync", label: "打开云同步", run: () => void openWorkspaceTool("/sync") },
+      {
+        id: "app.inbox",
+        label: "收件箱待整理",
+        run: () => {
+          workspace.setView("inbox");
+          revealNoteList();
+        },
+      },
       { id: "app.daily", label: "打开今日笔记", run: () => void daily.value?.openToday() },
       { id: "app.attachments", label: "附件管理", run: showAttachments },
       { id: "app.tasks", label: "查看待办事项", run: showTasks },
@@ -453,6 +530,41 @@ const saveLabel = computed(() => {
   }
 });
 
+const returningFromAI = computed(
+  () =>
+    evidenceVisit.value?.workspaceId === workspace.currentWorkspaceId &&
+    evidenceVisit.value?.root === workspace.root,
+);
+onMounted(async () => {
+  const visit = evidenceVisit.value;
+  if (!visit) return;
+  if (!returningFromAI.value) {
+    evidenceVisit.value = null;
+    return;
+  }
+  const { source } = visit;
+  if (source.kind !== "note" || session.path !== source.relativePath) return;
+  if (compactLayout.value) compactPane.value = "editor";
+  await nextTick();
+  if (
+    evidenceVisit.value !== visit ||
+    !returningFromAI.value ||
+    session.path !== source.relativePath ||
+    session.workspaceId !== visit.workspaceId
+  )
+    return;
+  if (session.baseRevision !== source.revision || session.dirty) {
+    toast.info("证据版本已变化，请返回问答重新核对。");
+    return;
+  }
+  const match = evidenceRange(session.content, source.lineStart, source.lineEnd, visit.question);
+  if (!match || !editorPane.value?.revealSearchMatch(match))
+    toast.info("未能定位该片段，请返回问答重新核对。");
+});
+watch([() => workspace.currentWorkspaceId, () => workspace.root], () => {
+  if (!returningFromAI.value) evidenceVisit.value = null;
+});
+
 const workspaceReady = useWorkspaceSession(() => editorPane.value?.rememberVisiblePosition());
 function scheduleWorkspaceRefresh() {
   if (refreshTimer !== null) window.clearTimeout(refreshTimer);
@@ -464,6 +576,8 @@ function scheduleWorkspaceRefresh() {
 }
 
 onMounted(async () => {
+  // The list may be interactive before the native prompt and event subscriptions finish.
+  window.addEventListener("keydown", onKeydown, true);
   compactMedia?.addEventListener("change", onCompactLayout);
   void workspace.refreshAll().then(workspaceReady);
   void app.refreshShortcutStatus();
@@ -473,29 +587,30 @@ onMounted(async () => {
     defaultAppsPrompt.value = false;
   }
 
+  if (disposed) return;
   try {
     const { listen } = await import("@tauri-apps/api/event");
-    unlisteners.push(
+    trackListener(
       await listen("quicknote-workspace-changed", () => {
         scheduleWorkspaceRefresh();
       }),
     );
-    unlisteners.push(
+    trackListener(
       await listen("quicknote-workspace-switched", () => {
         void workspace.refreshAll();
       }),
     );
-    unlisteners.push(
+    trackListener(
       await listen<string>("quicknote-window-error", (event) => {
         toast.error(event.payload);
       }),
     );
-    unlisteners.push(
+    trackListener(
       await listen("quicknote-open-sync", () => {
         if (finishTableEdit()) void router.push("/sync");
       }),
     );
-    unlisteners.push(
+    trackListener(
       await listen<string>("quicknote-sync-flush-failed", (event) => {
         toast.error(event.payload);
       }),
@@ -503,11 +618,10 @@ onMounted(async () => {
   } catch {
     // 浏览器预览环境没有 Tauri 窗口 API。
   }
-
-  window.addEventListener("keydown", onKeydown, true);
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   compactMedia?.removeEventListener("change", onCompactLayout);
   for (const unlisten of unlisteners) unlisten();
   unlisteners.length = 0;
@@ -770,10 +884,16 @@ function selectCompactPane(pane: typeof compactPane.value) {
 }
 
 function showCompactEditor() {
-  if (compactLayout.value) {
-    compactPane.value = "editor";
-    void nextTick(() => editorPane.value?.focus());
-  }
+  if (compactLayout.value) compactPane.value = "editor";
+  const key = session.editorDocumentKey;
+  void nextTick(() => {
+    if (
+      key === session.editorDocumentKey &&
+      !session.exitLocked &&
+      !document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]')
+    )
+      void editorPane.value?.focus();
+  });
 }
 
 async function focusCreatedTemplate({
@@ -1018,6 +1138,14 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
         笔记列表
       </button>
 
+      <button
+        type="button"
+        v-if="returningFromAI"
+        class="btn btn-ghost"
+        @click="openWorkspaceTool('/ai')"
+      >
+        <AppIcon name="back" :size="14" />返回问答
+      </button>
       <div class="topbar-spacer" />
 
       <button
@@ -1036,6 +1164,14 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
         label="工具"
         :disabled="switchingWorkspace || openingFolder || session.exitLocked"
       >
+        <button
+          type="button"
+          role="menuitem"
+          :disabled="!workspace.configured || applyingView"
+          @click="showViews"
+        >
+          <AppIcon name="panel" :size="15" />项目视图
+        </button>
         <button type="button" role="menuitem" title="打开 Wiki" @click="openWorkspaceTool('/wiki')">
           <AppIcon name="file" :size="15" />Wiki 知识库
         </button>
@@ -1161,6 +1297,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
       />
       <NoteListPane
         v-show="!noteListCollapsed"
+        :rows-hidden="noteListCollapsed || (compactLayout && visibleCompactPane !== 'notes')"
         id="note-list"
         ref="noteList"
         @opened-note="showCompactEditor"
@@ -1246,6 +1383,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
       <WindowZoomIndicator />
       <span class="status-item status-version">v{{ app.version }}</span>
     </footer>
+    <ProjectViews v-if="showingViews" @close="showingViews = false" @apply="openProjectView" />
     <AttachmentManager
       v-if="attachments"
       :workspace-id="attachments.id"
@@ -1648,6 +1786,12 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
 
   .status-workspace,
   .status-note-count {
+    display: none;
+  }
+}
+
+@media (max-height: 240px) {
+  .app-shell:has([data-compact-pane="editor"] .editor-notices) > .topbar {
     display: none;
   }
 }

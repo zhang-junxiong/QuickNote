@@ -120,6 +120,7 @@ interface TrashItem {
 }
 
 interface RecoveryDraft {
+  draftId: string; // 等待用户选择的这一版草稿
   relativePath: string;
   content: string;
   baseRevision: string;
@@ -322,16 +323,16 @@ interface CredentialStatus {
 
 | 命令 | 参数 | 返回 | 状态 |
 |---|---|---|---|
-| `recovery_put` | `{ relativePath, content, baseRevision }` | `void` | 已实现；写入 AppData，不写入笔记仓库 |
-| `recovery_get` | `{ relativePath }` | `RecoveryDraft \| null` | 已实现 |
-| `recovery_list` | — | `RecoveryDraft[]` | 已实现 |
-| `recovery_delete` | `{ relativePath }` | `void` | 已实现 |
+| `recovery_put` | `{ relativePath, content, baseRevision, workspaceId?, writer? }` | `void` | 本机 AppData 内按会话 UUID 写入。旧版无 writer 的草稿仍可读取 |
+| `recovery_get` | `{ relativePath, workspaceId? }` | `RecoveryDraft \| null` | 读取该路径最新草稿 |
+| `recovery_list` | `{ workspaceId? }` | `RecoveryDraft[]` | 保留同路径的不同版本 |
+| `recovery_delete` | `{ relativePath, workspaceId?, draftId }` | `void` | 只移除已核对的对应版本，文件写入后仅自动清理内容及基准修订一致的草稿 |
 
 ### Search
 
 | 命令 | 参数 | 返回 | 状态 |
 |---|---|---|---|
-| `search_query` | `{ query, folderRelativePath?, limit? }` | `SearchHit[]` | 已实现；标题+正文，中文子串匹配，标题命中优先，默认 50 条 |
+| `search_query` | `{ query, folderRelativePath?, limit?, workspaceId?, options? }` | `SearchHit[]` | 混合搜索优先标题。options.bodyOnly 先筛正文，options.offset 指定起始条目，默认 50 条，上限 200 条 |
 | `search_rebuild_index` | — | `number` | 已实现；重建后返回索引笔记数 |
 
 搜索索引位于 `%APPDATA%\QuickNote\index\<workspace-hash>.json`，只保存可重建的派生数据，不是正文来源。索引按文件修改时间与大小增量刷新，JSON 损坏时自动重建。
@@ -715,13 +716,18 @@ interface WorkspaceRecord {
 | 命令 | 参数 | 返回 | 说明 |
 |---|---|---|---|
 | `backup_pick_output` / `backup_pick_archive` / `backup_pick_target` | — | `string \| null` | 原生路径选择器 |
-| `backup_create` | `workspaceId?, outputPath, includeGit?` | `BackupCreateResult` | 手动备份，临时文件写入后原子发布 |
+| `backup_preview` | `workspaceId, expectedWorkspaceRoot, includeGit` | `BackupPreview` | 仅读本机文件，按 Markdown、已识别附件、其他文件归类，展示草稿数、跳过项与文件版本。 |
+| `backup_create` | `workspaceId?, outputPath, includeGit?, expectedRevision?` | `BackupCreateResult` | 界面确认后回传预览版本，核对文件内容与范围，临时文件写入后原子发布。旧调用可省略版本。 |
+| `portable_selection_preview` | `source: {workspaceId, workspaceRoot, paths}` | `Preview` | 主窗口选择 2 至 48 个文件。返回笔记、已去重附件、异常与未选链接、同名附件、含外部地址的来源及复核版本。 |
+| `portable_selection_save` | `source, revision` | `string \| null` | 选择库外位置后重做预览并核对版本，仅另存新 ZIP。取消时返回空值。 |
 | `backup_inspect` | `path` | `BackupInspection` | 读取清单摘要，不解压 |
 | `backup_restore` | `path, targetParent, directoryName?` | `BackupRestoreResult` | 校验后恢复到新目录 |
 
 清单结构（归档根目录 `quicknote-backup.json`）：`formatVersion`、`workspaceLineageId`、`createdAt`、`includeGit`、`entries[{path, bytes, sha256}]`、`git`。
 
 创建与恢复按同一规则校验共享身份、条目路径与大小。创建发现无效共享身份或恢复时会冲突的条目名称时返回 `INVALID_ARGUMENT`，保留已有备份文件。
+
+整库预览统计的是当前已检出的文件。选中的 Git 历史仍在创建时单独检查。多篇便携包只读已经保存的 Markdown 和直接引用的受支持附件，保留正文与相对目录。每篇上限 8 MiB、每个附件 16 MiB、总量 128 MiB，最多核对 256 对来源和本地目标。外部路径不跟随，其他笔记不自动加入。
 
 ### 12.6 Windows 默认应用引导
 
@@ -780,7 +786,9 @@ AI 命令和 AI 候选发布只接受 Tauri 主窗口的调用。除全局 Key �
 | `ai_wiki_preview` | `sourceRoot`, `operationId` | 工作区授权范围内的 Wiki 增强候选，后续仍用 `wiki_publish`。 |
 | `ai_search_local` | `question`, `mode` | Wiki 优先或原始笔记本地证据，不发送请求。 |
 | `ai_index_plan` / `ai_index_rebuild` | 无 / `operationId, expectedRevision` | 待向量化的来源、既有记录数与范围指纹，或授权范围内新索引数量。 |
-| `ai_answer` | `question`, `mode`, `semantic`, `operationId` | 经 Rust 核对的回答、来源和状态。 |
+| `ai_answer` | `question`, `mode`, `semantic`, `operationId` | 答案与来源，包含 truncated、fragments 和实际用于语义匹配的 semanticFragments。 |
+| `ai_brief_plan` | `paths` | 2–12 篇已授权 Markdown 的本机摘录与复核版本，每篇开头最多 80 行和 3 KiB。 |
+| `ai_brief_generate` | `paths`, `expectedRevision`, `operationId` | 明确确认后使用问答授权和预算，提交编号与所列摘录，返回已核对来源编号的候选条目。命令不写原稿。 |
 | `ai_validate_evidence` / `ai_history` | `evidence` / 无 | 打开引用前检查授权、文件版本与行段，或返回仍可核对的本机对话。 |
 | `ai_clear_local` | `index`, `conversations`, `organizeHistory`, `confirm` | 显式清理选择的私有记录。 |
 
@@ -792,6 +800,7 @@ AI 命令和 AI 候选发布只接受 Tauri 主窗口的调用。除全局 Key �
 
 | 命令 | 参数 | 行为 |
 | --- | --- | --- |
+| `sync_local_overview` | `workspaceId, expectedWorkspaceRoot, notePath?` | 仅读本机配置、范围与最近结果。返回 `kind, lastSuccess, lastAttempt, failed, previewFailed, cancelled, fileIncluded`。本篇是否在目录范围内可以未知，不能据此断言远端已有该版本。 |
 | `sync_get_status` / `sync_set_mode` | `workspaceId?` / `workspaceId?, mode` | 返回或更新 `disabled`、`enabled`、`paused`。绑定及本地笔记保留。 |
 | `cloud_add_gitee_account` | `token` | 经固定 API 核对身份后保存私人令牌，返回无令牌的账号 DTO。 |
 | `cloud_list_repositories` / `cloud_list_organizations` / `cloud_create_repository` / `cloud_bind_workspace` | 原参数及 `workspaceId?` | 固定选定的工作区和账号。创建默认私有，绑定不转换成其他账号。 |

@@ -42,10 +42,20 @@ pub(super) fn now_iso() -> String {
     chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
 }
 
+type SourceFile = (String, PathBuf, u64, String);
+struct Inventory {
+    files: Vec<SourceFile>,
+    entries: Vec<BackupEntry>,
+    warnings: Vec<String>,
+    skipped_private: usize,
+    revision: String,
+}
+
 fn collect_files(
     root: &WorkspaceRoot,
     warnings: &mut Vec<String>,
-) -> Result<Vec<(String, PathBuf, u64, String)>, AppError> {
+    skipped: &mut usize,
+) -> Result<Vec<SourceFile>, AppError> {
     let mut collected = Vec::new();
     let mut stack = vec![root.path().to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -56,13 +66,12 @@ fn collect_files(
                 continue;
             }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = entry?;
             let path = entry.path();
-            let file_type = match entry.file_type() {
-                Ok(file_type) => file_type,
-                Err(_) => continue,
-            };
-            if file_type.is_symlink() {
+            let metadata = std::fs::symlink_metadata(&path)?;
+            let file_type = metadata.file_type();
+            if crate::services::wiki_model::wiki_link(&metadata) {
                 warnings.push(format!(
                     "跳过链接：{}",
                     path.strip_prefix(root.path())
@@ -83,6 +92,7 @@ fn collect_files(
                 // 私有目录在任意层级都要整体跳过，避免把 Git 数据或本机元数据写进备份。
                 let relative_text = relative.to_string_lossy().replace('\\', "/");
                 if is_skipped_dir(&relative_text) {
+                    *skipped += 1;
                     continue;
                 }
                 stack.push(path);
@@ -93,6 +103,7 @@ fn collect_files(
             }
             let relative_text = relative.to_string_lossy().replace('\\', "/");
             if is_private_path(&relative_text, true) {
+                *skipped += 1;
                 if relative
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -108,7 +119,6 @@ fn collect_files(
             }
             // 与恢复共用同一路径约束：不能在创建阶段交付一个后续无法恢复的 ZIP。
             validate_entry_path(&relative_text)?;
-            let metadata = std::fs::metadata(&path)?;
             if metadata.len() > MAX_FILE_BYTES {
                 warnings.push(format!("跳过超大文件：{}", relative.to_string_lossy()));
                 continue;
@@ -121,12 +131,112 @@ fn collect_files(
     Ok(collected)
 }
 
-/// 创建手动 ZIP 备份。写入临时文件并校验后再原子发布。
+fn inventory(
+    root: &WorkspaceRoot,
+    include_git: bool,
+    lineage: Option<&str>,
+) -> Result<Inventory, AppError> {
+    let mut warnings = Vec::new();
+    if root.path().join(".git/info/sparse-checkout").try_exists()? {
+        if include_git {
+            return Err(AppError::invalid_argument(
+                "当前只检出了部分目录。请切换为全部目录后再备份 Git 历史，或仅备份当前已检出的文件。",
+            ));
+        }
+        warnings.push("本次仅备份本机已检出的文件。".to_string());
+    }
+    let mut skipped_private = 0;
+    let files = collect_files(root, &mut warnings, &mut skipped_private)?;
+    let entries: Vec<BackupEntry> = files
+        .iter()
+        .map(|(path, _, size, hash)| BackupEntry {
+            path: path.clone(),
+            bytes: *size,
+            sha256: hash.clone(),
+        })
+        .collect();
+    validate_manifest_scope(&entries, lineage)?;
+    validate_manifest_entries(&entries)?;
+    warnings.sort();
+    let revision = hash_bytes(
+        &serde_json::to_vec(&(
+            display_path(root.path()),
+            lineage,
+            include_git,
+            &entries,
+            &warnings,
+            skipped_private,
+        ))
+        .map_err(|_| AppError::internal("无法校验备份清单"))?,
+    );
+    Ok(Inventory {
+        files,
+        entries,
+        warnings,
+        skipped_private,
+        revision,
+    })
+}
+
+/// 只读检查工作区载荷。附件识别仅用于分组，不决定收录范围。
+pub fn preview_backup(
+    root: &WorkspaceRoot,
+    include_git: bool,
+    lineage: Option<&str>,
+    draft_count: Option<usize>,
+) -> Result<super::BackupPreview, AppError> {
+    let inventory = inventory(root, include_git, lineage)?;
+    let catalog = crate::services::attachments::audit(root);
+    let references_incomplete = catalog
+        .as_ref()
+        .map_or(true, |info| info.incomplete || info.has_wiki);
+    let referenced: std::collections::HashSet<_> = catalog
+        .into_iter()
+        .flat_map(|info| info.files)
+        .filter(|item| !item.notes.is_empty())
+        .map(|item| item.path.to_lowercase())
+        .collect();
+    let mut preview = super::BackupPreview {
+        revision: inventory.revision,
+        notes: vec![],
+        attachments: vec![],
+        other: vec![],
+        total_bytes: 0,
+        draft_count,
+        references_incomplete,
+        skipped_private: inventory.skipped_private,
+        warnings: inventory.warnings,
+    };
+    for entry in inventory.entries {
+        preview.total_bytes += entry.bytes;
+        if crate::services::notes::is_markdown(&entry.path) {
+            preview.notes.push(entry.path);
+        } else if referenced.contains(&entry.path.to_lowercase()) {
+            preview.attachments.push(entry.path);
+        } else {
+            preview.other.push(entry.path);
+        }
+    }
+    Ok(preview)
+}
+
+#[cfg(test)]
 pub fn create_backup(
     root: &WorkspaceRoot,
     output: &Path,
     include_git: bool,
     lineage_id: Option<String>,
+) -> Result<BackupCreateResult, AppError> {
+    create_checked(root, output, include_git, lineage_id, None)
+}
+
+/// 创建手动 ZIP 备份。写入临时文件并校验后再原子发布。
+pub fn create_checked(
+    root: &WorkspaceRoot,
+    output: &Path,
+    include_git: bool,
+    lineage_id: Option<String>,
+    expected: Option<&str>,
 ) -> Result<BackupCreateResult, AppError> {
     if !output.is_absolute() {
         return Err(AppError::invalid_argument("备份输出路径必须是绝对路径"));
@@ -146,26 +256,19 @@ pub fn create_backup(
         .parent()
         .ok_or_else(|| AppError::invalid_argument("备份输出路径缺少父目录"))?;
 
-    let mut warnings = Vec::new();
-    if root.path().join(".git/info/sparse-checkout").try_exists()? {
-        if include_git {
-            return Err(AppError::invalid_argument(
-                "当前只检出了部分目录。请切换为全部目录后再备份 Git 历史，或仅备份当前已检出的文件。",
-            ));
-        }
-        warnings.push("本次仅备份本机已检出的文件。".to_string());
+    let Inventory {
+        files,
+        entries,
+        mut warnings,
+        revision,
+        ..
+    } = inventory(root, include_git, lineage_id.as_deref())?;
+    if expected.is_some_and(|token| token != revision) {
+        return Err(AppError::new(
+            ErrorCode::ExternalModificationConflict,
+            "文件或备份范围已变化，请重新查看清单后再创建备份",
+        ));
     }
-    let files = collect_files(root, &mut warnings)?;
-    let entries: Vec<BackupEntry> = files
-        .iter()
-        .map(|(path, _, size, hash)| BackupEntry {
-            path: path.clone(),
-            bytes: *size,
-            sha256: hash.clone(),
-        })
-        .collect();
-    validate_manifest_scope(&entries, lineage_id.as_deref())?;
-    validate_manifest_entries(&entries)?;
     std::fs::create_dir_all(parent)?;
 
     let git_bundle = if include_git {

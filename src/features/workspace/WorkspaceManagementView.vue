@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { normalizeApiError } from "@/services/ipc";
+import FileReview from "@/components/ui/FileReview.vue";
 import { backupService } from "@/services/backup.service";
 import { workspaceService } from "@/services/workspace.service";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type {
+  BackupPreview,
   BackupCreateResult,
   BackupInspection,
   BackupRestoreResult,
@@ -24,6 +26,17 @@ function selectTab(tab: "manage" | "backup") {
 const includeGit = ref(false);
 const backupBusy = ref(false);
 const lastBackup = ref<BackupCreateResult | null>(null);
+const pendingBackup = shallowRef<{
+  workspaceId: string;
+  root: string;
+  withGit: boolean;
+  plan: BackupPreview;
+} | null>(null);
+let request = 0;
+watch([() => workspace.currentWorkspaceId, () => workspace.root, includeGit, activeTab], () => {
+  request++;
+  pendingBackup.value = null;
+});
 const lastRestore = ref<BackupRestoreResult | null>(null);
 /** F09：恢复前必须先展示清单与目标，并由用户确认。 */
 const pendingRestore = ref<{
@@ -105,7 +118,19 @@ async function confirmDelete() {
   else toast.success("工作区目录已永久删除（远端仓库未受影响）");
 }
 
-async function createBackup() {
+function formatBackupSize(bytes: number) {
+  if (bytes < 1024) return bytes.toLocaleString("zh-CN") + " 字节";
+  const unit = bytes < 1048576 ? "KiB" : "MiB";
+  return (
+    (bytes / (unit === "KiB" ? 1024 : 1048576)).toLocaleString("zh-CN", {
+      maximumFractionDigits: 2,
+    }) +
+    " " +
+    unit
+  );
+}
+
+async function reviewBackup() {
   if (backupBusy.value) return;
   const workspaceId = workspace.currentWorkspaceId;
   const root = workspace.root;
@@ -114,6 +139,25 @@ async function createBackup() {
     toast.error("请先选择工作区");
     return;
   }
+  const turn = ++request;
+  backupBusy.value = true;
+  pendingBackup.value = null;
+  pendingRestore.value = null;
+  lastBackup.value = null;
+  try {
+    const plan = await backupService.preview(workspaceId, root, withGit);
+    if (request === turn) pendingBackup.value = { workspaceId, root, withGit, plan };
+  } catch (error) {
+    toast.error(`无法查看备份范围：${normalizeApiError(error).message}`);
+  } finally {
+    backupBusy.value = false;
+  }
+}
+
+async function createBackup() {
+  const pending = pendingBackup.value;
+  if (backupBusy.value || !pending) return;
+  const { workspaceId, root, withGit, plan } = pending;
   backupBusy.value = true;
   try {
     const output = await backupService.pickOutput();
@@ -122,10 +166,12 @@ async function createBackup() {
       toast.error("工作区已变化，已取消备份，请重新操作");
       return;
     }
-    lastBackup.value = await backupService.create(output, withGit, workspaceId);
+    lastBackup.value = await backupService.create(output, withGit, workspaceId, plan.revision);
+    pendingBackup.value = null;
     toast.success(`备份已创建：${lastBackup.value.path}`);
-    for (const warning of lastBackup.value.warnings) toast.info(warning);
+    if (lastBackup.value.warnings.length) toast.info("备份包含提示，请核对下方清单");
   } catch (error) {
+    pendingBackup.value = null;
     toast.error(`备份失败：${normalizeApiError(error).message}`);
   } finally {
     backupBusy.value = false;
@@ -133,6 +179,7 @@ async function createBackup() {
 }
 
 async function restoreBackup() {
+  pendingBackup.value = null;
   const archive = await backupService.pickArchive();
   if (!archive) return;
   backupBusy.value = true;
@@ -344,21 +391,70 @@ onMounted(() => {
         </p>
         <div class="row wrap">
           <label class="checkbox">
-            <input v-model="includeGit" type="checkbox" />
+            <input v-model="includeGit" type="checkbox" :disabled="backupBusy" />
             包含 Git 历史
           </label>
           <button
             class="btn btn-primary"
             :disabled="backupBusy || !workspace.configured"
-            @click="createBackup"
+            @click="reviewBackup"
           >
             创建备份…
           </button>
           <button class="btn" :disabled="backupBusy" @click="restoreBackup">从备份恢复…</button>
         </div>
+        <p v-if="backupBusy" role="status">正在处理备份，请稍候…</p>
+        <div v-if="pendingBackup" class="confirm-box backup-review">
+          <h3>
+            核对备份范围 · {{ formatBackupSize(pendingBackup.plan.totalBytes) }}（压缩前，不含历史）
+          </h3>
+          <p>
+            整库恢复会带上未引用的普通文件。只想交付资料，请用笔记列表中的「打包多篇笔记」或编辑器中的单篇便携包。
+          </p>
+          <p v-if="pendingBackup.withGit" class="warnings">
+            另含可备份的 Git
+            历史，可能包含已删除的文件。历史不在以下文件清单内，将在创建时单独检查。
+          </p>
+          <FileReview label="Markdown 文件" :paths="pendingBackup.plan.notes" />
+          <FileReview label="识别到引用的附件" :paths="pendingBackup.plan.attachments" />
+          <FileReview
+            label="其他文件（含工作区标识和未引用文件）"
+            :paths="pendingBackup.plan.other"
+            expanded
+          />
+          <p v-if="pendingBackup.plan.referencesIncomplete" class="muted small">
+            部分引用无法完整检查，请一并核对其他文件。
+          </p>
+          <p>
+            仅含已落盘的内容。本机待恢复草稿（{{
+              pendingBackup.plan.draftCount === null
+                ? "数量未知"
+                : pendingBackup.plan.draftCount + " 份"
+            }}）、QuickNote 的本机设置和授权信息不随备份恢复。跳过
+            {{ pendingBackup.plan.skippedPrivate }} 个私有文件或目录。
+          </p>
+          <FileReview
+            v-if="pendingBackup.plan.warnings.length"
+            label="跳过项与提示"
+            :paths="pendingBackup.plan.warnings"
+            expanded
+          />
+          <div class="row wrap">
+            <button class="btn btn-primary" :disabled="backupBusy" @click="createBackup">
+              确认并选择保存位置…
+            </button>
+            <button class="btn" :disabled="backupBusy" @click="pendingBackup = null">
+              取消备份
+            </button>
+          </div>
+        </div>
         <dl v-if="lastBackup" class="kv">
           <dt>备份文件</dt>
           <dd class="mono">{{ lastBackup.path }}</dd>
+          <template v-if="lastBackup.warnings.length"
+            ><dt>备份提示</dt>
+            <dd><FileReview label="查看详情" :paths="lastBackup.warnings" /></dd
+          ></template>
           <dt>条目数</dt>
           <dd>
             {{ lastBackup.entries }} 个（含 Git 历史：{{ lastBackup.includeGit ? "是" : "否" }}）
@@ -388,7 +484,7 @@ onMounted(() => {
             <dt>清单条目</dt>
             <dd>
               {{ pendingRestore.inspection.entries }} 个 ·
-              {{ (pendingRestore.inspection.totalBytes / 1024 / 1024).toFixed(2) }} MiB
+              {{ formatBackupSize(pendingRestore.inspection.totalBytes) }}
             </dd>
             <dt>Git 历史</dt>
             <dd>{{ pendingRestore.inspection.includeGit ? "包含" : "不包含" }}</dd>
@@ -572,6 +668,13 @@ onMounted(() => {
 }
 .small {
   font-size: 12px;
+}
+.backup-review {
+  font-size: 13px;
+  line-height: 1.6;
+}
+.backup-review p {
+  margin: 6px 0 10px;
 }
 .backup-scope {
   font-size: 13px;

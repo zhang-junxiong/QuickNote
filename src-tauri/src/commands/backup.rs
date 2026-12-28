@@ -73,11 +73,34 @@ pub async fn backup_pick_target(app: AppHandle) -> Result<Option<String>, AppErr
 }
 
 #[tauri::command]
+pub async fn backup_preview(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    expected_workspace_root: String,
+    include_git: bool,
+) -> Result<backup_service::BackupPreview, AppError> {
+    let scope = state.workspace_scope_for(Some(&workspace_id))?;
+    super::notes::ensure_expected_root(scope.root.path(), Some(&expected_workspace_root))?;
+    let wiki_local = state.workspace_dir("wiki", &scope.partition);
+    let lineage = state.workspace_record(&workspace_id)?.lineage_id;
+    let data_dir = state.data_dir.clone();
+    run_blocking("backup_preview", move || {
+        super::wiki::require_complete_publications(&wiki_local)?;
+        let drafts = crate::services::recovery::list(&data_dir, &scope.partition)
+            .map(|items| items.len())
+            .ok();
+        backup_service::preview_backup(&scope.root, include_git, lineage.as_deref(), drafts)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn backup_create(
     state: State<'_, AppState>,
     workspace_id: Option<String>,
     output_path: String,
     include_git: Option<bool>,
+    expected_revision: Option<String>,
 ) -> Result<backup_service::BackupCreateResult, AppError> {
     let scope = state.workspace_scope_for(workspace_id.as_deref())?;
     let root = scope.root;
@@ -96,7 +119,13 @@ pub async fn backup_create(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         super::wiki::require_complete_publications(&wiki_local)?;
-        backup_service::create_backup(&root, &output, include_git, lineage_id)
+        backup_service::create_checked(
+            &root,
+            &output,
+            include_git,
+            lineage_id,
+            expected_revision.as_deref(),
+        )
     })
     .await
 }

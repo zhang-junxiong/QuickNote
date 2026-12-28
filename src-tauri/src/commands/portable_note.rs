@@ -3,7 +3,7 @@ use crate::filesystem::paths::display_path;
 use crate::security::assets::external_asset_root;
 use crate::services::{
     background::run_blocking,
-    portable_note::{prepare, Package, Preview},
+    portable_note::{delivery, prepare, Package, Preview},
 };
 use crate::state::AppState;
 use serde::Deserialize;
@@ -99,6 +99,80 @@ pub async fn portable_note_save(
             ));
         }
         package.write(&output)?;
+        Ok(Some(display_path(&output)))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Selection {
+    workspace_id: String,
+    workspace_root: String,
+    paths: Vec<String>,
+}
+
+impl Selection {
+    fn root(
+        &self,
+        state: &AppState,
+        label: &str,
+    ) -> Result<crate::filesystem::paths::WorkspaceRoot, AppError> {
+        if label != "main"
+            || self.workspace_id.trim().is_empty()
+            || self.workspace_root.trim().is_empty()
+            || state.current_workspace_id().as_deref() != Some(&self.workspace_id)
+        {
+            return Err(AppError::invalid_argument("请选择当前工作区的笔记"));
+        }
+        let scope = state.workspace_scope_for(Some(&self.workspace_id))?;
+        super::notes::ensure_expected_root(scope.root.path(), Some(&self.workspace_root))?;
+        Ok(scope.root)
+    }
+}
+
+#[tauri::command]
+pub async fn portable_selection_preview(
+    app: AppHandle,
+    window: WebviewWindow,
+    source: Selection,
+) -> Result<delivery::Preview, AppError> {
+    run_blocking("portable_selection_preview", move || {
+        let root = source.root(&app.state::<AppState>(), window.label())?;
+        Ok(delivery::prepare(&root, &source.paths)?.preview)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn portable_selection_save(
+    app: AppHandle,
+    window: WebviewWindow,
+    source: Selection,
+    revision: String,
+) -> Result<Option<String>, AppError> {
+    run_blocking("portable_selection_save", move || {
+        let state = app.state::<AppState>();
+        source.root(&state, window.label())?;
+        let Some(chosen) = app
+            .dialog()
+            .file()
+            .set_title("另存多篇笔记交付包")
+            .set_file_name("笔记交付包.zip")
+            .add_filter("ZIP 压缩包", &["zip"])
+            .set_parent(&window)
+            .blocking_save_file()
+        else {
+            return Ok(None);
+        };
+        let path = chosen
+            .into_path()
+            .map_err(|_| AppError::invalid_argument("请选择本地 ZIP 保存位置"))?;
+        let output = super::document_export::validate_export_destination(&path, "zip")?;
+        let root = source.root(&state, window.label())?;
+        let package = delivery::prepare(&root, &source.paths)?;
+        source.root(&state, window.label())?;
+        package.save(&root, &output, &revision)?;
         Ok(Some(display_path(&output)))
     })
     .await

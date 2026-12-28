@@ -124,6 +124,38 @@ afterEach(() => {
 });
 
 describe("工作区搜索选项与请求隔离", () => {
+  it("第 51 条仅用于判断下一页，切换条件后迟到的分页不会追加到新结果", async () => {
+    const w = useWorkspaceStore();
+    await w.refreshStatus();
+    const hits = Array.from({ length: 52 }, (_, i) => ({
+      relativePath: i + ".md",
+      title: "记录" + i,
+      snippet: "old",
+      modifiedAt: null,
+      matchInTitle: false,
+    }));
+    mocks.searchQuery.mockResolvedValueOnce(hits.slice(0, 51));
+    await w.runSearch("old");
+    expect(w.searchHits).toHaveLength(50);
+    expect(w.hasMore).toBe(true);
+    let done!: (value: SearchHit[]) => void;
+    mocks.searchQuery.mockReturnValueOnce(new Promise<SearchHit[]>((resolve) => (done = resolve)));
+    const next = w.loadMoreHits();
+    expect(mocks.searchQuery).toHaveBeenLastCalledWith(
+      "old",
+      null,
+      51,
+      "ws-a",
+      expect.objectContaining({ offset: 50 }),
+    );
+    mocks.searchQuery.mockResolvedValueOnce([]);
+    await w.runSearch("other");
+    done(hits.slice(50));
+    await next;
+    expect(w.searchHits).toHaveLength(0);
+    expect(w.hasMore).toBe(false);
+    expect(w.morePending).toBe(false);
+  });
   it("切换选项保留文件夹并抑制旧请求，默认标志可恢复", async () => {
     const workspace = useWorkspaceStore();
     await workspace.refreshStatus();
@@ -138,12 +170,12 @@ describe("工作区搜索选项与请求隔离", () => {
     const generation = workspace.searchGeneration;
     const filtered = workspace.toggleSearchOption("caseSensitive");
     expect(workspace.searchGeneration).toBeGreaterThan(generation);
-    expect(mocks.searchQuery).toHaveBeenNthCalledWith(1, "WiFi", "团队/文档", 50, "ws-a", {
+    expect(mocks.searchQuery).toHaveBeenNthCalledWith(1, "WiFi", "团队/文档", 51, "ws-a", {
       caseSensitive: false,
       wholeWord: false,
       regexp: false,
     });
-    expect(mocks.searchQuery).toHaveBeenNthCalledWith(2, "WiFi", "团队/文档", 50, "ws-a", {
+    expect(mocks.searchQuery).toHaveBeenNthCalledWith(2, "WiFi", "团队/文档", 51, "ws-a", {
       caseSensitive: true,
       wholeWord: false,
       regexp: false,
@@ -174,14 +206,14 @@ describe("工作区搜索选项与请求隔离", () => {
     await workspace.refreshStatus();
     await workspace.toggleSearchOption("regexp", "  Wi.Fi  ");
     expect(workspace.searchQuery).toBe("  Wi.Fi  ");
-    expect(mocks.searchQuery).toHaveBeenLastCalledWith("  Wi.Fi  ", null, 50, "ws-a", {
+    expect(mocks.searchQuery).toHaveBeenLastCalledWith("  Wi.Fi  ", null, 51, "ws-a", {
       caseSensitive: false,
       wholeWord: false,
       regexp: true,
     });
     await workspace.toggleSearchOption("regexp");
     expect(workspace.searchQuery).toBe("Wi.Fi");
-    expect(mocks.searchQuery).toHaveBeenLastCalledWith("Wi.Fi", null, 50, "ws-a", {
+    expect(mocks.searchQuery).toHaveBeenLastCalledWith("Wi.Fi", null, 51, "ws-a", {
       caseSensitive: false,
       wholeWord: false,
       regexp: false,
@@ -539,6 +571,7 @@ describe("F04 会话与工作区隔离", () => {
       "旧根未保存内容",
       "rev-old",
       "ws-a",
+      expect.any(String),
     );
     expect(mocks.read).toHaveBeenLastCalledWith("Inbox/a.md", "ws-a");
     expect(session.content).toBe("新根磁盘内容");
@@ -642,6 +675,7 @@ describe("F04 会话与工作区隔离", () => {
       "A 未保存",
       "rev-Inbox/a.md",
       "ws-a",
+      expect.any(String),
     );
 
     mocks.recoveryPut.mockRejectedValue({ code: "IO_ERROR", message: "草稿目录不可写" });

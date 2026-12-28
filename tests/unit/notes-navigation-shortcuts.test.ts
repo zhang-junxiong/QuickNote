@@ -7,6 +7,7 @@ import MainWindow from "@/features/notes/MainWindow.vue";
 import { documentHeadings } from "@/features/notes/document-outline";
 import { rankQuickOpenNotes } from "@/features/notes/quick-open";
 import { useAppStore } from "@/stores/app";
+import { systemService } from "@/services/system.service";
 import { useNoteSessionStore } from "@/stores/note-session";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { NoteSummary, SearchOptions } from "@/types/api";
@@ -205,6 +206,7 @@ describe("工作区导航快捷键", () => {
     ["paused", true, "同步已暂停"],
     ["disabled", false, "同步已关闭"],
     ["team", false, "上次同步 12/18 09:15"],
+    ["team", true, "上次同步失败"],
   ] as const)("状态栏分开显示本地保存和 %s 同步状态", async (kind, failed, expected) => {
     const originalInvoke = vi.mocked(invoke).getMockImplementation()!;
     vi.mocked(invoke)
@@ -220,16 +222,64 @@ describe("工作区导航快捷键", () => {
     const badge = document.querySelector<HTMLAnchorElement>(".statusbar .sync-badge")!;
     expect(document.querySelector(".save-badge")?.textContent).toContain("已保存到本机");
     expect(badge.textContent?.trim()).toBe(expected);
-    expect(badge.getAttribute("aria-label")).toBe(expected);
+    expect(badge.getAttribute("aria-label")).toContain(expected);
+    expect(badge.title).toContain("工作区上次成功");
+    expect(badge.title).toContain("本篇同步范围待检查");
     expect(badge.title).toContain(expected + "。未自动检查远端");
     expect(badge.getAttribute("href")).toBe(kind === "team" ? "/sync?tab=team-directory" : "/sync");
-    expect(badge.classList.contains("failed")).toBe(kind === "whole" && failed);
+    expect(badge.classList.contains("failed")).toBe(
+      (kind === "whole" || kind === "team") && failed,
+    );
     expect(badge.querySelector(".sync-time")?.textContent?.trim()).toBe(
-      kind === "team" ? "09:15" : undefined,
+      kind === "team" && !failed ? "09:15" : undefined,
     );
     const commands = vi.mocked(invoke).mock.calls.map(([command]) => command);
-    expect(commands.filter((name) => name.startsWith("sync_"))).toEqual(["sync_local_overview"]);
+    expect([...new Set(commands.filter((name) => /^(team_)?sync_/.test(name)))]).toEqual([
+      "sync_local_overview",
+    ]);
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith(
+      "sync_local_overview",
+      expect.objectContaining({ workspaceId: "ws-b", notePath: first.relativePath }),
+    );
   });
+
+  it.each([
+    [true, false, "上次预览失败"],
+    [false, true, "上次同步已取消"],
+  ])(
+    "团队预览和取消均不能当作成功，范围外笔记单独提示 %s / %s",
+    async (previewFailed, cancelled, label) => {
+      const originalInvoke = vi.mocked(invoke).getMockImplementation()!;
+      vi.mocked(invoke)
+        .mockClear()
+        .mockImplementation(async (command, args) =>
+          command === "sync_local_overview"
+            ? {
+                kind: "team",
+                failed: previewFailed,
+                previewFailed,
+                cancelled,
+                fileIncluded: false,
+                lastSuccess: "2026-12-01T10:15:00",
+                lastAttempt: "2026-12-20T09:21:00",
+              }
+            : originalInvoke(command, args),
+        );
+      workspace.status = { ...workspace.status!, id: "ws-b", root: "D:/notes" };
+      await session.open(first.relativePath, "ws-b");
+      const badge = document.querySelector<HTMLAnchorElement>(".statusbar .sync-badge")!;
+      await vi.waitFor(() => expect(badge.textContent).toContain(label));
+      expect(badge.title).toContain("09:21");
+      expect(badge.title).toContain("10:15");
+      expect(badge.title).toContain("本篇不在同步范围内");
+      expect(badge.classList.contains("failed")).toBe(previewFailed);
+      expect(
+        vi
+          .mocked(invoke)
+          .mock.calls.filter(([name]) => /^(team_sync_|cloud_|sync_(?!local_overview))/.test(name)),
+      ).toHaveLength(0);
+    },
+  );
 
   it("进入 Wiki 前保留未提交表格和保存失败的笔记", async () => {
     const openWiki = async () => {
@@ -438,6 +488,32 @@ describe("工作区导航快捷键", () => {
     expect(workspace.selectedPath).toBe(second.relativePath);
     expect(workspace.selectedFolder).toBe("资料");
     expect(editor.focus).not.toHaveBeenCalled();
+  });
+
+  it("笔记列表先出现时 Ctrl+P 不等待系统提示和事件订阅", async () => {
+    app.unmount();
+    let ready!: (value: boolean) => void;
+    const prompt = vi.spyOn(systemService, "defaultAppsPrompt").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          ready = resolve;
+        }),
+    );
+    const pinia = createPinia();
+    app = createApp(MainWindow).use(pinia).use(router);
+    workspace = useWorkspaceStore(pinia);
+    session = useNoteSessionStore(pinia);
+    app.mount(document.body.appendChild(document.createElement("div")));
+    try {
+      await vi.waitFor(() => expect(workspace.notes).toHaveLength(2));
+      expect(prompt).toHaveBeenCalledOnce();
+      key(window, "p", { ctrlKey: true });
+      await nextTick();
+      expect(quickOpenInput()).toBeTruthy();
+    } finally {
+      ready(false);
+      prompt.mockRestore();
+    }
   });
 
   it("Ctrl+P 跳转使用本次打开时的编辑器正文和标题位置", async () => {
@@ -686,7 +762,7 @@ describe("工作区导航快捷键", () => {
     appStore.noteListCollapsed = true;
     await nextTick();
     const list = document.querySelector<HTMLElement>("#note-list")!;
-    for (const label of ["回收站", "恢复中心", "置顶笔记", "最近编辑", "全部笔记"]) {
+    for (const label of ["回收站", "恢复中心", "置顶笔记", "最近打开", "全部笔记"]) {
       if (label === "回收站" || label === "恢复中心") {
         document
           .querySelector<HTMLButtonElement>('.sidebar-nav button[aria-label="更多"]')!

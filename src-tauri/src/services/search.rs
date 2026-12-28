@@ -1,8 +1,9 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use regex::{Regex, RegexBuilder};
@@ -66,9 +67,31 @@ struct CachedIndex {
     last_refresh: Option<Instant>,
 }
 
-fn cache() -> &'static Mutex<HashMap<String, CachedIndex>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, CachedIndex>>> = OnceLock::new();
+#[derive(Default)]
+struct PartitionCache {
+    entries: Mutex<Option<CachedIndex>>,
+    invalidated: AtomicBool,
+}
+
+// Hold the registry lock only to find a partition. Disk refreshes, matching
+// and serialization in one workspace must not stall other workspaces.
+fn cache() -> &'static Mutex<HashMap<String, Arc<PartitionCache>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<PartitionCache>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn partition_cache(partition: &str) -> Arc<PartitionCache> {
+    let mut all = cache().lock().unwrap_or_else(|p| p.into_inner());
+    if all.len() >= 4 && !all.contains_key(partition) {
+        if let Some(key) = all
+            .iter()
+            .find(|(_, value)| Arc::strong_count(value) == 1)
+            .map(|(k, _)| k.clone())
+        {
+            all.remove(&key);
+        }
+    }
+    all.entry(partition.to_string()).or_default().clone()
 }
 
 fn index_path(data_dir: &Path, partition: &str) -> std::path::PathBuf {
@@ -111,9 +134,8 @@ fn refresh(index: &mut SearchIndex, root: &WorkspaceRoot) -> bool {
     let mut existing: HashMap<String, IndexEntry> = index
         .entries
         .drain(..)
-        .map(|entry| (entry.relative_path.to_lowercase(), entry))
+        .map(|entry| (entry.relative_path.clone(), entry))
         .collect();
-    let mut seen = HashSet::new();
     let mut changed = false;
 
     for entry in scan_result
@@ -121,6 +143,21 @@ fn refresh(index: &mut SearchIndex, root: &WorkspaceRoot) -> bool {
         .into_iter()
         .filter(|entry| !entry.is_dir && is_markdown(&entry.name))
     {
+        // walk() already examined type, hidden/reparse flags, size and mtime.
+        // Only reuse a prior entry for the exact spelling; newly read paths
+        // still go through the canonical workspace guard below.
+        if existing.get(&entry.relative_path).is_some_and(|previous| {
+            entry
+                .modified_ns
+                .is_some_and(|stamp| stamp != 0 && previous.modified_ns == stamp)
+                && previous.size == entry.size
+                && entry.size <= MAX_NOTE_BYTES
+        }) {
+            if let Some(previous) = existing.remove(&entry.relative_path) {
+                index.entries.push(previous);
+                continue;
+            }
+        }
         let Ok(full) = root.resolve_existing(&entry.relative_path) else {
             continue;
         };
@@ -137,16 +174,7 @@ fn refresh(index: &mut SearchIndex, root: &WorkspaceRoot) -> bool {
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|duration| duration.as_nanos() as u64)
             .unwrap_or(0);
-        let key = entry.relative_path.to_lowercase();
-        seen.insert(key.clone());
-
-        if let Some(current) = existing.remove(&key) {
-            if current.size == metadata.len() && current.modified_ns == modified_ns {
-                index.entries.push(current);
-                continue;
-            }
-        }
-
+        existing.remove(&entry.relative_path);
         let Ok(text) = std::fs::read_to_string(&full) else {
             log::warn!("笔记无法以 UTF-8 读取，未加入搜索索引");
             changed = true;
@@ -183,37 +211,31 @@ fn with_index<T>(
     partition: &str,
     action: impl FnOnce(&SearchIndex) -> T,
 ) -> Result<T, AppError> {
-    let key = partition.to_string();
     let current_root = display_path(root.path());
-    let mut guard = cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let root_changed = guard
-        .get(&key)
-        .map(|cached| !cached.index.root.eq_ignore_ascii_case(&current_root))
-        .unwrap_or(false);
-    if !guard.contains_key(&key) || root_changed {
-        // 同一分区只服务一个工作区根；根变化时必须丢弃内存索引并重新校验磁盘副本。
-        guard.insert(
-            key.clone(),
-            CachedIndex {
-                index: load_from_disk(data_dir, partition, root),
-                last_refresh: None,
-            },
-        );
+    let slot = partition_cache(partition);
+    let mut guard = slot.entries.lock().unwrap_or_else(|p| p.into_inner());
+    if guard
+        .as_ref()
+        .is_some_and(|c| !c.index.root.eq_ignore_ascii_case(&current_root))
+    {
+        *guard = None;
     }
-    let cached = guard.get_mut(&key).expect("索引已插入");
-    let due = cached
-        .last_refresh
-        .map(|last| last.elapsed() >= REFRESH_INTERVAL)
-        .unwrap_or(true);
+    let cached = guard.get_or_insert_with(|| CachedIndex {
+        index: load_from_disk(data_dir, partition, root),
+        last_refresh: None,
+    });
+    let due = slot.invalidated.swap(false, Ordering::AcqRel)
+        || cached
+            .last_refresh
+            .map(|last| last.elapsed() >= REFRESH_INTERVAL)
+            .unwrap_or(true);
     if due {
-        cached.last_refresh = Some(Instant::now());
         if refresh(&mut cached.index, root) {
             if let Err(error) = persist(data_dir, partition, &cached.index) {
                 log::warn!("搜索索引写入失败：{error}");
             }
         }
+        cached.last_refresh = Some(Instant::now());
     }
     Ok(action(&cached.index))
 }
@@ -370,6 +392,9 @@ pub fn query(
                     matcher.first(entry.lowered.get_or_init(|| entry.text.to_lowercase()))?,
                 )
             };
+            // Apply the scope before sorting and limiting. Title-only hits must not
+            // exhaust the budget of the quick-open body tab.
+            let title = if options.body_only { None } else { title };
             if title.is_some() || body.is_some() {
                 candidates.push(Candidate { entry, title, body });
             }
@@ -387,9 +412,10 @@ pub fn query(
                         .to_lowercase()
                         .cmp(&right.entry.title.to_lowercase())
                 })
+                .then_with(|| left.entry.relative_path.cmp(&right.entry.relative_path))
         });
         let mut hits = Vec::new();
-        for candidate in candidates {
+        for candidate in candidates.into_iter().skip(options.offset) {
             if let Some(hit) = build_hit(candidate, advanced)? {
                 hits.push(hit);
                 if hits.len() == limit {
@@ -502,18 +528,13 @@ fn editor_match(source: &str, range: Range<usize>) -> SearchContentMatch {
 
 /// 强制丢弃内存与磁盘索引并重建。索引损坏时也可调用。
 pub fn rebuild(data_dir: &Path, root: &WorkspaceRoot, partition: &str) -> Result<usize, AppError> {
-    let key = partition.to_string();
-    let mut guard = cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.insert(
-        key.clone(),
-        CachedIndex {
-            index: SearchIndex::default(),
-            last_refresh: None,
-        },
-    );
-    let cached = guard.get_mut(&key).expect("索引已插入");
+    let slot = partition_cache(partition);
+    let mut guard = slot.entries.lock().unwrap_or_else(|p| p.into_inner());
+    slot.invalidated.store(false, Ordering::Release);
+    let cached = guard.insert(CachedIndex {
+        index: SearchIndex::default(),
+        last_refresh: None,
+    });
     refresh(&mut cached.index, root);
     cached.last_refresh = Some(Instant::now());
     persist(data_dir, partition, &cached.index)?;
@@ -613,11 +634,13 @@ fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
 
 /// 供后端内部在保存/删除后使缓存失效（磁盘索引会在下次查询时按 mtime 刷新）。
 pub fn invalidate(partition: &str) {
-    let key = partition.to_string();
-    let mut guard = cache()
+    if let Some(slot) = cache()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.remove(&key);
+        .unwrap_or_else(|p| p.into_inner())
+        .get(partition)
+    {
+        slot.invalidated.store(true, Ordering::Release);
+    }
 }
 
 #[cfg(test)]
@@ -655,6 +678,94 @@ mod tests {
             limit,
             SearchOptions::default(),
         )
+    }
+
+    #[test]
+    fn refresh_reuses_unchanged_text_but_drops_deleted_and_renamed_paths() {
+        let (workspace, data, root) = setup();
+        let key = crate::services::storage::workspace_partition("refresh-reuse-test");
+        let old = workspace.path().join("原名.md");
+        let keep = workspace.path().join("保留.md");
+        fs::write(&old, "重复关键词").unwrap();
+        fs::write(&keep, "重复关键词").unwrap();
+        assert_eq!(
+            query(data.path(), &root, &key, "关键词", None, None)
+                .unwrap()
+                .len(),
+            2
+        );
+        fs::rename(&old, workspace.path().join("改名.md")).unwrap();
+        invalidate(&key);
+        let reused = with_index(data.path(), &root, &key, |index| {
+            index
+                .entries
+                .iter()
+                .any(|item| item.relative_path == "保留.md" && item.lowered.get().is_some())
+        })
+        .unwrap();
+        assert!(
+            reused,
+            "the cached lowercase text should survive a sibling rename"
+        );
+        let hits = query(data.path(), &root, &key, "关键词", None, None).unwrap();
+        assert!(hits.iter().any(|h| h.relative_path == "改名.md"));
+        assert!(!hits.iter().any(|h| h.relative_path == "原名.md"));
+        fs::remove_file(&keep).unwrap();
+        invalidate(&key);
+        assert_eq!(
+            query(data.path(), &root, &key, "关键词", None, None)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn body_search_filters_before_limiting_and_pages_are_disjoint() {
+        let (workspace, data, root) = setup();
+        let key = partition();
+        for i in 0..201 {
+            fs::write(
+                workspace.path().join(format!("蓝桥交付{i:03}.md")),
+                "无关正文",
+            )
+            .unwrap();
+        }
+        fs::write(workspace.path().join("答案.md"), "正文包含蓝桥交付").unwrap();
+        let run = |limit, offset, body_only| {
+            super::query(
+                data.path(),
+                &root,
+                &key,
+                "蓝桥交付",
+                None,
+                Some(limit),
+                SearchOptions {
+                    body_only,
+                    offset,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        for limit in [49, 50, 80, 81, 200] {
+            let hits = run(limit, 0, true);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].relative_path, "答案.md");
+            assert_eq!(hits[0].content_match.as_ref().unwrap().text, "蓝桥交付");
+        }
+        let mut all = run(200, 0, false);
+        assert_eq!(all.len(), 200);
+        all.extend(run(200, 200, false));
+        assert_eq!(all.len(), 202);
+        assert_eq!(
+            all.iter()
+                .map(|hit| &hit.relative_path)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            202
+        );
+        assert!(run(50, 202, false).is_empty());
     }
 
     #[test]
@@ -840,6 +951,7 @@ mod tests {
                 case_sensitive: true,
                 whole_word: true,
                 regexp: true,
+                ..SearchOptions::default()
             },
         )
         .unwrap();

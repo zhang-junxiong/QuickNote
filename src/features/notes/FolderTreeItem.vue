@@ -11,16 +11,20 @@ const props = withDefaults(
     node: FolderNode;
     revealRequest: number;
     depth?: number;
+    flatExpanded?: boolean;
     expansion?: { all: boolean };
     revealPath?: string;
     notesByFolder?: ReadonlyMap<string, readonly NoteSummary[]>;
   }>(),
   {
     depth: 0,
+    flatExpanded: undefined,
     notesByFolder: () => new Map(),
   },
 );
 const emit = defineEmits<{
+  toggle: [expanded: boolean];
+  rename: [];
   "create-child": [parent: string];
   "select-folder": [];
   "open-note": [path: string];
@@ -28,7 +32,14 @@ const emit = defineEmits<{
 
 const workspace = useWorkspaceStore();
 const renaming = ref(false);
-const expanded = ref(props.expansion?.all ?? props.depth < 1);
+const localExpanded = ref(props.expansion?.all ?? props.depth < 1);
+const expanded = computed({
+  get: () => props.flatExpanded ?? localExpanded.value,
+  set: (value: boolean) => {
+    if (props.flatExpanded === undefined) localExpanded.value = value;
+    else emit("toggle", value);
+  },
+});
 
 const active = computed(
   () => workspace.viewMode === "folder" && workspace.selectedFolder === props.node.path,
@@ -39,12 +50,13 @@ const hasChildren = computed(() => props.node.children.length > 0 || notes.value
 watch(
   () => props.expansion,
   (request) => {
-    if (request) expanded.value = request.all;
+    if (request && props.flatExpanded === undefined) expanded.value = request.all;
   },
 );
 watch(
   [() => workspace.selectedFolder, () => workspace.selectedPath, () => props.revealRequest],
   ([folder, path]) => {
+    if (props.flatExpanded !== undefined) return;
     const prefix = props.node.path + "/";
     if (
       folder?.startsWith(prefix) ||
@@ -96,7 +108,7 @@ function select() {
         type="button"
         :title="'重命名文件夹 ' + node.path"
         :aria-label="'重命名文件夹 ' + node.path"
-        @click="renaming = true"
+        @click="flatExpanded === undefined ? (renaming = true) : emit('rename')"
       >
         <AppIcon name="edit" :size="14" />
       </button>
@@ -115,7 +127,7 @@ function select() {
       :request="{ mode: 'folder', paths: [node.path] }"
       @close="renaming = false"
     />
-    <div v-if="hasChildren && expanded" class="folder-children">
+    <div v-if="flatExpanded === undefined && hasChildren && expanded" class="folder-children">
       <FolderTreeItem
         v-for="child in node.children"
         :key="child.path"

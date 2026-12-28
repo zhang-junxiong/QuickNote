@@ -124,6 +124,7 @@ export interface MoveNoteSource {
 }
 
 interface BufferedSession {
+  writer: string;
   path: string;
   workspaceId: string | null;
   workspaceRoot: string | null;
@@ -196,6 +197,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
   let pollTimer: number | null = null;
   let pollBusy = false;
   let sessionId = 0;
+  let writer: string = crypto.randomUUID();
   let openedViaWiki = false;
   let closingBufferedKey: string | null = null;
 
@@ -241,6 +243,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       workspaceId: workspaceId.value,
       workspaceRoot: workspaceRoot.value,
       viaWiki: openedViaWiki,
+      writer,
       content: content.value,
       persistedContent: persistedContent.value,
       baseRevision: baseRevision.value,
@@ -306,6 +309,37 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       deferred: t,
     }));
     return true;
+  }
+
+  // Opening a named view is additive: never close or replace a live buffer.
+  function addViewTabs(id: string, paths: readonly string[]) {
+    const workspace = useWorkspaceStore();
+    if (
+      !id ||
+      id !== workspace.currentWorkspaceId ||
+      loading.value ||
+      exitLocked.value ||
+      moveLocked.value
+    )
+      return;
+    const known = new Set(workspace.notes.map((n) => n.relativePath));
+    const existing = new Set(openSessions.value.map((t) => t.key));
+    const extra: OpenSessionInfo[] = [];
+    for (const file of paths.slice(0, 48)) {
+      const key = sessionKey(id, file);
+      if (!known.has(file) || existing.has(key) || pathIsMoving(key)) continue;
+      existing.add(key);
+      extra.push({
+        key,
+        path: file,
+        title: titleOf(file),
+        workspaceId: id,
+        active: false,
+        dirty: false,
+        deferred: { path: file, head: 0, top: 0, mode: "inline", active: false, pinned: false },
+      });
+    }
+    if (extra.length) openSessions.value = [...openSessions.value, ...extra];
   }
 
   function savedTabEntries(id: string): ResumeTab[] {
@@ -540,7 +574,8 @@ export const useNoteSessionStore = defineStore("note-session", () => {
           bufferedTarget.persistedContent = target.content;
           if (bufferedTarget.content === target.content) {
             bufferedTarget.saveState = "saved";
-            bufferedTarget.recoveryDraft = null;
+            if (bufferedTarget.recoveryDraft?.content === target.content)
+              bufferedTarget.recoveryDraft = null;
           }
         }
         return;
@@ -549,9 +584,8 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       persistedContent.value = target.content;
       if (content.value === target.content) {
         saveState.value = "saved";
-        recoveryDraft.value = null;
+        if (recoveryDraft.value?.content === target.content) recoveryDraft.value = null;
         refreshActiveTab();
-        await recoveryService.remove(target.path, target.workspaceId).catch(() => undefined);
       } else {
         // 保存期间又有新输入：保持 dirty 并继续排队，避免丢失。
         saveState.value = "dirty";
@@ -610,6 +644,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       content.value,
       baseRevision.value,
       workspaceId.value,
+      writer,
     );
     recoveryWrites.add(pending);
     try {
@@ -623,7 +658,6 @@ export const useNoteSessionStore = defineStore("note-session", () => {
   }
 
   async function persistRecovery() {
-    if (conflict.value) return;
     await writeRecoverySnapshot();
   }
 
@@ -639,14 +673,8 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     clearSaveTimer();
     if (!path.value) return true;
     if (moveLocked.value) return !dirty.value;
-    if (conflict.value) {
-      if (content.value === persistedContent.value) {
-        conflict.value = null;
-        saveState.value = "saved";
-        return true;
-      }
-      return false;
-    }
+    // A clean tab may close, but that is not a successful disk write.
+    if (conflict.value) return !dirty.value;
     if (!dirty.value && !queue.busy && !queue.waiting) return true;
     saveError.value = null;
     try {
@@ -740,16 +768,15 @@ export const useNoteSessionStore = defineStore("note-session", () => {
           snap.persistedContent = snap.content;
           snap.saveState = "saved";
           snap.saveError = null;
-          snap.recoveryDraft = null;
+          if (snap.recoveryDraft?.content === snap.content) snap.recoveryDraft = null;
           result.saved += 1;
           if (key === activeKey) {
             baseRevision.value = document.revision;
             persistedContent.value = snap.content;
             saveState.value = "saved";
             saveError.value = null;
-            recoveryDraft.value = null;
+            recoveryDraft.value = snap.recoveryDraft;
           }
-          await recoveryService.remove(snap.path, snap.workspaceId).catch(() => undefined);
           continue;
         } catch (error) {
           saveErrorForTab = normalizeApiError(error);
@@ -764,7 +791,13 @@ export const useNoteSessionStore = defineStore("note-session", () => {
 
       // 保存失败或根已变化：必须留下可恢复草稿，否则不能宣告退出成功。
       try {
-        await recoveryService.put(snap.path, snap.content, snap.baseRevision, snap.workspaceId);
+        await recoveryService.put(
+          snap.path,
+          snap.content,
+          snap.baseRevision,
+          snap.workspaceId,
+          snap.writer,
+        );
         snap.saveState = "error";
         snap.saveError = saveErrorForTab;
         result.drafts += 1;
@@ -809,16 +842,19 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     if (!path.value || loading.value || exitLocked.value || moveLocked.value) return;
     content.value = value;
     if (value === persistedContent.value) {
-      saveState.value = "saved";
+      saveState.value = conflict.value ? "conflict" : "saved";
       clearSaveTimer();
       refreshActiveTab();
       return;
     }
     saveState.value = "dirty";
     refreshActiveTab();
-    if (conflict.value) return;
-    scheduleSave();
     scheduleRecovery();
+    if (conflict.value) {
+      saveState.value = "conflict";
+      return;
+    }
+    scheduleSave();
   }
 
   /** 清空当前编辑器视图，但保留其他文档的内存快照。 */
@@ -830,6 +866,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
 
   function applyDocument(document: NoteDocument) {
     sessionId += 1;
+    writer = crypto.randomUUID();
     path.value = document.relativePath;
     invalidateTabPosition(document.content);
     content.value = document.content;
@@ -952,6 +989,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
         saveError.value = restored.saveError;
         conflict.value = restored.conflict;
         recoveryDraft.value = restored.recoveryDraft;
+        writer = restored.writer;
         loading.value = false;
         if (verifiedDocument && !dirty.value && verifiedDocument.revision !== baseRevision.value) {
           applyDocument(verifiedDocument);
@@ -965,6 +1003,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
           dirty: restored.content !== restored.persistedContent,
           active: true,
         });
+        workspace.recordOpened(nextPath, targetWorkspace, targetRoot);
         void noteService.markOpened(nextPath, targetWorkspace).catch(() => undefined);
         // 只有根目录仍一致时才恢复自动保存；重定位后的旧会话保持只读缓冲与错误提示。
         if (
@@ -985,6 +1024,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
             restored.content,
             restored.baseRevision,
             restored.workspaceId,
+            restored.writer,
           );
           toast.info("旧工作区目录的未保存内容已保留为恢复草稿");
         } catch (error) {
@@ -1021,10 +1061,14 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       const activeSession = sessionId;
       loading.value = false;
       startPolling();
+      workspace.recordOpened(nextPath, targetWorkspace, targetRoot);
       void noteService.markOpened(nextPath, targetWorkspace).catch(() => undefined);
 
       // 恢复草稿是迟到响应：必须确认会话归属未变才可采用。
-      const draft = await recoveryService.get(nextPath, targetWorkspace).catch(() => null);
+      const draft = await recoveryService.get(nextPath, targetWorkspace).catch(() => {
+        toast.error("未能核对恢复草稿，请在恢复中心重试");
+        return null;
+      });
       if (
         activeSession !== sessionId ||
         path.value !== nextPath ||
@@ -1034,8 +1078,11 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       }
       if (draft && draft.content !== document.content) {
         recoveryDraft.value = draft;
+        refreshActiveTab();
       } else if (draft) {
-        void recoveryService.remove(nextPath, targetWorkspace).catch(() => undefined);
+        void recoveryService
+          .remove(draft, targetWorkspace)
+          .catch(() => toast.error("重复草稿清理失败，已保留在恢复中心"));
       }
       return true;
     } catch (error) {
@@ -1128,7 +1175,6 @@ export const useNoteSessionStore = defineStore("note-session", () => {
         note.saveState = "saved";
         note.saveError = null;
         note.recoveryDraft = null;
-        await recoveryService.remove(note.path, note.workspaceId).catch(() => undefined);
       }
       if (!canClose()) return busy;
       rememberClosedTab(key, note, tabViews.get(key)?.view ?? fallbackView);
@@ -1293,6 +1339,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
         saveError.value = apiError;
         saveState.value = "conflict";
         clearSaveTimer();
+        void writeRecoverySnapshot();
       } else if (
         stillCurrent() &&
         verifySource &&
@@ -1321,7 +1368,13 @@ export const useNoteSessionStore = defineStore("note-session", () => {
       if (!canReplace()) return false;
       const draft = dirty.value ? content.value : null;
       if (draft !== null) {
-        await recoveryService.put(currentPath, draft, baseRevision.value, workspaceId.value);
+        await recoveryService.put(
+          currentPath,
+          draft,
+          baseRevision.value,
+          workspaceId.value,
+          writer,
+        );
         if (!canReplace() || content.value !== draft) return false;
       }
       applyDocument(document);
@@ -1808,23 +1861,41 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     }
   }
 
-  async function restoreRecoveryDraft(): Promise<boolean> {
-    const draft = recoveryDraft.value;
-    if (!draft || moveLocked.value) return false;
+  async function restoreRecoveryDraft(
+    draft: RecoveryDraft | null = recoveryDraft.value,
+  ): Promise<boolean> {
+    if (
+      !draft ||
+      draft.relativePath !== path.value ||
+      moveLocked.value ||
+      exitLocked.value ||
+      loading.value ||
+      conflict.value ||
+      !flushActiveTableEdit() ||
+      dirty.value ||
+      draft.baseRevision !== baseRevision.value ||
+      queue.busy ||
+      queue.waiting
+    )
+      return false;
     invalidateTabPosition(draft.content);
     content.value = draft.content;
-    recoveryDraft.value = null;
     saveState.value = "dirty";
     refreshActiveTab();
-    return flush();
+    return flushUntilClean();
   }
 
-  async function discardRecoveryDraft() {
-    if (moveLocked.value) return;
-    if (path.value) {
-      await recoveryService.remove(path.value, workspaceId.value).catch(() => undefined);
+  function forgetRecoveryDraft(draft: RecoveryDraft, id: string) {
+    if (
+      workspaceId.value === id &&
+      draft.draftId &&
+      recoveryDraft.value?.draftId === draft.draftId
+    ) {
+      recoveryDraft.value = null;
     }
-    recoveryDraft.value = null;
+    const note = buffered.get(sessionKey(id, draft.relativePath));
+    if (note && draft.draftId && note.recoveryDraft?.draftId === draft.draftId)
+      note.recoveryDraft = null;
   }
 
   return {
@@ -1847,6 +1918,7 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     recentTabKey,
     seedSessionTabs,
     savedTabEntries,
+    addViewTabs,
     pinTab,
     reorderTab,
     navigationHistory,
@@ -1881,6 +1953,6 @@ export const useNoteSessionStore = defineStore("note-session", () => {
     commitOrganization,
     previewBufferedOrganization,
     restoreRecoveryDraft,
-    discardRecoveryDraft,
+    forgetRecoveryDraft,
   };
 });

@@ -117,6 +117,53 @@ pub struct LocalSyncOverview {
     kind: &'static str,
     last_success: Option<String>,
     failed: bool,
+    last_attempt: Option<String>,
+    preview_failed: bool,
+    cancelled: bool,
+    file_included: Option<bool>,
+}
+
+fn whole_file_included(
+    data: &std::path::Path,
+    partition: &str,
+    path: Option<&str>,
+) -> Option<bool> {
+    let path = path.filter(|path| crate::services::notes::is_markdown(path))?;
+    let folders = sync_service::load_folder_scope(data, partition).ok()?;
+    Some(crate::git::scope::includes_payload(
+        folders.as_deref(),
+        path,
+    ))
+}
+
+fn team_overview(
+    dir: &std::path::Path,
+    binding: &crate::services::team_sync::TeamBinding,
+    note: Option<&str>,
+) -> Result<LocalSyncOverview, AppError> {
+    use crate::services::team_sync::activity::{self, Outcome};
+    let current = activity::read(dir, binding)?;
+    let last_success = std::fs::symlink_metadata(dir.join(format!("baseline-{}.json", binding.id)))
+        .ok()
+        .filter(|m| m.is_file() && !crate::services::wiki_model::wiki_link(m))
+        .and_then(|m| m.modified().ok())
+        .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
+    let outcome = current.execution.map(|(_, outcome)| outcome);
+    let preview_failed = current.preview_failed_at.is_some();
+    Ok(LocalSyncOverview {
+        kind: "team",
+        last_success,
+        last_attempt: current
+            .preview_failed_at
+            .or_else(|| current.execution.map(|(time, _)| time))
+            .map(|at| at.to_rfc3339()),
+        failed: preview_failed || outcome == Some(Outcome::Failed),
+        cancelled: !preview_failed && outcome == Some(Outcome::Cancelled),
+        preview_failed,
+        file_included: note
+            .filter(|path| crate::services::notes::is_markdown(path))
+            .map(crate::git::team_objects::is_public_path),
+    })
 }
 
 /// Only the local binding and last completed operation. No credentials, git
@@ -127,6 +174,7 @@ pub async fn sync_local_overview(
     app: AppHandle,
     workspace_id: String,
     expected_workspace_root: String,
+    note_path: Option<String>,
 ) -> Result<LocalSyncOverview, AppError> {
     run_blocking("sync_local_overview", move || {
         let state = app.state::<AppState>();
@@ -137,17 +185,7 @@ pub async fn sync_local_overview(
         super::notes::ensure_expected_root(scope.root.path(), Some(&expected_workspace_root))?;
         let dir = state.workspace_dir(super::team_sync::TEAM_SYNC_DIR, &scope.partition);
         if let Some(binding) = crate::services::team_sync::load_binding(&dir)? {
-            let last_success =
-                std::fs::symlink_metadata(dir.join(format!("baseline-{}.json", binding.id)))
-                    .ok()
-                    .filter(|m| m.is_file() && !crate::services::wiki_model::wiki_link(m))
-                    .and_then(|m| m.modified().ok())
-                    .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339());
-            return Ok(LocalSyncOverview {
-                kind: "team",
-                last_success,
-                failed: false,
-            });
+            return team_overview(&dir, &binding, note_path.as_deref());
         }
         let kind = if !state.workspace_has_sync_binding(&scope) {
             "unbound"
@@ -167,6 +205,14 @@ pub async fn sync_local_overview(
             kind,
             last_success,
             failed: records.first().is_some_and(|r| r.result == "failed"),
+            last_attempt: records.first().map(|r| r.finished_at.clone()),
+            preview_failed: false,
+            cancelled: false,
+            file_included: if kind == "unbound" {
+                None
+            } else {
+                whole_file_included(&state.data_dir, &scope.partition, note_path.as_deref())
+            },
         })
     })
     .await
@@ -628,6 +674,90 @@ pub async fn sync_clear_resolutions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_status_keeps_success_and_separates_failure_cancel_and_preview() {
+        use crate::services::team_sync::{activity, TeamBinding, TeamResult};
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let b = TeamBinding {
+            id: uuid::Uuid::new_v4().to_string(),
+            account_id: "a".into(),
+            account_login: "a".into(),
+            repository_id: "1".into(),
+            owner: "o".into(),
+            repository: "repo".into(),
+            branch: "main".into(),
+            remote_directory: "design".into(),
+            remote_url: "https://example.invalid/o/repo.git".into(),
+        };
+        let status = |path| team_overview(data, &b, path).unwrap();
+        assert_eq!(status(None).file_included, None);
+        assert_eq!(status(Some("docs/m.md")).file_included, Some(true));
+        assert_eq!(status(Some(".private/m.md")).file_included, Some(false));
+        assert!(status(None).last_success.is_none());
+        std::fs::write(data.join(format!("baseline-{}.json", b.id)), b"{}").unwrap();
+        let success = status(None).last_success.unwrap();
+        let transfer = || {
+            Ok(TeamResult {
+                uploaded: 1,
+                downloaded: 0,
+                message: "done".into(),
+            })
+        };
+        activity::executed(data, &b, transfer()).unwrap();
+        assert!(!status(None).failed);
+        let failure = || AppError::new(ErrorCode::IoError, "fixture");
+        activity::executed(data, &b, Err(failure())).unwrap_err();
+        let recent = status(None);
+        assert!(recent.failed && recent.last_attempt.is_some());
+        assert_eq!(recent.last_success, Some(success.clone()));
+        activity::preview::<()>(data, &b, Err(failure())).unwrap_err();
+        assert!(status(None).preview_failed);
+        activity::preview(data, &b, Ok(())).unwrap();
+        assert!(status(None).failed);
+        activity::executed(
+            data,
+            &b,
+            Err(AppError::new(ErrorCode::OperationCancelled, "cancel")),
+        )
+        .unwrap_err();
+        let recent = status(None);
+        assert!(recent.cancelled && !recent.failed);
+        assert_eq!(recent.last_success, Some(success));
+        activity::executed(data, &b, transfer()).unwrap();
+        assert!(!status(None).failed && !status(None).cancelled);
+    }
+
+    #[test]
+    fn whole_scope_matches_local_policies_even_without_a_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        sync_service::set_folder_scope(root.path(), data, "workspace", Some(vec!["团队".into()]))
+            .unwrap();
+        assert_eq!(
+            whole_file_included(data, "workspace", Some("团队/已选.md")),
+            Some(true)
+        );
+        assert_eq!(
+            whole_file_included(data, "workspace", Some("团队外/未选.md")),
+            Some(false)
+        );
+        assert_eq!(
+            whole_file_included(data, "workspace", Some("未选.md")),
+            Some(false)
+        );
+        assert_eq!(
+            whole_file_included(data, "other", Some("未选.md")),
+            Some(true)
+        );
+        assert_eq!(
+            whole_file_included(data, "other", Some(".git/conf.md")),
+            Some(false)
+        );
+        assert_eq!(whole_file_included(data, "other", None), None);
+    }
 
     #[test]
     fn only_the_main_webview_can_escalate_to_cloud_commands() {

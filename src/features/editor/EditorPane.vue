@@ -44,6 +44,7 @@ import CreateLinkedNoteDialog from "./CreateLinkedNoteDialog.vue";
 import MarkdownEditor from "./MarkdownEditor.vue";
 import WritingLayoutControls from "./WritingLayoutControls.vue";
 import { useWritingLayout } from "./writing-layout";
+import RecoveryReview from "@/features/notes/RecoveryReview.vue";
 import NoteSaveAsDialog from "./NoteSaveAsDialog.vue";
 import NoteHistory from "./NoteHistory.vue";
 import ReferenceSplit from "./ReferenceSplit.vue";
@@ -157,6 +158,13 @@ const saveAsSnapshot = shallowRef<{ source: DuplicateNoteSource; markdown: strin
 const saveAsError = ref("");
 const savingDuplicate = ref(false);
 const savingMarkdownCopy = ref(false);
+const draftAction = ref<"review" | "remove" | null>(null);
+watch(
+  () => session.editorDocumentKey,
+  () => {
+    draftAction.value = null;
+  },
+);
 interface LinkReadingOrigin {
   origin: NoteNavigationLocation;
   originEditor: InstanceType<typeof MarkdownEditor> | null;
@@ -1341,8 +1349,14 @@ async function rescueMarkdownCopy() {
 
 async function saveNow() {
   if (session.exitLocked || savingMarkdownCopy.value || !commitTableInput()) return;
-  const saved = await session.flush();
-  if (saved) {
+  if (session.conflict) {
+    toast.error("保存已暂停，请先处理文件变化或另存为副本。");
+    return;
+  }
+  const key = session.editorDocumentKey;
+  const saved = await session.flushUntilClean();
+  if (key !== session.editorDocumentKey) return;
+  if (saved && !session.conflict && !session.dirty) {
     toast.success("已保存到 Markdown 文件");
   } else if (session.saveError) {
     toast.error(`${session.saveError.message}（${session.saveError.code}）`);
@@ -1372,12 +1386,6 @@ async function saveAsCopy() {
   await workspace.refreshNotes();
   workspace.selectNote(copy);
   await session.open(copy);
-}
-
-async function restoreDraft() {
-  const restored = await session.restoreRecoveryDraft();
-  if (restored) toast.success("恢复草稿已写回笔记");
-  else if (session.saveError) toast.error(session.saveError.message);
 }
 
 function setMode(nextMode: EditorRenderMode, read = false) {
@@ -1856,75 +1864,93 @@ onBeforeUnmount(() => {
       </ActionMenu>
     </div>
 
-    <div v-if="session.conflict" class="banner danger">
-      <AppIcon name="alert" />
-      <div class="banner-text">
-        <strong>
-          {{
-            session.conflict.reason === "deleted"
-              ? "文件已在 QuickNote 外部被删除"
-              : "笔记已被其他程序修改"
-          }}
-        </strong>
-        <span>
-          {{
-            session.conflict.reason === "deleted"
-              ? "本地缓冲区仍保留，可另存为副本，不会自动重建原文件。"
-              : "自动保存已暂停，QuickNote 不会覆盖磁盘上的新内容。"
-          }}
-        </span>
+    <div
+      v-if="
+        session.conflict ||
+        session.recoveryDraft ||
+        (session.saveState === 'error' && session.saveError)
+      "
+      class="editor-notices"
+    >
+      <div v-if="session.conflict" class="banner danger">
+        <AppIcon name="alert" />
+        <div class="banner-text">
+          <strong>
+            {{
+              session.conflict.reason === "deleted"
+                ? "文件已在 QuickNote 外部被删除"
+                : "笔记已被其他程序修改"
+            }}
+          </strong>
+          <span>
+            {{
+              session.conflict.reason === "deleted"
+                ? "本地缓冲区仍保留，可另存为副本，不会自动重建原文件。"
+                : "自动保存已暂停，QuickNote 不会覆盖磁盘上的新内容。"
+            }}
+          </span>
+        </div>
+        <div class="banner-actions">
+          <button
+            v-if="session.conflict.reason === 'modified'"
+            class="btn"
+            type="button"
+            @click="useDiskVersion"
+          >
+            载入磁盘版本
+          </button>
+          <button class="btn btn-primary" type="button" @click="saveAsCopy">另存为副本</button>
+        </div>
       </div>
-      <div class="banner-actions">
-        <button
-          v-if="session.conflict.reason === 'modified'"
-          class="btn"
-          type="button"
-          @click="useDiskVersion"
-        >
-          载入磁盘版本
-        </button>
-        <button class="btn btn-primary" type="button" @click="saveAsCopy">另存为副本</button>
+
+      <RecoveryReview
+        v-if="session.recoveryDraft && draftAction"
+        :draft="session.recoveryDraft"
+        :removing="draftAction === 'remove'"
+        @close="draftAction = null"
+      />
+      <div v-if="session.recoveryDraft" class="banner warning">
+        <AppIcon name="clock" />
+        <div class="banner-text">
+          <strong>检测到未保存的恢复草稿</strong>
+          <span>
+            保存于
+            {{ new Date(session.recoveryDraft.savedAt).toLocaleString("zh-CN") }}。{{
+              session.recoveryDraft.baseRevision !== session.baseRevision
+                ? "原文版本已变化，建议另存副本。"
+                : "请核对后再恢复，继续编辑会保留原草稿。"
+            }}
+          </span>
+        </div>
+        <div class="banner-actions">
+          <button class="btn" type="button" @click="draftAction = 'remove'">丢弃</button>
+          <button class="btn btn-primary" type="button" @click="draftAction = 'review'">
+            恢复草稿
+          </button>
+        </div>
+      </div>
+
+      <div v-if="session.saveState === 'error' && session.saveError" class="banner danger">
+        <AppIcon name="alert" />
+        <div class="banner-text">
+          <strong>保存失败，编辑器缓冲区已保留</strong>
+          <span>{{ session.saveError.message }}（{{ session.saveError.code }}）</span>
+        </div>
+        <div class="banner-actions">
+          <button class="btn" type="button" :disabled="savingMarkdownCopy" @click="saveNow">
+            重试保存
+          </button>
+          <button
+            class="btn btn-primary"
+            type="button"
+            :disabled="savingMarkdownCopy"
+            @click="rescueMarkdownCopy"
+          >
+            另存为…
+          </button>
+        </div>
       </div>
     </div>
-
-    <div v-if="session.recoveryDraft" class="banner warning">
-      <AppIcon name="clock" />
-      <div class="banner-text">
-        <strong>检测到未保存的恢复草稿</strong>
-        <span>
-          保存于
-          {{
-            new Date(session.recoveryDraft.savedAt).toLocaleString("zh-CN")
-          }}。可以恢复到编辑器，或丢弃草稿。
-        </span>
-      </div>
-      <div class="banner-actions">
-        <button class="btn" type="button" @click="session.discardRecoveryDraft()">丢弃</button>
-        <button class="btn btn-primary" type="button" @click="restoreDraft">恢复草稿</button>
-      </div>
-    </div>
-
-    <div v-if="session.saveState === 'error' && session.saveError" class="banner danger">
-      <AppIcon name="alert" />
-      <div class="banner-text">
-        <strong>保存失败，编辑器缓冲区已保留</strong>
-        <span>{{ session.saveError.message }}（{{ session.saveError.code }}）</span>
-      </div>
-      <div class="banner-actions">
-        <button class="btn" type="button" :disabled="savingMarkdownCopy" @click="saveNow">
-          重试保存
-        </button>
-        <button
-          class="btn btn-primary"
-          type="button"
-          :disabled="savingMarkdownCopy"
-          @click="rescueMarkdownCopy"
-        >
-          另存为…
-        </button>
-      </div>
-    </div>
-
     <ReferenceSplit
       class="editor-body"
       :open="referenceOpen"
@@ -2172,6 +2198,12 @@ onBeforeUnmount(() => {
   }
 }
 
+.editor-notices {
+  flex: 0 0 auto;
+  max-height: 40vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
 .banner {
   display: flex;
   align-items: flex-start;
@@ -2222,6 +2254,32 @@ onBeforeUnmount(() => {
   gap: var(--space-2);
 }
 
+@media (max-height: 410px) {
+  .editor-pane:has(.editor-notices) > .editor-toolbar {
+    display: none;
+  }
+  .editor-notices {
+    max-height: clamp(40px, 100vh - 198px, 100px);
+  }
+  .banner {
+    padding: 4px 6px;
+    gap: 4px;
+  }
+  .banner-actions {
+    gap: 4px;
+  }
+  .banner-actions .btn {
+    padding: 4px 6px;
+    min-height: 28px;
+    font-size: 12px;
+  }
+  .banner-text {
+    overflow-wrap: anywhere;
+  }
+  .banner-text strong {
+    line-height: 1.3;
+  }
+}
 .editor-body {
   min-height: 0;
   flex: 1;

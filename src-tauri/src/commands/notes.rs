@@ -606,7 +606,11 @@ pub async fn note_write(
             &expected_revision,
             Some(&history),
         )?;
-        if let Err(error) = recovery_service::delete(&data_dir, &partition, &relative_path) {
+        if let Err(error) =
+            recovery_service::remove_matching(&data_dir, &partition, &relative_path, |d| {
+                d.content == document.content && d.base_revision == expected_revision
+            })
+        {
             log::warn!("恢复草稿清理失败：{error}");
         }
         search_service::invalidate(&partition);
@@ -701,13 +705,12 @@ pub async fn note_move(
                 &root,
                 Some(&plan.expected_workspace_root),
             )?;
-            let recovery = recovery_service::get(&data_dir, &partition, &relative_path)?;
-            if recovery.as_ref().is_some_and(|draft| {
-                !plan.expected_recovery.as_ref().is_some_and(|expected| {
+            if recovery_service::has_other(&data_dir, &partition, &relative_path, |draft| {
+                plan.expected_recovery.as_ref().is_some_and(|expected| {
                     draft.content == expected.content
                         && draft.base_revision == expected.base_revision
                 })
-            }) {
+            })? {
                 return Err(AppError::new(
                     ErrorCode::UnsavedChanges,
                     "该笔记有待处理的恢复草稿，请先处理草稿再移动",
@@ -733,8 +736,15 @@ pub async fn note_move(
                 &plan.expected_revision,
                 plan.rewrite_extensionless_self_links,
             )?;
-            if recovery.is_some() && !relative_path.eq_ignore_ascii_case(&document.relative_path) {
-                if let Err(error) = recovery_service::delete(&data_dir, &partition, &relative_path)
+            if plan.expected_recovery.is_some()
+                && !relative_path.eq_ignore_ascii_case(&document.relative_path)
+            {
+                if let Err(error) =
+                    recovery_service::remove_matching(&data_dir, &partition, &relative_path, |d| {
+                        plan.expected_recovery.as_ref().is_some_and(|e| {
+                            d.content == e.content && d.base_revision == e.base_revision
+                        })
+                    })
                 {
                     log::warn!("移动后恢复草稿清理失败：{error}");
                 }
@@ -789,8 +799,9 @@ pub async fn note_trash(
         if let Some(expected) = expected_revision {
             let current = note_service::read(&root, &relative_path)?;
             if current.revision != expected
-                || recovery_service::get(&data_dir, &partition, &relative_path)?
-                    .is_some_and(|draft| draft.content != current.content)
+                || recovery_service::has_other(&data_dir, &partition, &relative_path, |d| {
+                    d.content == current.content
+                })?
             {
                 return Err(AppError::new(
                     ErrorCode::ExternalModificationConflict,
@@ -807,9 +818,6 @@ pub async fn note_trash(
         let mut meta = meta_service::load(&meta_file);
         meta_service::remove(&mut meta, &relative_path);
         save_meta_best_effort(&meta_file, &meta);
-        if let Err(error) = recovery_service::delete(&data_dir, &partition, &relative_path) {
-            log::warn!("恢复草稿清理失败：{error}");
-        }
         search_service::invalidate(&partition);
         Ok(item)
     })
@@ -949,6 +957,7 @@ pub async fn note_set_pinned(
 
 #[tauri::command]
 pub async fn recovery_put(
+    writer: Option<uuid::Uuid>,
     state: State<'_, AppState>,
     relative_path: String,
     content: String,
@@ -961,12 +970,13 @@ pub async fn recovery_put(
     let data_dir = state.data_dir.clone();
     run_blocking("recovery_put", move || {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        recovery_service::put(
+        recovery_service::put_for_session(
             &data_dir,
             &partition,
             &relative_path,
             &content,
             &base_revision,
+            writer,
         )
     })
     .await
@@ -1003,6 +1013,7 @@ pub async fn recovery_list(
 
 #[tauri::command]
 pub async fn recovery_delete(
+    draft_id: String,
     state: State<'_, AppState>,
     relative_path: String,
     workspace_id: Option<String>,
@@ -1013,7 +1024,9 @@ pub async fn recovery_delete(
     let data_dir = state.data_dir.clone();
     run_blocking("recovery_delete", move || {
         let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        recovery_service::delete(&data_dir, &partition, &relative_path)
+        recovery_service::remove_matching(&data_dir, &partition, &relative_path, |draft| {
+            draft.draft_id == draft_id
+        })
     })
     .await
 }

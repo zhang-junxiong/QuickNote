@@ -1,3 +1,5 @@
+pub(crate) mod delivery;
+
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -141,31 +143,49 @@ pub fn prepare(
 
 impl Package {
     pub fn write(self, path: &Path) -> Result<(), AppError> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| AppError::invalid_argument("请选择 ZIP 保存目录"))?;
-        let mut tmp = tempfile::Builder::new()
-            .prefix(".quicknote-export-")
-            .tempfile_in(parent)?;
-        let mut zip = zip::ZipWriter::new(tmp.as_file_mut());
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
-        for (name, bytes) in self.files {
-            zip.start_file(name, options)
-                .map_err(|err| AppError::internal(err.to_string()))?;
-            zip.write_all(&bytes)?;
-        }
-        zip.finish()
-            .map_err(|err| AppError::internal(err.to_string()))?
-            .sync_all()?;
-        if fs::symlink_metadata(path)
-            .is_ok_and(|meta| super::wiki_model::wiki_link(&meta) || !meta.is_file())
-        {
-            return Err(AppError::invalid_argument("ZIP 目标已变化，请重新选择"));
-        }
-        tmp.persist(path).map_err(|err| AppError::from(err.error))?;
-        Ok(())
+        write_package(self.files, path, true)
     }
+}
+
+fn write_package(
+    files: BTreeMap<String, Vec<u8>>,
+    path: &Path,
+    replace: bool,
+) -> Result<(), AppError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::invalid_argument("请选择 ZIP 保存目录"))?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".quicknote-export-")
+        .tempfile_in(parent)?;
+    let mut zip = zip::ZipWriter::new(tmp.as_file_mut());
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, bytes) in files {
+        zip.start_file(name, options)
+            .map_err(|err| AppError::internal(err.to_string()))?;
+        zip.write_all(&bytes)?;
+    }
+    zip.finish()
+        .map_err(|err| AppError::internal(err.to_string()))?
+        .sync_all()?;
+    if fs::symlink_metadata(path)
+        .is_ok_and(|meta| super::wiki_model::wiki_link(&meta) || !meta.is_file())
+    {
+        return Err(AppError::invalid_argument("ZIP 目标已变化，请重新选择"));
+    }
+    if replace {
+        tmp.persist(path).map_err(|err| AppError::from(err.error))?;
+    } else {
+        tmp.persist_noclobber(path).map_err(|err| {
+            if err.error.kind() == std::io::ErrorKind::AlreadyExists {
+                AppError::invalid_argument("同名 ZIP 已存在，请选择新文件名")
+            } else {
+                AppError::from(err.error)
+            }
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

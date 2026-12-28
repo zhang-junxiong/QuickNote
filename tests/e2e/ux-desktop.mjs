@@ -88,6 +88,7 @@ export async function desktop(name, seed, check) {
       env: {
         ...process.env,
         QUICKNOTE_CONFIG_DIR: data,
+        QUICKNOTE_TEST_OPENAI_BASE: "http://127.0.0.1:18923/v1/",
         GITHUB_APP_CLIENT_ID: "synthetic-ux-test",
         GITHUB_APP_SLUG: "synthetic-ux-test",
         QUICKNOTE_GITHUB_API_BASE: "http://127.0.0.1:18921",

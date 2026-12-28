@@ -1,3 +1,4 @@
+pub mod brief;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -479,7 +480,17 @@ async fn corpus(
 ) -> Result<Corpus, AppError> {
     context
         .locked(app, move |root, _, wiki| {
-            retrieval::collect(root, wiki, |path| settings.allows_path(path))
+            let mut collection = retrieval::collect(root, wiki, |path| settings.allows_path(path))?;
+            collection.index_scope = notes::revision_of(
+                json!([
+                    settings.folders,
+                    settings.exclusions,
+                    settings.allows_task(AiTask::Index)
+                ])
+                .to_string()
+                .as_bytes(),
+            );
+            Ok(collection)
         })
         .await
 }
@@ -512,13 +523,8 @@ pub struct IndexPlan {
     paths: Vec<String>,
     fragments: usize,
     indexed: usize,
-}
-
-fn embedding_plan(collection: &Corpus) -> (Vec<String>, Vec<String>, String) {
-    let paths = retrieval::embedding_paths(collection);
-    let inputs = retrieval::embedding_inputs(collection);
-    let revision = notes::revision_of(&json!([paths, inputs]).to_string().into_bytes());
-    (paths, inputs, revision)
+    pending: usize,
+    truncated: bool,
 }
 
 #[tauri::command]
@@ -530,14 +536,22 @@ pub async fn ai_index_plan(
     let context = Context::get(&app, workspace_id)?;
     let settings = context.runtime.settings(&context.workspace_id)?;
     let collection = corpus(&app, &context, settings).await?;
-    let (mut paths, inputs, revision) = embedding_plan(&collection);
+    let plan = retrieval::vector_plan(
+        &context.local,
+        &context.workspace_id,
+        &collection,
+        EMBEDDING_MODEL,
+    );
+    let mut paths = plan.paths;
     paths.sort();
     paths.dedup();
     Ok(IndexPlan {
-        revision,
+        revision: plan.revision,
         paths,
-        fragments: inputs.len(),
-        indexed: retrieval::index_size(&context.local, &context.workspace_id, &collection),
+        fragments: plan.total,
+        indexed: plan.indexed,
+        pending: plan.inputs.len(),
+        truncated: collection.truncated,
     })
 }
 
@@ -555,8 +569,15 @@ pub async fn ai_index_rebuild(
         .begin(&context.workspace_id, AiTask::Index, &operation_id)?;
     let settings = permit.settings().clone();
     let collection = corpus(&app, &context, settings.clone()).await?;
-    let (paths, inputs, revision) = embedding_plan(&collection);
-    if revision != expected_revision {
+    let plan = retrieval::vector_plan(
+        &context.local,
+        &context.workspace_id,
+        &collection,
+        EMBEDDING_MODEL,
+    );
+    let paths = plan.paths.clone();
+    let inputs = &plan.inputs;
+    if plan.revision != expected_revision {
         return Err(stale());
     }
     if paths.is_empty() {
@@ -579,10 +600,13 @@ pub async fn ai_index_rebuild(
             if !retrieval::same_corpus(&collection, &current) {
                 return Err(stale());
             }
-            let count = vectors.len();
             runtime.with_permit(&permit, &paths, || {
-                retrieval::save_index(local, &workspace, &current, EMBEDDING_MODEL, vectors)?;
-                Ok(count)
+                if retrieval::vector_plan(local, &workspace, &collection, EMBEDDING_MODEL).revision
+                    != expected_revision
+                {
+                    return Err(stale());
+                }
+                plan.save(local, vectors)
             })
         })
         .await
@@ -591,6 +615,9 @@ pub async fn ai_index_rebuild(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Answer {
+    truncated: bool,
+    fragments: usize,
+    semantic_fragments: usize,
     state: SearchState,
     turn: Option<ConversationTurn>,
 }
@@ -688,13 +715,23 @@ pub async fn ai_answer(
     let lexical = search(mode, None)?;
     if lexical.state == SearchState::NoWiki {
         return Ok(Answer {
+            truncated: lexical.truncated,
+            fragments: lexical.fragments,
+            semantic_fragments: 0,
             state: SearchState::NoWiki,
             turn: None,
         });
     }
     let query_vector = if semantic
         && settings.allows_task(AiTask::Index)
-        && retrieval::index_size(&context.local, &context.workspace_id, &collection) > 0
+        && retrieval::vector_plan(
+            &context.local,
+            &context.workspace_id,
+            &collection,
+            EMBEDDING_MODEL,
+        )
+        .indexed
+            > 0
     {
         context
             .runtime
@@ -726,6 +763,9 @@ pub async fn ai_answer(
     }
     let Some((answer, cited)) = result else {
         return Ok(Answer {
+            truncated: hits.truncated,
+            fragments: hits.fragments,
+            semantic_fragments: hits.semantic_fragments,
             state: SearchState::NoEvidence,
             turn: None,
         });
@@ -753,6 +793,9 @@ pub async fn ai_answer(
                     &hits.evidence,
                 )?;
                 Ok(Answer {
+                    truncated: hits.truncated,
+                    fragments: hits.fragments,
+                    semantic_fragments: hits.semantic_fragments,
                     state: hits.state,
                     turn: Some(turn),
                 })

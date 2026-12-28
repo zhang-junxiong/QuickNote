@@ -15,7 +15,7 @@ Get-Content -LiteralPath src-tauri/target/ux-qa/build-native.log -Tail 6
 # Rebuild the normal development binary after copying the isolated executable.
 cargo build --manifest-path src-tauri/Cargo.toml --locked --bin quicknote
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-foreach ($case in @("ux-file-flows","ux-writing","ux-workbench","ux-management","ux-whole-sync")) {
+foreach ($case in @("ux-recovery","ux-search-inbox","ux-library-scale","ux-ai-brief","ux-delivery","ux-file-flows","ux-writing","ux-workbench","ux-management","ux-whole-sync")) {
   node "tests/e2e/$case.mjs"
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

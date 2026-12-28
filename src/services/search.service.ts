@@ -11,14 +11,19 @@ export const searchService = {
     folderRelativePath?: string | null,
     limit?: number,
     workspaceId?: string | null,
-    options?: SearchOptions,
+    options?: SearchOptions & { bodyOnly?: boolean; offset?: number },
   ) =>
     invokeCommand<SearchHit[]>("search_query", {
       query,
       folderRelativePath: folderRelativePath ?? null,
       limit: limit ?? null,
       workspaceId: workspaceId ?? null,
-      ...(options && (options.caseSensitive || options.wholeWord || options.regexp)
+      ...(options &&
+      (options.caseSensitive ||
+        options.wholeWord ||
+        options.regexp ||
+        options.bodyOnly ||
+        options.offset)
         ? { options }
         : {}),
     }),

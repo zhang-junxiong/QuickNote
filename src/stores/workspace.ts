@@ -19,7 +19,7 @@ import type {
   WorkspaceStatus,
 } from "@/types/api";
 
-export type ViewMode = "folder" | "recent" | "pinned" | "trash" | "search" | "recovery";
+export type ViewMode = "folder" | "inbox" | "recent" | "pinned" | "trash" | "search" | "recovery";
 
 export interface FolderNode {
   path: string;
@@ -52,6 +52,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   });
   const searchHits = ref<SearchHit[]>([]);
   const searchPending = ref(false);
+  const morePending = ref(false);
+  const hasMore = ref(false);
+  let nextOffset = 0;
   const searchError = ref<ApiError | null>(null);
   const searchGeneration = ref(0);
 
@@ -99,11 +102,18 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     return roots;
   });
 
+  const inboxNotes = computed(() => notes.value.filter((n) => /^Inbox\//i.test(n.relativePath)));
+  function recordOpened(relativePath: string, id: string | null, base: string | null) {
+    if (!isCurrentWorkspace(id, base)) return;
+    const note = notes.value.find((n) => n.relativePath === relativePath);
+    if (note) note.lastOpenedAt = new Date().toISOString();
+  }
+
   const recentNotes = computed(() => {
     return notes.value
       .filter((note) => note.lastOpenedAt)
       .slice()
-      .sort((left, right) => (right.lastOpenedAt ?? "").localeCompare(left.lastOpenedAt ?? ""))
+      .sort((left, right) => Date.parse(right.lastOpenedAt!) - Date.parse(left.lastOpenedAt!))
       .slice(0, 50);
   });
 
@@ -118,6 +128,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
 
   const visibleNotes = computed(() => {
     switch (viewMode.value) {
+      case "inbox":
+        return inboxNotes.value;
       case "recent":
         return recentNotes.value;
       case "pinned":
@@ -134,8 +146,10 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       return searchQuery.value ? `搜索“${searchQuery.value}”` : "搜索";
     }
     switch (viewMode.value) {
+      case "inbox":
+        return "收件箱待整理";
       case "recent":
-        return "最近编辑";
+        return "最近打开";
       case "pinned":
         return "置顶笔记";
       case "trash":
@@ -154,11 +168,15 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       case "search":
         return searchPending.value
           ? "正在搜索…"
-          : `${searchHits.value.length} 条匹配结果（标题与正文）`;
+          : hasMore.value
+            ? `已显示 ${searchHits.value.length} 条，仍有更多结果`
+            : `${searchHits.value.length} 条匹配结果（标题与正文）`;
       case "trash":
         return `${trashItems.value.length} 条可恢复笔记`;
       case "recovery":
         return `${recoveryDrafts.value.length} 份未保存草稿`;
+      case "inbox":
+        return `${inboxNotes.value.length} 篇 · Inbox 及子目录`;
       case "recent":
         return `${recentNotes.value.length} 篇最近打开`;
       case "pinned":
@@ -313,15 +331,20 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     }
   }
 
+  let draftListToken = 0;
   async function refreshRecoveryDrafts() {
     if (!configured.value) {
       recoveryDrafts.value = [];
       return;
     }
+    const id = currentWorkspaceId.value;
+    const base = root.value;
+    const request = ++draftListToken;
     try {
-      recoveryDrafts.value = await recoveryService.list(currentWorkspaceId.value);
-    } catch {
-      recoveryDrafts.value = [];
+      const drafts = await recoveryService.list(id);
+      if (request === draftListToken && isCurrentWorkspace(id, base)) recoveryDrafts.value = drafts;
+    } catch (error) {
+      if (request === draftListToken && isCurrentWorkspace(id, base)) captureError(error);
     }
   }
 
@@ -621,6 +644,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   function invalidateSearchResults() {
     searchGeneration.value += 1;
     searchHits.value = [];
+    morePending.value = false;
+    hasMore.value = false;
+    nextOffset = 0;
     searchPending.value = false;
     searchError.value = null;
   }
@@ -645,6 +671,13 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       return;
     }
     viewMode.value = "search";
+    await fetchPage(false);
+  }
+
+  async function fetchPage(more: boolean) {
+    if (more && (!hasMore.value || morePending.value || searchPending.value)) return;
+    const options = searchOptions.value;
+    const query = searchQuery.value;
     const generation = searchGeneration.value;
     const workspaceId = currentWorkspaceId.value;
     const workspaceRoot = root.value;
@@ -656,17 +689,35 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       searchOptions.value === options &&
       viewMode.value === "search" &&
       searchQuery.value === query;
-    searchPending.value = true;
+    if (more) morePending.value = true;
+    else searchPending.value = true;
+    searchError.value = null;
+    const pageSize = 50;
     try {
-      const hits = await searchService.query(query, folder, 50, workspaceId, options);
+      const hits = await searchService.query(
+        query,
+        folder,
+        pageSize + 1,
+        workspaceId,
+        more ? { ...options, offset: nextOffset } : options,
+      );
       if (!isCurrentSearch()) return;
-      searchHits.value = hits;
+      const items = hits.slice(0, pageSize);
+      const seen = new Set(searchHits.value.map((hit) => hit.relativePath));
+      searchHits.value = more
+        ? [...searchHits.value, ...items.filter((hit) => !seen.has(hit.relativePath))]
+        : items;
+      nextOffset += items.length;
+      hasMore.value = hits.length > pageSize;
     } catch (unknownError) {
       if (!isCurrentSearch()) return;
-      searchHits.value = [];
+      if (!more) searchHits.value = [];
       searchError.value = normalizeApiError(unknownError);
     } finally {
-      if (searchGeneration.value === generation) searchPending.value = false;
+      if (searchGeneration.value === generation) {
+        searchPending.value = false;
+        morePending.value = false;
+      }
     }
   }
 
@@ -761,8 +812,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     await refreshNotes();
   }
 
-  async function deleteRecoveryDraft(relativePath: string): Promise<void> {
-    await recoveryService.remove(relativePath, currentWorkspaceId.value);
+  async function deleteRecoveryDraft(draft: RecoveryDraft): Promise<void> {
+    await recoveryService.remove(draft, currentWorkspaceId.value);
     await refreshRecoveryDrafts();
   }
 
@@ -789,6 +840,9 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     searchOptions,
     searchHits,
     searchPending,
+    hasMore,
+    morePending,
+    loadMoreHits: () => fetchPage(true),
     searchError,
     searchGeneration,
     configured,
@@ -798,6 +852,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     missingWorkspaces,
     pinnedCount,
     folderTree,
+    recordOpened,
+    inboxNotes,
     recentNotes,
     pinnedNotes,
     folderNotes,

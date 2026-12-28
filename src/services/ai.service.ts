@@ -51,13 +51,18 @@ export interface AiConversation {
   evidence: AiEvidence[];
 }
 
-export interface AiSearchResult {
-  state: SearchState;
-  evidence: AiEvidence[];
+export interface AiCoverage {
   truncated: boolean;
+  fragments: number;
+  semanticFragments: number;
 }
 
-export interface AiAnswer {
+export interface AiSearchResult extends AiCoverage {
+  state: SearchState;
+  evidence: AiEvidence[];
+}
+
+export interface AiAnswer extends AiCoverage {
   state: SearchState;
   turn: AiConversation | null;
 }
@@ -67,6 +72,8 @@ export interface AiIndexPlan {
   paths: string[];
   fragments: number;
   indexed: number;
+  pending: number;
+  truncated: boolean;
 }
 
 export interface OrganizeReview {
@@ -88,7 +95,37 @@ export interface OrganizeRecord {
   afterRevision: string;
 }
 
+export interface BriefSource {
+  path: string;
+  revision: string;
+  excerpt: string;
+  lastLine: number;
+  partial: boolean;
+}
+export interface BriefPlan {
+  revision: string;
+  sources: BriefSource[];
+}
+export interface BriefFinding {
+  category: "记录事实" | "待验证推测" | "后续行动";
+  text: string;
+  sources: number[];
+}
 export const aiService = {
+  briefPlan: (workspaceId: string, paths: string[]) =>
+    invokeCommand<BriefPlan>("ai_brief_plan", { workspaceId, paths }),
+  briefGenerate: (
+    workspaceId: string,
+    paths: string[],
+    expectedRevision: string,
+    operationId: string,
+  ) =>
+    invokeCommand<BriefFinding[]>("ai_brief_generate", {
+      workspaceId,
+      paths,
+      expectedRevision,
+      operationId,
+    }),
   status: (workspaceId: string) => invokeCommand<AiStatus>("ai_status", { workspaceId }),
   saveSettings: (workspaceId: string, settings: AiSettings) =>
     invokeCommand<AiStatus>("ai_save_settings", { workspaceId, settings }),

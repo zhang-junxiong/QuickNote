@@ -15,6 +15,7 @@ import { normalizeApiError } from "@/services/ipc";
 import { useToastStore } from "@/stores/toast";
 import { useWorkspaceStore } from "@/stores/workspace";
 import DocumentOutline from "./DocumentOutline.vue";
+import WindowedTree from "./WindowedTree.vue";
 import FolderTreeItem from "./FolderTreeItem.vue";
 import NoteTreeItem from "./NoteTreeItem.vue";
 import type { NoteSummary } from "@/types/api";
@@ -62,6 +63,11 @@ const folderTarget = ref<{ parent: string | null; workspaceId: string; root: str
 const folderPending = ref(false);
 const allNotes = ref<HTMLButtonElement | null>(null);
 const folderList = ref<HTMLElement | null>(null);
+const largeTree = computed(
+  () => workspace.notes.length > 180 || (workspace.scan?.entries.length ?? 0) > 400,
+);
+const windowedTree = ref<InstanceType<typeof WindowedTree>>();
+const nameOrder = new Intl.Collator("zh-CN", { numeric: true });
 const outlinePanel = ref<InstanceType<typeof DocumentOutline> | null>(null);
 const folderRevealRequest = ref(0);
 const revealPath = ref("");
@@ -192,6 +198,9 @@ async function locateNote(path: string, focus = false) {
   await nextTick();
   if (id !== workspace.currentWorkspaceId || root !== workspace.root || path !== revealPath.value)
     return;
+  await windowedTree.value?.locate(path);
+  if (id !== workspace.currentWorkspaceId || root !== workspace.root || path !== revealPath.value)
+    return;
   const item = [
     ...(folderList.value?.querySelectorAll<HTMLButtonElement>(".tree-note") ?? []),
   ].find((button) => button.title === path);
@@ -219,7 +228,7 @@ watch([() => workspace.currentWorkspaceId, () => workspace.root], () => {
 });
 
 const folderPicker = ref<HTMLSelectElement | null>(null);
-const secondaryView = computed(() => ["trash", "recovery"].includes(workspace.viewMode));
+const secondaryView = computed(() => ["inbox", "trash", "recovery"].includes(workspace.viewMode));
 const notesByFolder = computed(() => {
   const groups = new Map<string, NoteSummary[]>();
   for (const note of workspace.notes) {
@@ -233,7 +242,7 @@ const notesByFolder = computed(() => {
     notes.sort(
       (a, b) =>
         (order.value === "time" ? (b.modifiedAt ?? "").localeCompare(a.modifiedAt ?? "") : 0) ||
-        a.relativePath.localeCompare(b.relativePath, "zh-CN", { numeric: true }),
+        nameOrder.compare(a.relativePath, b.relativePath),
     );
   }
   return groups;
@@ -295,6 +304,9 @@ async function focusFileTree() {
   folderRevealRequest.value += 1;
   await nextTick();
   if (workspace.currentWorkspaceId !== workspaceId || workspace.root !== root) return;
+  const current = workspace.selectedFolder ?? workspace.selectedPath;
+  if (current) await windowedTree.value?.locate(current);
+  if (workspace.currentWorkspaceId !== workspaceId || workspace.root !== root) return;
   const folders = [
     ...(folderList.value?.querySelectorAll<HTMLButtonElement>(".folder-select") ?? []),
   ];
@@ -327,7 +339,7 @@ function moveOutlineSection(request: OutlineSectionMove, markdown: string, docum
   emit("move-outline-section", request, markdown, documentKey);
 }
 
-function selectNotes(view: "recent" | "pinned" | "trash" | "recovery" | "all") {
+function selectNotes(view: "inbox" | "recent" | "pinned" | "trash" | "recovery" | "all") {
   if (view === "all") workspace.selectFolder(null);
   else workspace.setView(view);
   emit("show-note-list");
@@ -353,11 +365,11 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
       <button
         class="nav-item"
         :class="{ active: workspace.viewMode === 'recent' }"
-        title="最近编辑"
+        title="最近打开"
         @click="selectNotes('recent')"
       >
         <AppIcon name="clock" />
-        <span class="nav-label">最近编辑</span>
+        <span class="nav-label">最近打开</span>
         <span class="nav-count">{{ workspace.recentNotes.length }}</span>
       </button>
       <button
@@ -414,6 +426,15 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
           <AppIcon name="settings" :size="15" />每日笔记设置
         </button>
         <hr />
+        <button
+          type="button"
+          role="menuitem"
+          :aria-current="workspace.viewMode === 'inbox' ? 'page' : undefined"
+          @click="selectNotes('inbox')"
+        >
+          <AppIcon name="inbox" :size="15" />收件箱待整理
+          <span class="menu-count">{{ workspace.inboxNotes.length }}</span>
+        </button>
         <button
           type="button"
           role="menuitem"
@@ -564,30 +585,45 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
         :key="folderTreeKey"
         ref="folderList"
         class="folder-list"
+        :class="{ windowed: largeTree }"
         @contextmenu="treeAction"
         @keydown="treeAction"
         @pointerdown="beginDrag"
         :inert="folderBusy"
         :aria-busy="folderBusy"
       >
-        <FolderTreeItem
-          v-for="node in workspace.folderTree"
-          :key="node.path"
-          :node="node"
-          :notes-by-folder="notesByFolder"
-          :reveal-request="folderRevealRequest"
-          :reveal-path="revealPath"
+        <WindowedTree
+          v-if="largeTree"
+          ref="windowedTree"
+          :host="folderList"
+          :hidden="collapsed"
+          :groups="notesByFolder"
           :expansion="expansion"
           @create-child="promptFolder"
+          @open-note="emit('open-note', $event)"
           @select-folder="emit('select-folder')"
-          @open-note="emit('open-note', $event)"
+          @rename="emit('organize', { mode: 'folder', paths: [$event] })"
         />
-        <NoteTreeItem
-          v-for="note in rootNotes"
-          :key="note.relativePath"
-          :note="note"
-          @open-note="emit('open-note', $event)"
-        />
+        <template v-else>
+          <FolderTreeItem
+            v-for="node in workspace.folderTree"
+            :key="node.path"
+            :node="node"
+            :notes-by-folder="notesByFolder"
+            :reveal-request="folderRevealRequest"
+            :reveal-path="revealPath"
+            :expansion="expansion"
+            @create-child="promptFolder"
+            @select-folder="emit('select-folder')"
+            @open-note="emit('open-note', $event)"
+          />
+          <NoteTreeItem
+            v-for="note in rootNotes"
+            :key="note.relativePath"
+            :note="note"
+            @open-note="emit('open-note', $event)"
+          />
+        </template>
       </div>
       <p v-else class="sidebar-empty">
         {{
@@ -705,6 +741,21 @@ defineExpose({ focusFileTree, focusOutline, locateNote, promptFolder });
   overflow-y: auto;
 }
 
+.folder-list.windowed {
+  display: block;
+  /* Compact navigation scrolls independently; keep the virtual viewport
+     bounded even when its parent has an automatic flex basis. */
+  height: clamp(180px, 45vh, 720px);
+  max-height: calc(100vh - 110px);
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overflow-anchor: none;
+}
+@media (max-height: 760px) {
+  .sidebar-section:has(.windowed) {
+    flex: 1 0 max(180px, 45vh);
+  }
+}
 .nav-item,
 .nav-more :deep(.action-menu-trigger) {
   display: flex;

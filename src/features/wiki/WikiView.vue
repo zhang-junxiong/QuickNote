@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, nextTick, ref, watch } from "vue";
+import { evidenceVisit, evidenceRange } from "@/features/ai/evidence-visit";
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
@@ -28,6 +29,7 @@ import { parseWikiDocumentPath, resolveWikiLink, wikiDocumentPath } from "./wiki
 
 const route = useRoute();
 const router = useRouter();
+const wikiEditor = ref<InstanceType<typeof MarkdownEditor>>();
 const workspace = useWorkspaceStore();
 const noteSession = useNoteSessionStore();
 const toast = useToastStore();
@@ -136,6 +138,37 @@ function presentDocument(next: WikiDocument | null) {
   document.value = next;
   draft.value = next?.content ?? "";
   editing.value = false;
+  const visit = evidenceVisit.value;
+  if (
+    next &&
+    visit &&
+    visit.workspaceId === context.value?.id &&
+    visit.root === context.value.root &&
+    visit.source.kind === "wiki" &&
+    visit.source.wikiRoot === sourceRoot.value &&
+    visit.source.wikiDocument === next.relativePath
+  ) {
+    void nextTick(() => {
+      if (
+        document.value?.revision !== next.revision ||
+        visit !== evidenceVisit.value ||
+        editing.value
+      )
+        return;
+      const match = evidenceRange(
+        next.content,
+        visit.source.lineStart,
+        visit.source.lineEnd,
+        visit.question,
+      );
+      if (
+        next.revision !== visit.source.revision ||
+        !match ||
+        !wikiEditor.value?.revealSearchMatch(match)
+      )
+        toast.info("未能定位原证据，请返回问答重新核对。");
+    });
+  }
 }
 
 async function refreshWikiList(includeFolders = false) {
@@ -526,6 +559,16 @@ onBeforeUnmount(() => {
   <main class="wiki-shell">
     <header class="wiki-header">
       <RouterLink to="/" class="btn" aria-label="返回笔记"><AppIcon name="back" />笔记</RouterLink>
+      <RouterLink
+        v-if="
+          evidenceVisit &&
+          evidenceVisit.workspaceId === context?.id &&
+          evidenceVisit.root === context?.root
+        "
+        class="btn"
+        to="/ai"
+        >返回问答</RouterLink
+      >
       <h1>Wiki</h1>
       <span v-if="context" class="workspace-name">{{ context.name }}</span>
       <button type="button" class="btn wiki-refresh" :disabled="busy" @click="refresh">
@@ -687,6 +730,7 @@ onBeforeUnmount(() => {
           </header>
 
           <MarkdownEditor
+            ref="wikiEditor"
             :key="`${renderedPath}-${editing ? 'edit' : 'view'}`"
             v-model="draft"
             :read-only="!editing || busy"

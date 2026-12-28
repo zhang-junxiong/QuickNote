@@ -227,6 +227,9 @@ pub struct WorkspaceRecordDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceEntry {
+    // Internal high precision metadata. Do not expose nanoseconds as a JS number.
+    #[serde(skip)]
+    pub(crate) modified_ns: Option<u64>,
     pub relative_path: String,
     pub name: String,
     pub is_dir: bool,
@@ -300,6 +303,7 @@ pub struct TrashItem {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryDraft {
+    pub draft_id: String,
     pub relative_path: String,
     pub content: String,
     pub base_revision: String,
@@ -486,6 +490,8 @@ pub struct SearchOptions {
     pub case_sensitive: bool,
     pub whole_word: bool,
     pub regexp: bool,
+    pub body_only: bool,
+    pub offset: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]

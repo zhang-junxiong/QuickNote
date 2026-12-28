@@ -5,9 +5,9 @@ use sha2::{Digest, Sha256};
 use crate::domain::dto::{RecoveryDraft, MAX_NOTE_BYTES};
 use crate::domain::error::{AppError, ErrorCode};
 use crate::filesystem::atomic;
-use crate::filesystem::paths::{display_path, validate_relative};
+use crate::filesystem::paths::validate_relative;
 use crate::services::storage::workspace_dir;
-use crate::services::workspace::format_system_time;
+use uuid::Uuid;
 
 const DRAFT_VERSION: u32 = 1;
 
@@ -38,12 +38,15 @@ pub fn draft_path(data_dir: &Path, partition: &str, relative_path: &str) -> Path
     workspace_dir(data_dir, "recovery", partition).join(format!("{}.json", &digest[..32]))
 }
 
-pub fn put(
+/// Concurrent sessions never share a writable slot. Legacy drafts stay
+/// readable and are not reused by an editor opened after a restart.
+pub fn put_for_session(
     data_dir: &Path,
     partition: &str,
     relative_path: &str,
     content: &str,
     base_revision: &str,
+    writer: Option<Uuid>,
 ) -> Result<(), AppError> {
     validate_relative(relative_path)?;
     if content.len() as u64 > MAX_NOTE_BYTES {
@@ -52,20 +55,111 @@ pub fn put(
             "恢复草稿超过允许大小",
         ));
     }
+    let original = draft_path(data_dir, partition, relative_path);
+    let slot = match writer {
+        None if !original.try_exists()? => original,
+        id => original.with_file_name(format!(
+            "{}-{}.json",
+            original.file_stem().unwrap_or_default().to_string_lossy(),
+            id.unwrap_or_else(Uuid::new_v4)
+        )),
+    };
     let draft = StoredDraft {
         version: DRAFT_VERSION,
         relative_path: relative_path.to_string(),
         content: content.to_string(),
         base_revision: base_revision.to_string(),
-        saved_at: format_system_time(std::time::SystemTime::now()),
+        saved_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
     };
-    let text = serde_json::to_string(&draft).map_err(|error| {
+    let text = serde_json::to_vec(&draft).map_err(|error| {
         AppError::internal("恢复草稿序列化失败").with_details(error.to_string())
     })?;
-    atomic::write_atomic(
-        &draft_path(data_dir, partition, relative_path),
-        text.as_bytes(),
+    atomic::write_atomic(&slot, &text)
+}
+
+#[cfg(test)]
+pub fn put(
+    data_dir: &Path,
+    partition: &str,
+    relative_path: &str,
+    content: &str,
+    base_revision: &str,
+) -> Result<(), AppError> {
+    put_for_session(
+        data_dir,
+        partition,
+        relative_path,
+        content,
+        base_revision,
+        None,
     )
+}
+
+fn records(
+    data_dir: &Path,
+    partition: &str,
+    filter: Option<&str>,
+) -> Result<Vec<(PathBuf, RecoveryDraft)>, AppError> {
+    let prefix = if let Some(path) = filter {
+        validate_relative(path)?;
+        Some(
+            draft_path(data_dir, partition, path)
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        )
+    } else {
+        None
+    };
+    let dir = workspace_dir(data_dir, "recovery", partition);
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut drafts = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json")
+            || prefix
+                .as_ref()
+                .is_some_and(|p| !entry.file_name().to_string_lossy().starts_with(p))
+            || !entry.file_type()?.is_file()
+        {
+            continue;
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let Ok(stored) = serde_json::from_slice::<StoredDraft>(&bytes) else {
+            log::warn!("恢复草稿损坏，已跳过");
+            continue;
+        };
+        if stored.version != DRAFT_VERSION
+            || validate_relative(&stored.relative_path).is_err()
+            || filter.is_some_and(|key| key != stored.relative_path)
+        {
+            continue;
+        }
+        drafts.push((
+            path,
+            RecoveryDraft {
+                draft_id: super::notes::revision_of(&bytes),
+                relative_path: stored.relative_path,
+                content: stored.content,
+                base_revision: stored.base_revision,
+                saved_at: stored.saved_at,
+            },
+        ));
+    }
+    drafts.sort_by_cached_key(|(_, d)| {
+        std::cmp::Reverse(chrono::DateTime::parse_from_rfc3339(&d.saved_at).ok())
+    });
+    Ok(drafts)
 }
 
 pub fn get(
@@ -73,75 +167,44 @@ pub fn get(
     partition: &str,
     relative_path: &str,
 ) -> Result<Option<RecoveryDraft>, AppError> {
-    validate_relative(relative_path)?;
-    let path = draft_path(data_dir, partition, relative_path);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str::<StoredDraft>(&text) {
-            Ok(draft) if draft.relative_path.eq_ignore_ascii_case(relative_path) => {
-                Ok(Some(RecoveryDraft {
-                    relative_path: draft.relative_path,
-                    content: draft.content,
-                    base_revision: draft.base_revision,
-                    saved_at: draft.saved_at,
-                }))
-            }
-            Ok(_) => {
-                log::warn!("恢复草稿路径不匹配，已忽略");
-                Ok(None)
-            }
-            Err(error) => {
-                log::warn!("恢复草稿损坏，已忽略：{error}");
-                Ok(None)
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(AppError::from(error)),
-    }
+    Ok(records(data_dir, partition, Some(relative_path))?
+        .into_iter()
+        .next()
+        .map(|(_, draft)| draft))
 }
 
 pub fn list(data_dir: &Path, partition: &str) -> Result<Vec<RecoveryDraft>, AppError> {
-    let dir = workspace_dir(data_dir, "recovery", partition);
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(AppError::from(error)),
-    };
-
-    let mut drafts = Vec::new();
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(stored) = serde_json::from_str::<StoredDraft>(&text) else {
-            log::warn!("恢复草稿损坏，已跳过：{}", display_path(&path));
-            continue;
-        };
-        if validate_relative(&stored.relative_path).is_err() {
-            continue;
-        }
-        drafts.push(RecoveryDraft {
-            relative_path: stored.relative_path,
-            content: stored.content,
-            base_revision: stored.base_revision,
-            saved_at: stored.saved_at,
-        });
-    }
-    drafts.sort_by(|left, right| right.saved_at.cmp(&left.saved_at));
-    Ok(drafts)
+    Ok(records(data_dir, partition, None)?
+        .into_iter()
+        .map(|(_, draft)| draft)
+        .collect())
 }
 
-pub fn delete(data_dir: &Path, partition: &str, relative_path: &str) -> Result<(), AppError> {
-    validate_relative(relative_path)?;
-    let path = draft_path(data_dir, partition, relative_path);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(AppError::from(error)),
+pub fn has_other(
+    data_dir: &Path,
+    partition: &str,
+    path: &str,
+    matches: impl Fn(&RecoveryDraft) -> bool,
+) -> Result<bool, AppError> {
+    Ok(records(data_dir, partition, Some(path))?
+        .iter()
+        .any(|(_, draft)| !matches(draft)))
+}
+
+/// The caller holds the workspace lock. Never interpret a UI-provided ID as
+/// a filename, or delete a later draft because the relative path matched.
+pub fn remove_matching(
+    data_dir: &Path,
+    partition: &str,
+    path: &str,
+    matches: impl Fn(&RecoveryDraft) -> bool,
+) -> Result<(), AppError> {
+    for (file, draft) in records(data_dir, partition, Some(path))? {
+        if matches(&draft) {
+            std::fs::remove_file(file)?;
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -169,10 +232,43 @@ mod tests {
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].relative_path, "Inbox/中文.md");
 
-        delete(data.path(), &key, "Inbox/中文.md").expect("删除草稿");
+        remove_matching(data.path(), &key, "Inbox/中文.md", |d| {
+            d.draft_id == draft.draft_id
+        })
+        .expect("删除草稿");
         assert!(get(data.path(), &key, "Inbox/中文.md")
             .expect("再次读取")
             .is_none());
+    }
+
+    #[test]
+    fn pending_draft_survives_another_session_and_late_cleanup() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path();
+        let key = partition();
+        let path = "Inbox/保留.md";
+        put(dir, &key, path, "old", "r0").unwrap();
+        let old = get(dir, &key, path).unwrap().unwrap();
+        let writer = Some(Uuid::new_v4());
+        put_for_session(dir, &key, path, "first", "r1", writer).unwrap();
+        let pending = list(dir, &key)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.content == "first")
+            .unwrap();
+        put_for_session(dir, &key, path, "second", "r1", writer).unwrap();
+        remove_matching(dir, &key, path, |d| d.draft_id == pending.draft_id).unwrap();
+        assert_eq!(list(dir, &key).unwrap().len(), 2);
+        assert!(has_other(dir, &key, path, |d| d.content == "second").unwrap());
+        remove_matching(dir, &key, path, |d| {
+            d.content == "second" && d.base_revision == "r1"
+        })
+        .unwrap();
+        assert_eq!(
+            get(dir, &key, path).unwrap().unwrap().draft_id,
+            old.draft_id
+        );
+        assert!(get(dir, &key, "other.md").unwrap().is_none());
     }
 
     #[test]

@@ -451,7 +451,7 @@ pub async fn note_organize_apply(
                         n.relative_path == draft.relative_path && n.revision == draft.base_revision
                     });
                 if matching {
-                    handled_drafts.push(draft.relative_path);
+                    handled_drafts.push((draft.relative_path, draft.draft_id));
                 } else {
                     return Err(invalid(format!(
                         "请先处理恢复草稿：{}",
@@ -461,8 +461,12 @@ pub async fn note_organize_apply(
             }
         }
         let result = execute(&scope.root, &snap, &plan, &journal, &history)?;
-        for path in handled_drafts {
-            if let Err(error) = recovery_service::delete(&state.data_dir, &scope.partition, &path) {
+        for (path, id) in handled_drafts {
+            if let Err(error) =
+                recovery_service::remove_matching(&state.data_dir, &scope.partition, &path, |d| {
+                    d.draft_id == id
+                })
+            {
                 log::warn!("整理成功，但恢复副本仍保留：{error}");
             }
         }

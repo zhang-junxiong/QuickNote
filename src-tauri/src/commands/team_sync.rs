@@ -180,26 +180,30 @@ pub async fn team_sync_preview(
     let _permit = state.sync_policy.begin_exclusive(&scope.partition, false)?;
     let _repo = state.repo_locks.try_acquire(scope.root.path())?;
     workspace_at_root(&state, &workspace_id, &expected_workspace_root)?;
-    require_complete_wiki(&state, &scope)?;
     let directory = state.workspace_dir(TEAM_SYNC_DIR, &scope.partition);
     let binding = load_expected_binding(&directory, &binding_id)?;
-    let auth = resolve_bound_auth(&state, &binding).await?;
-    workspace_at_root(&state, &workspace_id, &expected_workspace_root)?;
-    state
-        .cloud
-        .require_current_gitee_team_auth(&binding.account_id, &auth)?;
-    team_sync::preview(
-        TeamContext {
-            directory: &directory,
-            root: &scope.root,
-            binding: &binding,
-            auth: &auth,
-            data_dir: &state.data_dir,
-            partition: &scope.partition,
-        },
-        decisions.as_ref(),
-    )
-    .await
+    let result = async {
+        require_complete_wiki(&state, &scope)?;
+        let auth = resolve_bound_auth(&state, &binding).await?;
+        workspace_at_root(&state, &workspace_id, &expected_workspace_root)?;
+        state
+            .cloud
+            .require_current_gitee_team_auth(&binding.account_id, &auth)?;
+        team_sync::preview(
+            TeamContext {
+                directory: &directory,
+                root: &scope.root,
+                binding: &binding,
+                auth: &auth,
+                data_dir: &state.data_dir,
+                partition: &scope.partition,
+            },
+            decisions.as_ref(),
+        )
+        .await
+    }
+    .await;
+    team_sync::activity::preview(&directory, &binding, result)
 }
 
 #[tauri::command]
@@ -224,44 +228,48 @@ pub async fn team_sync_execute(
     workspace_at_root(&state, &workspace_id, &expected_workspace_root)?;
     let directory = state.workspace_dir(TEAM_SYNC_DIR, &scope.partition);
     let binding = load_expected_binding(&directory, &binding_id)?;
-    require_complete_wiki(&state, &scope)?;
-    let auth = resolve_bound_auth(&state, &binding).await?;
-    let reverify = || {
-        let current = workspace_at_root(&state, &workspace_id, &expected_workspace_root)?;
-        require_complete_wiki(&state, &current)?;
-        let active = load_expected_binding(&directory, &binding_id)?;
-        if active.account_id != binding.account_id
-            || active.account_login != binding.account_login
-            || active.repository_id != binding.repository_id
-            || active.owner != binding.owner
-            || active.repository != binding.repository
-            || active.remote_url != binding.remote_url
-            || active.branch != binding.branch
-            || active.remote_directory != binding.remote_directory
-        {
-            return Err(binding_changed());
-        }
-        state
-            .cloud
-            .require_current_gitee_team_auth(&binding.account_id, &auth)
-    };
-    reverify()?;
-    let cancel = permit.cancel_signal()?;
-    let note_locks = state.note_locks.for_path(scope.root.path());
-    team_sync::execute(
-        TeamContext {
-            directory: &directory,
-            root: &scope.root,
-            binding: &binding,
-            auth: &auth,
-            data_dir: &state.data_dir,
-            partition: &scope.partition,
-        },
-        &expected_revision,
-        decisions.as_ref(),
-        &cancel,
-        &note_locks,
-        reverify,
-    )
-    .await
+    let result = async {
+        require_complete_wiki(&state, &scope)?;
+        let auth = resolve_bound_auth(&state, &binding).await?;
+        let reverify = || {
+            let current = workspace_at_root(&state, &workspace_id, &expected_workspace_root)?;
+            require_complete_wiki(&state, &current)?;
+            let active = load_expected_binding(&directory, &binding_id)?;
+            if active.account_id != binding.account_id
+                || active.account_login != binding.account_login
+                || active.repository_id != binding.repository_id
+                || active.owner != binding.owner
+                || active.repository != binding.repository
+                || active.remote_url != binding.remote_url
+                || active.branch != binding.branch
+                || active.remote_directory != binding.remote_directory
+            {
+                return Err(binding_changed());
+            }
+            state
+                .cloud
+                .require_current_gitee_team_auth(&binding.account_id, &auth)
+        };
+        reverify()?;
+        let cancel = permit.cancel_signal()?;
+        let note_locks = state.note_locks.for_path(scope.root.path());
+        team_sync::execute(
+            TeamContext {
+                directory: &directory,
+                root: &scope.root,
+                binding: &binding,
+                auth: &auth,
+                data_dir: &state.data_dir,
+                partition: &scope.partition,
+            },
+            &expected_revision,
+            decisions.as_ref(),
+            &cancel,
+            &note_locks,
+            reverify,
+        )
+        .await
+    }
+    .await;
+    team_sync::activity::executed(&directory, &binding, result)
 }

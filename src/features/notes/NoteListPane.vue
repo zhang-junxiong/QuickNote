@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, shallowRef, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { useRowWindow } from "./row-window";
 import ContextActions from "@/components/ui/ContextActions.vue";
 import { copyLocation, diskPath, markdownLink, menuPoint } from "./file-actions";
 import ActionMenu from "@/components/ui/ActionMenu.vue";
 import AppIcon from "@/components/ui/AppIcon.vue";
 import BaseDialog from "@/components/ui/BaseDialog.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
+import RecoveryReview from "./RecoveryReview.vue";
+import SelectionReview from "@/features/export/SelectionReview.vue";
 import OrganizeDialog from "./OrganizeDialog.vue";
 import type { OrganizeRequest } from "./organization";
 import { markdownToClipboardHtml } from "@/features/editor/markdown/rich-clipboard";
@@ -38,7 +41,39 @@ interface HighlightPart {
   match: boolean;
 }
 
+const props = defineProps<{ rowsHidden?: boolean }>();
 const workspace = useWorkspaceStore();
+const listHost = ref<HTMLElement | null>(null);
+const virtualList = computed(() => workspace.visibleNotes.length > 160);
+const windowRows = useRowWindow(
+  listHost,
+  () => (props.rowsHidden ? 0 : workspace.visibleNotes.length),
+  88,
+  ".note-item",
+);
+const rows = computed(() => {
+  if (props.rowsHidden) return [];
+  const notes = workspace.visibleNotes;
+  return virtualList.value ? windowRows.indices.value.map((i) => notes[i]!) : notes;
+});
+async function revealListNote() {
+  if (!virtualList.value || props.rowsHidden) return;
+  const i = workspace.visibleNotes.findIndex(
+    (note) => note.relativePath === workspace.selectedPath,
+  );
+  await nextTick();
+  await windowRows.reveal(i < 0 ? 0 : i);
+}
+watch(
+  [
+    () => workspace.selectedPath,
+    () => workspace.selectedFolder,
+    () => workspace.viewMode,
+    () => props.rowsHidden,
+  ],
+  () => void revealListNote(),
+  { flush: "post" },
+);
 const session = useNoteSessionStore();
 const toast = useToastStore();
 
@@ -51,7 +86,7 @@ const emit = defineEmits<{
   history: [];
   "created-from-template": [document: CreatedFromTemplate];
 }>();
-const searchInput = ref("");
+const searchInput = ref(workspace.viewMode === "search" ? workspace.searchQuery : "");
 const screenshotOpen = ref(false);
 const canSearchScreenshots = computed(
   () => workspace.configured && !["trash", "recovery"].includes(workspace.viewMode),
@@ -95,10 +130,31 @@ const templatePreview = ref<HTMLElement | null>(null);
 let templateListRequest = 0;
 let templateReadRequest = 0;
 const organization = shallowRef<OrganizeRequest | null>(null);
-const selectingNotes = ref(false);
+const selectionMode = ref<"move" | "delivery" | null>(null);
+const selectingNotes = computed(() => !!selectionMode.value);
+const delivery = shallowRef<{ workspaceId: string; workspaceRoot: string; paths: string[] } | null>(
+  null,
+);
+function previewDelivery() {
+  const { currentWorkspaceId, root } = workspace;
+  if (
+    !currentWorkspaceId ||
+    !root ||
+    session.exitLocked ||
+    batchPaths.value.length < 2 ||
+    batchPaths.value.length > 48
+  )
+    return;
+  delivery.value = {
+    workspaceId: currentWorkspaceId,
+    workspaceRoot: root,
+    paths: [...batchPaths.value],
+  };
+}
 const batchPaths = ref<string[]>([]);
 function stopSelecting() {
-  selectingNotes.value = false;
+  delivery.value = null;
+  selectionMode.value = null;
   batchPaths.value = [];
 }
 function organize(mode: OrganizeRequest["mode"], paths: string[]) {
@@ -525,6 +581,7 @@ async function focusArticleList() {
   const root = workspace.root;
   await nextTick();
   if (workspace.currentWorkspaceId !== workspaceId || workspace.root !== root) return;
+  await revealListNote();
   const target =
     pane.value?.querySelector<HTMLButtonElement>(".note-item.active") ??
     pane.value?.querySelector<HTMLButtonElement>(".note-item") ??
@@ -708,11 +765,10 @@ async function submitCreate() {
     }
     if (
       opened &&
-      prepared &&
-      prepared.cursor !== null &&
+      (!prepared || prepared.cursor !== null) &&
       target.id &&
       target.root &&
-      document.content === prepared.markdown
+      (!prepared || document.content === prepared.markdown)
     ) {
       await nextTick();
       if (
@@ -728,7 +784,7 @@ async function submitCreate() {
           workspaceId: target.id,
           root: target.root,
           markdown: document.content,
-          cursor: prepared.cursor,
+          cursor: prepared?.cursor ?? document.content.replace(/\r\n?/g, "\n").length,
         });
       }
     }
@@ -902,37 +958,7 @@ function draftPreview(draft: RecoveryDraft): string {
   return text.length > 160 ? `${text.slice(0, 160)}…` : text || "（空草稿）";
 }
 
-async function restoreDraft(draft: RecoveryDraft) {
-  if (!finishTableEdit()) return;
-  const closed = await session.close();
-  if (!closed) {
-    toast.error("当前笔记尚未保存，无法恢复草稿");
-    return;
-  }
-  workspace.selectNote(draft.relativePath);
-  const opened = await session.open(draft.relativePath);
-  if (!opened) {
-    workspace.clearSelection();
-    toast.error("笔记文件不存在或无法读取，草稿仍保留在恢复中心");
-    return;
-  }
-  const restored = await session.restoreRecoveryDraft();
-  if (restored) {
-    await workspace.refreshRecoveryDrafts();
-    toast.success("恢复草稿已写回笔记");
-  } else {
-    toast.error(session.saveError?.message ?? "恢复草稿失败");
-  }
-}
-
-async function discardDraft(draft: RecoveryDraft) {
-  try {
-    await workspace.deleteRecoveryDraft(draft.relativePath);
-    toast.info("恢复草稿已删除");
-  } catch (error) {
-    toast.error(`删除草稿失败：${errorMessage(error)}`);
-  }
-}
+const draftAction = shallowRef<{ draft: RecoveryDraft; removing: boolean } | null>(null);
 
 async function refresh() {
   await workspace.refreshAll();
@@ -962,6 +988,11 @@ onBeforeUnmount(() => {
 });
 
 defineExpose({
+  async restoreSearch(text: string) {
+    searchInput.value = text;
+    cancelSearchTimer();
+    await workspace.runSearch(text);
+  },
   promptCreate,
   focusSearch,
   focusArticleList,
@@ -1022,10 +1053,21 @@ defineExpose({
             type="button"
             role="menuitem"
             :disabled="!selectingNotes && workspace.visibleNotes.length === 0"
-            @click="selectingNotes ? stopSelecting() : (selectingNotes = true)"
+            @click="selectionMode === 'move' ? stopSelecting() : (selectionMode = 'move')"
           >
             <AppIcon name="check" :size="15" />{{
-              selectingNotes ? "取消批量移动" : "批量移动笔记"
+              selectionMode === "move" ? "取消批量移动" : "批量移动笔记"
+            }}
+          </button>
+          <button
+            v-if="!['trash', 'recovery', 'search'].includes(workspace.viewMode)"
+            type="button"
+            role="menuitem"
+            :disabled="!selectingNotes && workspace.visibleNotes.length === 0"
+            @click="selectionMode === 'delivery' ? stopSelecting() : (selectionMode = 'delivery')"
+          >
+            <AppIcon name="save" :size="15" />{{
+              selectionMode === "delivery" ? "取消打包" : "打包多篇笔记"
             }}
           </button>
           <hr v-if="canSearchScreenshots" />
@@ -1111,6 +1153,38 @@ defineExpose({
       @close="screenshotOpen = false"
     />
 
+    <div
+      v-if="selectingNotes && !['trash', 'recovery', 'search'].includes(workspace.viewMode)"
+      class="batch-actions"
+    >
+      <button type="button" class="btn" @click="stopSelecting">取消</button>
+      <template v-if="selectionMode === 'delivery'">
+        <button
+          type="button"
+          class="btn btn-primary"
+          :disabled="session.exitLocked || batchPaths.length < 2 || batchPaths.length > 48"
+          @click="previewDelivery"
+        >
+          预览交付包（{{ batchPaths.length }}）
+        </button>
+        <small class="muted">可跨文件夹选择 2 至 48 篇</small>
+      </template>
+      <button
+        v-else
+        type="button"
+        class="btn btn-primary"
+        :disabled="!batchPaths.length"
+        @click="organize('move', batchPaths)"
+      >
+        移动所选（{{ batchPaths.length }}）
+      </button>
+    </div>
+    <SelectionReview
+      v-if="delivery"
+      :source="delivery"
+      @close="delivery = null"
+      @done="stopSelecting"
+    />
     <div v-if="!workspace.configured" class="pane-empty">
       <AppIcon name="folder" class="empty-icon" />
       <h3>选择笔记根目录</h3>
@@ -1146,7 +1220,7 @@ defineExpose({
         <h3>没有恢复草稿</h3>
       </div>
       <ul v-else class="note-list recovery-list">
-        <li v-for="draft in workspace.recoveryDrafts" :key="draft.relativePath">
+        <li v-for="draft in workspace.recoveryDrafts" :key="draft.draftId ?? draft.relativePath">
           <div class="recovery-item">
             <div class="recovery-info">
               <span class="note-title">{{ draftTitle(draft) }}</span>
@@ -1155,8 +1229,14 @@ defineExpose({
               <span class="recovery-preview">{{ draftPreview(draft) }}</span>
             </div>
             <div class="recovery-actions">
-              <button class="btn" type="button" @click="discardDraft(draft)">删除</button>
-              <button class="btn btn-primary" type="button" @click="restoreDraft(draft)">
+              <button class="btn" type="button" @click="draftAction = { draft, removing: true }">
+                删除
+              </button>
+              <button
+                class="btn btn-primary"
+                type="button"
+                @click="draftAction = { draft, removing: false }"
+              >
                 恢复
               </button>
             </div>
@@ -1173,7 +1253,7 @@ defineExpose({
       <div v-if="workspace.searchPending || searchTimer !== null" class="pane-empty">
         <p class="muted">正在搜索标题与正文…</p>
       </div>
-      <div v-else-if="workspace.searchError" class="pane-empty">
+      <div v-else-if="workspace.searchError && !workspace.searchHits.length" class="pane-empty">
         <AppIcon name="alert" class="empty-icon" />
         <h3>{{ invalidSearch ? "搜索条件无效" : "搜索失败" }}</h3>
         <p class="muted">{{ workspace.searchError.message }}</p>
@@ -1219,6 +1299,17 @@ defineExpose({
             </span>
           </button>
         </li>
+        <li v-if="workspace.hasMore" class="more-results">
+          <span v-if="workspace.searchError" role="alert">{{ workspace.searchError.message }}</span>
+          <button
+            type="button"
+            class="btn"
+            :disabled="workspace.morePending"
+            @click="workspace.loadMoreHits()"
+          >
+            {{ workspace.morePending ? "正在加载…" : "加载更多结果" }}
+          </button>
+        </li>
       </ul>
     </div>
 
@@ -1243,27 +1334,34 @@ defineExpose({
       </button>
     </div>
 
-    <div v-else class="pane-scroll">
-      <div v-if="selectingNotes" class="batch-actions">
-        <button type="button" class="btn" @click="stopSelecting">取消</button>
-        <button
-          type="button"
-          class="btn btn-primary"
-          :disabled="!batchPaths.length"
-          @click="organize('move', batchPaths)"
-        >
-          移动所选（{{ batchPaths.length }}）
-        </button>
-      </div>
-      <ul class="note-list">
+    <div
+      v-else
+      ref="listHost"
+      class="pane-scroll"
+      @keydown="virtualList && windowRows.onKey($event)"
+    >
+      <ul
+        class="note-list"
+        :class="{ windowed: virtualList }"
+        :style="virtualList ? windowRows.extent.value : undefined"
+      >
         <li
-          v-for="note in workspace.visibleNotes"
+          v-for="(note, i) in rows"
+          :data-index="virtualList ? windowRows.indices.value[i] : undefined"
+          :aria-setsize="virtualList ? workspace.visibleNotes.length : undefined"
+          :aria-posinset="virtualList ? windowRows.indices.value[i]! + 1 : undefined"
+          :style="virtualList ? windowRows.style(windowRows.indices.value[i]!) : undefined"
           :key="note.relativePath"
           :class="{ 'batch-row': selectingNotes }"
         >
           <input
             v-if="selectingNotes"
             v-model="batchPaths"
+            :disabled="
+              selectionMode === 'delivery' &&
+              batchPaths.length >= 48 &&
+              !batchPaths.includes(note.relativePath)
+            "
             type="checkbox"
             :value="note.relativePath"
             :aria-label="'选择 ' + note.relativePath"
@@ -1460,6 +1558,7 @@ defineExpose({
       </template>
     </BaseDialog>
 
+    <RecoveryReview v-if="draftAction" v-bind="draftAction" @close="draftAction = null" />
     <ConfirmDialog
       :open="deleteTarget !== null"
       title="删除到回收站"
@@ -1495,7 +1594,13 @@ defineExpose({
   gap: 6px;
 }
 .batch-actions {
-  padding: 6px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--color-border);
+}
+.batch-actions small {
+  width: 100%;
+  font-size: 12px;
 }
 .batch-row .note-item {
   min-width: 0;
@@ -1651,6 +1756,12 @@ defineExpose({
   line-height: 1.6;
 }
 
+.more-results {
+  display: grid;
+  gap: 6px;
+  justify-content: center;
+  padding: 8px;
+}
 .note-list {
   display: flex;
   flex-direction: column;
@@ -1660,6 +1771,20 @@ defineExpose({
   list-style: none;
 }
 
+.note-list.windowed {
+  padding-inline: 0;
+  overflow-anchor: none;
+}
+.note-list.windowed > li {
+  padding: 0 var(--space-2) 2px;
+}
+.note-list.windowed .note-item {
+  height: 86px;
+}
+.note-list.windowed .note-meta {
+  overflow: hidden;
+  white-space: nowrap;
+}
 .note-item {
   display: flex;
   width: 100%;

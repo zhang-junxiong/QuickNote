@@ -602,6 +602,7 @@ const recoveryText = await page.locator(".recovery-item").first().innerText();
 await page.waitForTimeout(4500);
 await page.screenshot({ path: ".screenshots/m3-recovery.png" });
 await page.locator(".recovery-item .recovery-actions .btn-primary").first().click();
+await page.getByRole("button", { name: "恢复到原笔记", exact: true }).click();
 await page.waitForTimeout(1800);
 const recoveredDisk = fs.readFileSync(path.join(workspaceDir, "Inbox", "普通笔记.md"), "utf8");
 record(
@@ -620,6 +621,7 @@ await page.locator(".sidebar-nav").getByRole("button", { name: "更多", exact: 
 await page.getByRole("menuitem", { name: /^恢复中心/ }).click();
 await page.waitForSelector(".recovery-item");
 await page.locator(".recovery-item .recovery-actions .btn").first().click();
+await page.getByRole("button", { name: "确认删除草稿", exact: true }).click();
 await page.waitForTimeout(600);
 record("删除恢复草稿", (await page.locator(".recovery-item").count()) === 0, {});
 

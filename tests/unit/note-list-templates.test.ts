@@ -102,7 +102,13 @@ it("retains blank create when the template library fails", async () => {
   submit();
   await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce());
   expect(workspace.createNote).toHaveBeenCalledExactlyOnceWith(null, "测试会议", undefined);
-  expect(created).not.toHaveBeenCalled();
+  expect(created).toHaveBeenCalledExactlyOnceWith({
+    path: "项目/测试会议-2.md",
+    workspaceId,
+    root,
+    markdown: "# 测试会议\n\n",
+    cursor: "# 测试会议\n\n".length,
+  });
 });
 
 it("renders safe built-in Markdown, creates in the chosen location and reports the actual suffixed file", async () => {

@@ -59,6 +59,46 @@ fn workspace() -> (tempfile::TempDir, WorkspaceRoot) {
 }
 
 #[test]
+fn preview_matches_archive_and_guards_silent_scope_or_content_changes() {
+    let (holder, root) = workspace();
+    let note = root.path().join("Inbox/a.md");
+    std::fs::write(&note, "![图](../assets/images/x.png)").unwrap();
+    std::fs::write(root.path().join("单独材料.csv"), b"test").unwrap();
+    std::fs::write(root.path().join(".env"), b"sample").unwrap();
+    let preview = super::preview_backup(&root, false, None, Some(2)).unwrap();
+    assert_eq!(preview.notes, ["Inbox/a.md"]);
+    assert_eq!(preview.attachments, ["assets/images/x.png"]);
+    assert_eq!(preview.other, ["单独材料.csv"]);
+    assert_eq!(preview.draft_count, Some(2));
+    assert_eq!(preview.skipped_private, 1);
+    assert_eq!(preview.warnings.len(), 1);
+    let archive = holder.path().join("review.zip");
+    assert!(!archive.exists());
+    let create = |git| super::create_checked(&root, &archive, git, None, Some(&preview.revision));
+    assert!(create(true).is_err());
+    std::fs::write(root.path().join("单独材料.csv"), b"same").unwrap();
+    assert_eq!(
+        create(false).unwrap_err().code,
+        ErrorCode::ExternalModificationConflict
+    );
+    assert!(!archive.exists());
+    std::fs::write(root.path().join("单独材料.csv"), b"test").unwrap();
+    assert_eq!(create(false).unwrap().entries, 3);
+    let restored = restore(&archive, holder.path(), "new").unwrap();
+    let folder = Path::new(&restored.path);
+    assert_eq!(
+        std::fs::read(folder.join("Inbox/a.md")).unwrap(),
+        std::fs::read(note).unwrap()
+    );
+    assert_eq!(
+        std::fs::read(folder.join("assets/images/x.png")).unwrap(),
+        b"png"
+    );
+    assert_eq!(std::fs::read(folder.join("单独材料.csv")).unwrap(), b"test");
+    assert!(!folder.join(".env").exists());
+}
+
+#[test]
 fn creates_backup_with_manifest_and_hashes() {
     let (holder, root) = workspace();
     let output = holder.path().join("backup.zip");

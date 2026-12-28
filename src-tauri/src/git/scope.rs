@@ -68,6 +68,10 @@ fn within(path: &str, directory: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+pub(crate) fn includes_payload(folders: Option<&[String]>, path: &str) -> bool {
+    !payload::is_blocked_path(path) && includes(folders, path)
+}
+
 pub(crate) fn includes(folders: Option<&[String]>, path: &str) -> bool {
     let Some(folders) = folders else {
         return true;

@@ -69,6 +69,20 @@ pub struct BackupManifest {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BackupPreview {
+    pub revision: String,
+    pub notes: Vec<String>,
+    pub attachments: Vec<String>,
+    pub other: Vec<String>,
+    pub total_bytes: u64,
+    pub draft_count: Option<usize>,
+    pub references_incomplete: bool,
+    pub skipped_private: usize,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupCreateResult {
     pub path: String,
     pub bytes: u64,

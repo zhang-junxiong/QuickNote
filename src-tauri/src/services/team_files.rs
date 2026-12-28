@@ -267,6 +267,10 @@ fn limit_error() -> AppError {
 }
 
 pub(super) fn attachment_path(note: &str, target: &str) -> Option<String> {
+    link_path(note, target).filter(|path| !primary_file(path))
+}
+
+pub(super) fn link_path(note: &str, target: &str) -> Option<String> {
     // A literal fragment follows the path, while an encoded percent-23
     // remains part of the actual filename.
     let encoded = target.split_once('#').map_or(target, |(path, _)| path);
@@ -288,7 +292,7 @@ pub(super) fn attachment_path(note: &str, target: &str) -> Option<String> {
         }
     }
     let relative = parts.join("/");
-    if primary_file(&relative) || check_relative(&relative).is_err() {
+    if check_relative(&relative).is_err() {
         return None;
     }
     Some(relative)

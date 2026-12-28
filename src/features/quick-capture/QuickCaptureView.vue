@@ -29,6 +29,8 @@ const toast = useToastStore();
 
 const editor = ref<InstanceType<typeof MarkdownEditor> | null>(null);
 const busy = ref(false);
+const finishing = ref(false);
+const composing = ref(false);
 const daily = useDailyCapture();
 const dailyInput = ref<HTMLTextAreaElement | null>(null);
 const dailyMode = daily.enabled;
@@ -148,7 +150,16 @@ async function createNoteInternal() {
     return;
   }
   workspaceMissing.value = false;
+  initializing.value = false;
   await nextTick();
+  // Only a newly created, untouched note starts after its generated heading.
+  if (
+    session.path === document.relativePath &&
+    session.content === document.content &&
+    !session.dirty
+  ) {
+    editor.value?.setSelection(document.content.replace(/\r\n?/g, "\n").length);
+  }
   focusEditorSoon();
   await emitWorkspaceChanged();
 }
@@ -170,45 +181,59 @@ async function createNote() {
   }
 }
 
-/** 关闭/退出前统一提交表格防抖输入与会话防抖保存。失败时绝不丢弃内容。 */
-async function prepareClose(): Promise<boolean> {
-  if (dailyMode.value) return saveDaily();
-  if (!commitTableInput()) return false;
-  // “保存并关闭/保存并继续”是用户显式保存动作：失败必须阻止关闭，
-  // 不能静默降级为恢复草稿；退出协调仍使用 prepareExit 覆盖所有脏标签。
-  const saved = await session.flush();
-  if (!saved) {
-    const message = session.saveError?.message ?? "存在未保存内容";
-    toast.error(`保存失败，窗口保持打开：${message}`);
-    return false;
-  }
-  await emitWorkspaceChanged();
-  return true;
+function inputReady() {
+  if (composing.value || !commitTableInput()) return false;
+  if (!session.path || dailyMode.value) return true;
+  const text = editor.value?.captureMarkdown();
+  return text != null && text === session.content.replace(/\r\n?/g, "\n");
 }
 
-async function saveAndContinue() {
-  if (busy.value) return;
+// Accept edits during a slow write. Only seal the window once the editor,
+// including a pending cell/IME, still agrees with the acknowledged snapshot.
+async function finishCapture(next: boolean) {
+  if (initializing.value || busy.value || session.exitLocked || finishing.value) return;
   busy.value = true;
   try {
-    if (!(await prepareClose())) return;
-    if (dailyMode.value) focusEditorSoon();
-    else await createNoteInternal();
+    if (composing.value) {
+      toast.info("请先完成当前输入，再保存快速记录");
+      return;
+    }
+    if (dailyMode.value) {
+      if (!(await saveDaily())) return;
+    } else {
+      if (!inputReady() || session.conflict || !(await session.flushUntilClean())) {
+        toast.error(session.saveError?.message ?? "仍有未保存的输入，请完成编辑后重试");
+        return;
+      }
+      await emitWorkspaceChanged();
+      if (!inputReady() || session.dirty || session.conflict || session.exitLocked) {
+        toast.info("保存期间内容有变化，已保留快速记录，请再次确认");
+        return;
+      }
+    }
+    finishing.value = true;
+    if (next) {
+      if (!dailyMode.value) await createNoteInternal();
+      focusEditorSoon();
+    } else {
+      await systemService.closeQuickWindow();
+    }
   } catch (error) {
-    toast.error(`创建下一条快速记录失败：${normalizeApiError(error).message}`);
+    toast.error(
+      (next ? "继续记录失败：" : "关闭快速记录失败：") + normalizeApiError(error).message,
+    );
   } finally {
+    finishing.value = false;
     busy.value = false;
   }
 }
 
-async function saveAndClose() {
-  if (busy.value) return;
-  busy.value = true;
-  try {
-    if (!(await prepareClose())) return;
-    await systemService.closeQuickWindow();
-  } finally {
-    busy.value = false;
-  }
+function saveAndClose() {
+  return finishCapture(false);
+}
+
+function saveAndContinue() {
+  return finishCapture(true);
 }
 
 async function openMainWindow() {
@@ -221,9 +246,13 @@ async function retrySave() {
     if (canEdit.value && (await saveDaily())) toast.success("已保存");
     return;
   }
-  if (busy.value || session.exitLocked || !commitTableInput()) return;
-  const saved = await session.flush();
-  if (saved) toast.success("已保存");
+  if (busy.value || session.exitLocked || !inputReady()) return;
+  if (session.conflict) {
+    toast.error("保存已暂停，请先处理文件变化。");
+    return;
+  }
+  const saved = await session.flushUntilClean();
+  if (saved && !session.conflict && !session.dirty) toast.success("已保存");
   else if (session.saveError) toast.error(session.saveError.message);
 }
 
@@ -267,7 +296,7 @@ onMounted(async () => {
   window.addEventListener("focus", focusEditor);
   try {
     unlistenQuit = await listenForWindowQuit(async () => {
-      if (initializing.value || busy.value) {
+      if (initializing.value || busy.value || composing.value) {
         return { ok: false, message: "快速记录正在处理，请稍后退出" };
       }
       if (dailyMode.value) {
@@ -294,8 +323,9 @@ onMounted(async () => {
       }
     });
     unlistenSync = await listen<number>("quicknote-request-sync-flush", async (event) => {
-      const committed = flushActiveTableEdit() !== false;
-      const saved = committed && (dailyMode.value ? await saveDaily() : await session.flush());
+      const committed = !busy.value && inputReady();
+      const saved =
+        committed && (dailyMode.value ? await saveDaily() : await session.flushUntilClean());
       await systemService.syncFlushReady(
         event.payload,
         saved,
@@ -315,9 +345,7 @@ onMounted(async () => {
     unlistenClose = await getCurrentWindow().onCloseRequested(async (event) => {
       event.preventDefault();
       if (session.exitLocked) return;
-      if (await prepareClose()) {
-        await systemService.closeQuickWindow();
-      }
+      await saveAndClose();
     });
   } catch {
     // 浏览器预览环境没有 Tauri 窗口 API。
@@ -345,7 +373,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="quick-capture">
+  <div
+    class="quick-capture"
+    :inert="finishing"
+    @compositionstart.capture="composing = true"
+    @compositionend.capture="composing = false"
+  >
     <header class="quick-header">
       <div class="quick-brand">
         <AppIcon name="capture" />
@@ -417,7 +450,7 @@ onBeforeUnmount(() => {
         :workspace-id="session.workspaceId"
         mode="inline"
         height="100%"
-        :read-only="session.exitLocked"
+        :read-only="session.exitLocked || finishing"
         :paste-image="pasteImageMarkdown"
         @update:model-value="session.updateContent"
         @open-link="openLink"
