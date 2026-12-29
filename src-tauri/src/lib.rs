@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod agent_protocol;
 mod cloud;
 mod commands;
 mod domain;
@@ -321,6 +323,12 @@ pub fn run() {
             commands::open_files::external_close_window,
             commands::open_files::external_import,
             commands::open_files::external_import_preview,
+            commands::agent::agent_status,
+            commands::agent::agent_enable,
+            commands::agent::agent_revoke,
+            commands::obsidian::obsidian_preview,
+            commands::obsidian::obsidian_destination,
+            commands::obsidian::obsidian_import,
             commands::backup::backup_pick_output,
             commands::backup::backup_pick_archive,
             commands::backup::backup_pick_target,

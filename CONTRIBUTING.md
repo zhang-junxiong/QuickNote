@@ -1,8 +1,10 @@
 # 参与 QuickNote 开发
 
-欢迎提交可复现的问题和小范围 Pull Request。当前迭代为[稳定性打磨版](docs/POLISH_PLAN.md)，优先处理编辑、保存、恢复和手动同步的可靠性，暂不接受未经讨论的新功能扩展。
+欢迎提交可复现的问题和小范围 Pull Request。可以从[当前清单](docs/development/TASKS.md)了解已确认的范围，较大功能请先讨论使用场景和数据边界。
 
 ## 报告问题
+
+[报告问题或提出建议](https://github.com/zhang-junxiong/QuickNote/issues/new/choose)时，按场景选择使用问题、性能或改进建议。卡顿问题可参考[复测方法](docs/PERFORMANCE.md)，说明是第一次操作还是稳定复现。反馈导入和命令行问题时请只使用虚构的文件名与合成数据，勿提供原库、凭据或会话信息。
 
 在 [Issues](https://github.com/zhang-junxiong/QuickNote/issues) 提供 QuickNote 版本、Windows 版本、最短复现步骤、预期和实际结果。尽量用虚构的 Markdown 与附件复现；截图请遮蔽个人路径和账号。
 
@@ -10,7 +12,7 @@
 
 ## 本地检查
 
-环境要求和安装说明见 [README](README.md#开发)。Windows 推荐 Node.js 24、Rust MSVC、Git for Windows、WebView2 和 Visual Studio C++ Build Tools。Python 3 只用于构建时离线校验随源码提供的 OCR 资源，无需另外安装 Tesseract。
+环境要求和安装说明见 [开发与文档](docs/DEVELOPMENT.md#开发)。Windows 推荐 Node.js 24、Rust MSVC、Git for Windows、WebView2 和 Visual Studio C++ Build Tools。Python 3 只用于构建时离线校验随源码提供的 OCR 资源，无需另外安装 Tesseract。
 
 在仓库根目录执行：
 

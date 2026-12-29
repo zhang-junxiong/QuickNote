@@ -31,9 +31,9 @@ afterEach(() => {
   else Reflect.deleteProperty(document, "elementFromPoint");
 });
 
-function open() {
+function open(initial = source) {
   const parent = document.body.appendChild(document.createElement("div"));
-  const editor = (adapter = createCodeMirrorAdapter({ parent, initial: source }));
+  const editor = (adapter = createCodeMirrorAdapter({ parent, initial }));
   const view = EditorView.findFromDOM(parent.querySelector(".cm-editor")!)!;
   const frame = new DOMRect(0, 0, 500, 200);
   vi.spyOn(view.dom, "getBoundingClientRect").mockReturnValue(frame);
@@ -134,4 +134,22 @@ it("块拖动响应 Esc 和文档变化，旧落点不触发移动", async () =>
   expect(edge.hidden).toBe(true);
   pointer(document, "pointerup", 115);
   expect(editor.getValue()).toBe(source + "\n\n较新的编辑。");
+});
+
+it("长文输入立即隐藏旧拖动位置，移动指针或停顿后只使用当前版本", async () => {
+  const body = source + "\n\n" + "普通段落。\n\n".repeat(9600);
+  const { view, grip, pointer, editor } = open(body);
+  editor.focus();
+  pointer(view.contentDOM, "pointermove", 12, 0, 55);
+  await vi.waitFor(() => expect(grip.hidden).toBe(false));
+  view.dispatch({ changes: { from: 0, insert: "新" }, selection: { anchor: 1 } });
+  expect(grip.hidden).toBe(true);
+  pointer(view.contentDOM, "pointermove", 60, 0, 55);
+  await vi.waitFor(() => expect(grip.hidden).toBe(false));
+  expect(Number(grip.dataset.blockFrom)).toBe(view.state.doc.line(3).from);
+  view.dispatch({ changes: { from: 0, insert: "再" }, selection: { anchor: 2 } });
+  expect(grip.hidden).toBe(true);
+  await vi.waitFor(() => expect(grip.hidden).toBe(false), { timeout: 2200 });
+  expect(grip.dataset.blockFrom).toBe("0");
+  expect(editor.getValue()).toBe("再新" + body);
 });

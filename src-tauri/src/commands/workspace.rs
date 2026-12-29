@@ -49,6 +49,15 @@ pub async fn workspace_inspect_root(path: String) -> Result<WorkspaceInspection,
 pub async fn workspace_select_root(
     app: AppHandle,
 ) -> Result<Option<WorkspaceInspection>, AppError> {
+    #[cfg(debug_assertions)]
+    if app.config().identifier == "com.quicknote.uxqa.local" {
+        if let Some(root) = std::env::var_os("QUICKNOTE_QA_PICK_ROOT") {
+            return run_blocking("workspace_select_root", move || {
+                workspace_service::inspect(Path::new(&root)).map(Some)
+            })
+            .await;
+        }
+    }
     let picked = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()

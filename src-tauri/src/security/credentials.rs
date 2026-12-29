@@ -18,8 +18,13 @@ pub struct WindowsCredentialStore {
 
 impl WindowsCredentialStore {
     pub fn new(service: impl Into<String>) -> Self {
+        let service = service.into();
         Self {
-            service: service.into(),
+            service: if cfg!(feature = "portable") {
+                format!("QuickNote.Portable.{service}")
+            } else {
+                service
+            },
         }
     }
 
@@ -156,6 +161,18 @@ impl CredentialStore for MemoryCredentialStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_profile_does_not_share_installed_credential_names() {
+        for service in ["QuickNote.Cloud", "QuickNote.OpenAI", DEFAULT_SERVICE] {
+            let store = WindowsCredentialStore::new(service);
+            if cfg!(feature = "portable") {
+                assert_eq!(store.service, format!("QuickNote.Portable.{service}"));
+            } else {
+                assert_eq!(store.service, service);
+            }
+        }
+    }
 
     #[test]
     fn credential_store_roundtrip() {

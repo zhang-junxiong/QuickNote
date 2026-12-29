@@ -1,3 +1,4 @@
+pub(crate) mod agent;
 pub mod ai;
 pub mod assets;
 pub mod backup;
@@ -8,6 +9,7 @@ pub mod git;
 pub mod note_files;
 pub mod note_templates;
 pub mod notes;
+pub(crate) mod obsidian;
 pub mod open_files;
 pub mod pdf_export;
 pub mod portable_note;

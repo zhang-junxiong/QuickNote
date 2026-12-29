@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { useRouter } from "vue-router";
 import { normalizeApiError } from "@/services/ipc";
 import { systemService } from "@/services/system.service";
+import { activeAgent, agentService } from "@/services/agent.service";
 import { windowQuitGeneration } from "@/services/window-quit";
 import { useAppStore } from "@/stores/app";
 import { useNoteSessionStore } from "@/stores/note-session";
@@ -13,6 +14,7 @@ import AppIcon from "@/components/ui/AppIcon.vue";
 import ActionMenu from "@/components/ui/ActionMenu.vue";
 import VaultDialog from "@/features/vault/VaultDialog.vue";
 import EditorPane from "@/features/editor/EditorPane.vue";
+import FirstSteps from "./FirstSteps.vue";
 import EditorCommandPalette from "@/features/editor/EditorCommandPalette.vue";
 import { recordCommand, type WindowCommand } from "@/features/editor/command-history";
 import type { EditorLineTarget } from "@/features/editor/editor-line-jump";
@@ -288,6 +290,9 @@ const revealOutline = computed(() => outlineOpen.value && !!session.path);
 const compactMedia =
   typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 700px)") : null;
 const compactLayout = ref(compactMedia?.matches ?? false);
+const firstSteps = computed(
+  () => workspace.status !== null && !workspace.configured && !session.path,
+);
 const compactPane = ref<"navigation" | "notes" | "editor">("editor");
 const visibleCompactPane = computed(() =>
   compactPane.value === "editor" && !session.path ? "notes" : compactPane.value,
@@ -581,6 +586,15 @@ onMounted(async () => {
   compactMedia?.addEventListener("change", onCompactLayout);
   void workspace.refreshAll().then(workspaceReady);
   void app.refreshShortcutStatus();
+  const prior = activeAgent.value;
+  void agentService
+    .status()
+    .then((access) => {
+      if (!disposed && activeAgent.value === prior) activeAgent.value = access ?? null;
+    })
+    .catch(() => {
+      if (!disposed && prior) toast.info("命令行权限状态未能刷新，请在工作区管理中核对。");
+    });
   try {
     defaultAppsPrompt.value = await systemService.defaultAppsPrompt();
   } catch {
@@ -590,6 +604,11 @@ onMounted(async () => {
   if (disposed) return;
   try {
     const { listen } = await import("@tauri-apps/api/event");
+    trackListener(
+      await listen("quicknote-agent-closed", () => {
+        activeAgent.value = null;
+      }),
+    );
     trackListener(
       await listen("quicknote-workspace-changed", () => {
         scheduleWorkspaceRefresh();
@@ -1093,7 +1112,10 @@ async function locateNote(path: string) {
   await sidebar.value?.locateNote(path, true);
 }
 
-async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") {
+async function openWorkspaceTool(
+  path:
+    "/wiki" | "/ai" | "/settings" | "/sync" | "/workspaces?tab=import" | "/workspaces?tab=agent",
+) {
   if (!finishTableEdit()) return;
   if (!(await session.flushUntilClean())) {
     toast.error(session.saveError?.message ?? "请先保存当前笔记");
@@ -1105,7 +1127,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
 
 <template>
   <div class="app-shell" :class="{ immersive }" :inert="!!vaultTarget">
-    <header class="topbar">
+    <header v-if="!firstSteps" class="topbar">
       <div class="brand">
         <span class="brand-mark">Q</span>
         <span class="brand-name">QuickNote</span>
@@ -1172,8 +1194,14 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
         >
           <AppIcon name="panel" :size="15" />项目视图
         </button>
+        <button type="button" role="menuitem" @click="openWorkspaceTool('/workspaces?tab=import')">
+          <AppIcon name="folder-open" :size="15" />导入 Obsidian 库
+        </button>
         <button type="button" role="menuitem" title="打开 Wiki" @click="openWorkspaceTool('/wiki')">
           <AppIcon name="file" :size="15" />Wiki 知识库
+        </button>
+        <button type="button" role="menuitem" @click="openWorkspaceTool('/workspaces?tab=agent')">
+          <AppIcon name="lock" :size="15" />命令行授权
         </button>
         <button type="button" role="menuitem" title="打开 AI" @click="openWorkspaceTool('/ai')">
           <AppIcon name="sparkles" :size="15" />AI 助手
@@ -1215,14 +1243,14 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
       </div>
     </div>
 
-    <div v-if="defaultAppsPrompt" class="app-notice">
+    <div v-if="defaultAppsPrompt && !firstSteps" class="app-notice">
       <AppIcon name="alert" />
       <span>将 QuickNote 设为 .md / .markdown 的打开方式？</span>
       <button class="btn" @click="openDefaultApps">打开系统设置</button>
       <button class="btn btn-ghost" @click="dismissDefaultApps">不再提示</button>
     </div>
 
-    <nav v-if="compactLayout" class="compact-panes" aria-label="窄窗口面板">
+    <nav v-if="compactLayout && !firstSteps" class="compact-panes" aria-label="窄窗口面板">
       <button
         class="btn btn-ghost"
         type="button"
@@ -1252,7 +1280,13 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
         正文
       </button>
     </nav>
+    <FirstSteps
+      v-if="firstSteps"
+      :busy="openingFolder || switchingWorkspace || session.exitLocked"
+      @choose="openFolder"
+    />
     <div
+      v-else
       class="main-grid"
       :class="{
         'sidebar-collapsed': sidebarCollapsed,
@@ -1313,6 +1347,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
         ref="editorPane"
         :outline-open="revealOutline"
         :commands="commands"
+        @first-note="createNote()"
         @toggle-outline="toggleOutline"
         @reading-change="reading = $event"
         @tab-action="(path, id, action) => noteList?.tabAction(path, id, action)"
@@ -1351,7 +1386,7 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
       />
     </div>
 
-    <footer class="statusbar">
+    <footer v-if="!firstSteps" class="statusbar">
       <span class="status-item status-workspace">
         <span class="status-dot" :class="{ ok: workspace.configured }" />
         {{ workspace.configured ? "本地文件夹" : "未选择文件夹" }}
@@ -1381,7 +1416,16 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
         @click.capture="!finishTableEdit() && $event.preventDefault()"
       />
       <WindowZoomIndicator />
-      <span class="status-item status-version">v{{ app.version }}</span>
+      <button
+        v-if="activeAgent && activeAgent.workspaceId === workspace.currentWorkspaceId"
+        type="button"
+        class="agent-badge"
+        :title="'查看或撤销命令行授权 · ' + (activeAgent.folder || '整个工作区')"
+        @click="openWorkspaceTool('/workspaces?tab=agent')"
+      >
+        CLI {{ activeAgent.allowCreate ? "可新建" : "只读" }}
+      </button>
+      <span v-else class="status-item status-version">v{{ app.version }}</span>
     </footer>
     <ProjectViews v-if="showingViews" @close="showingViews = false" @apply="openProjectView" />
     <AttachmentManager
@@ -1666,6 +1710,16 @@ async function openWorkspaceTool(path: "/wiki" | "/ai" | "/settings" | "/sync") 
   font-size: 12px;
 }
 
+.agent-badge {
+  color: var(--color-accent);
+  background: var(--color-accent-soft);
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  cursor: pointer;
+  padding: 1px 5px;
+  white-space: nowrap;
+}
 .status-item {
   display: flex;
   align-items: center;

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="258" height="52" viewBox="0 0 258 52" role="img" aria-labelledby="title">
+  <title id="title">下载 QuickNote Windows x64 版</title>
+  <rect width="258" height="52" rx="10" fill="#4338CA"/>
+  <g transform="translate(21 14)" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/>
+  </g>
+  <text x="54" y="32" textLength="128" lengthAdjust="spacingAndGlyphs" font-family="Segoe UI, Microsoft YaHei UI, sans-serif" font-size="17" font-weight="600" fill="white">下载 Windows 版</text>
+  <path d="M196 16v20" stroke="#a5b4fc"/>
+  <text x="226" y="31" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="14" fill="white">x64</text>
+</svg>

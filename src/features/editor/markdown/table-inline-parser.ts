@@ -1,4 +1,5 @@
 import type { Text } from "@codemirror/state";
+import { documentText } from "./document-text";
 import MarkdownIt, { type Token } from "markdown-it";
 import { inlineMathToken, useMarkdownMathSyntax } from "./markdown-it-math-syntax";
 import { useMarkdownFrontMatter } from "./markdown-it-front-matter";
@@ -19,7 +20,7 @@ export const inlineSyntax = /[\r\n\u005c&$*_~`[<:@=^]|\bwww\./i;
 export function tableLinkReferences(doc: Text): TableLinkReferences {
   const cached = referencesByDocument.get(doc);
   if (cached) return cached;
-  const source = doc.toString();
+  const source = documentText(doc);
   const environment: { references: TableLinkReferences } = { references: Object.create(null) };
   if (source.includes("]:")) markdown.parse(source, environment);
   referencesByDocument.set(doc, environment.references);

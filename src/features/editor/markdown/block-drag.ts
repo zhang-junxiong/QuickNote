@@ -6,6 +6,7 @@ import {
   type MarkdownDragBlock,
 } from "./move-markdown-block";
 import { flushActiveTableEdit } from "./table-widget";
+import { LARGE_DOCUMENT } from "./document-text";
 import "./block-drag.css";
 
 interface Point {
@@ -50,6 +51,7 @@ class BlockDrag {
   private offered: MarkdownDragBlock | null = null;
   private gesture: Gesture | null = null;
   private scrollFrame = 0;
+  private typingTimer = 0;
   private destroyed = false;
 
   constructor(private readonly view: EditorView) {
@@ -80,6 +82,18 @@ class BlockDrag {
   update(update: ViewUpdate) {
     if (this.gesture && !this.canMove(this.gesture.source)) this.stop();
     if (!this.gesture && update.selectionSet) this.hover = null;
+    if (update.docChanged) {
+      this.clearTypingTimer();
+      if (!this.gesture && update.state.doc.length >= LARGE_DOCUMENT) {
+        // Never offer a stale source. Recompute on a pause or the next pointer move.
+        this.offered = null;
+        this.grip.hidden = true;
+        this.typingTimer = this.window.setTimeout(() => {
+          this.typingTimer = 0;
+          this.measure();
+        }, 250);
+      }
+    }
     if (
       update.docChanged ||
       update.selectionSet ||
@@ -91,8 +105,13 @@ class BlockDrag {
       this.measure();
   }
 
+  private clearTypingTimer() {
+    if (this.typingTimer) this.window.clearTimeout(this.typingTimer);
+    this.typingTimer = 0;
+  }
   destroy() {
     this.destroyed = true;
+    this.clearTypingTimer();
     this.stop();
     this.grip.removeEventListener("pointerdown", this.press);
     this.grip.removeEventListener("lostpointercapture", this.cancelPointer);
@@ -122,6 +141,7 @@ class BlockDrag {
       (event.target instanceof Node && this.grip.contains(event.target))
     )
       return;
+    this.clearTypingTimer();
     this.hover = pointOf(event);
     this.measure();
   };
@@ -180,11 +200,11 @@ class BlockDrag {
   }
 
   private measure() {
-    if (this.destroyed) return;
+    if (this.destroyed || this.typingTimer) return;
     this.view.requestMeasure({
       key: this,
       read: () => {
-        if (!this.canMove()) return null;
+        if (this.typingTimer || !this.canMove()) return null;
         const frame = this.view.dom.getBoundingClientRect();
         const viewport = this.view.scrollDOM.getBoundingClientRect();
         const gesture = this.gesture;

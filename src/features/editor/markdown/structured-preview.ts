@@ -1,3 +1,4 @@
+import { documentText } from "./document-text";
 import { StateField, type EditorState, type Range } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import { scanMarkdownMath } from "./math-syntax";
@@ -16,7 +17,7 @@ type PreviewRange = {
 };
 
 function scanPreviews(state: EditorState) {
-  const source = state.doc.toString();
+  const source = documentText(state.doc);
   const inline: PreviewRange[] = [];
   const blocks: PreviewRange[] = [];
   if (source.includes("$")) {

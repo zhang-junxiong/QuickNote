@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 下载正式版
+    url: https://github.com/zhang-junxiong/QuickNote-Releases/releases/latest
+    about: 获取 Windows 安装包和正式更新说明。
+  - name: 使用手册
+    url: https://github.com/zhang-junxiong/QuickNote/blob/main/docs/USER_GUIDE.md
+    about: 查找写作、搜索、备份与手动同步的操作步骤。
+  - name: 涉及隐私或安全的问题
+    url: https://github.com/zhang-junxiong/QuickNote/blob/main/SECURITY.md
+    about: 请先查看报告方式，不在公开页面披露细节。

@@ -141,6 +141,14 @@ fn ensure_current_create_root(
     Ok(())
 }
 
+// list() already orders by modification time and title. Preserve that order
+// in each group instead of folding all titles again when no pins exist.
+fn group_pinned(notes: &mut [NoteSummary]) {
+    if notes.iter().any(|note| note.pinned) {
+        notes.sort_by_key(|note| !note.pinned);
+    }
+}
+
 #[tauri::command]
 pub async fn note_list(
     state: State<'_, AppState>,
@@ -153,13 +161,7 @@ pub async fn note_list(
         let mut notes = note_service::list(&root);
         let meta = meta_service::load(&meta_file);
         meta_service::annotate(&mut notes, &meta);
-        notes.sort_by(|left, right| {
-            right
-                .pinned
-                .cmp(&left.pinned)
-                .then_with(|| right.modified_at.cmp(&left.modified_at))
-                .then_with(|| left.title.to_lowercase().cmp(&right.title.to_lowercase()))
-        });
+        group_pinned(&mut notes);
         Ok(notes)
     })
     .await
@@ -1179,13 +1181,7 @@ mod tests {
                 last_opened_at: None,
             },
         ];
-        notes.sort_by(|left, right| {
-            right
-                .pinned
-                .cmp(&left.pinned)
-                .then_with(|| right.modified_at.cmp(&left.modified_at))
-                .then_with(|| left.title.to_lowercase().cmp(&right.title.to_lowercase()))
-        });
+        super::group_pinned(&mut notes);
         assert_eq!(notes[0].relative_path, "old.md");
     }
 

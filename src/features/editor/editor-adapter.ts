@@ -202,6 +202,7 @@ import {
   insertMermaidBlock,
   insertPrintPageBreak,
 } from "./markdown/preview-insert";
+import { trackDocumentStructure } from "./markdown/document-structure";
 import { frontMatterSource, frontMatterSources, insertFrontMatter } from "./markdown/front-matter";
 import { withFrontMatter } from "./markdown/front-matter-parser";
 import { previewSources, structuredPreviewSources } from "./markdown/structured-preview";
@@ -628,6 +629,7 @@ export function createEditorExtensions(options: EditorStateOptions = {}): Extens
       indentWithTab,
     ]),
     markdownSupport,
+    trackDocumentStructure,
     frontMatterSources,
     footnoteEditorSupport,
     EditorView.lineWrapping,

@@ -64,7 +64,10 @@ pub fn status(config: &AppConfig) -> WorkspaceStatus {
 /// 选择工作区前的只读预览。不会写入配置或修改目录。
 pub fn inspect(path: &Path) -> Result<WorkspaceInspection, AppError> {
     let root = WorkspaceRoot::new(path)?;
-    let result = scan(&root);
+    let mut result = scan(&root);
+    if fs::symlink_metadata(root.path().join(".obsidian")).is_ok_and(|m| m.is_dir()) {
+        result.warnings.insert(0,"检测到 Obsidian 库。直接使用将在此登记 .quicknote 标识，并可能在整库备份时包含插件配置。要保留原库不变，请取消并选择「工具 → 导入 Obsidian 库」。".to_owned());
+    }
     let dir_count = result.entries.iter().filter(|entry| entry.is_dir).count() as u32;
     let markdown_count = result
         .entries
@@ -108,12 +111,10 @@ pub fn scan(root: &WorkspaceRoot) -> WorkspaceScan {
         truncated: false,
     };
     walk(root.path(), root.path(), 0, &mut accumulator);
-    accumulator.entries.sort_by(|left, right| {
-        right
-            .is_dir
-            .cmp(&left.is_dir)
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-    });
+    // Compute expensive Unicode case folds once per entry, preserving ties.
+    accumulator
+        .entries
+        .sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
     WorkspaceScan {
         root: display_path(root.path()),
         entries: accumulator.entries,

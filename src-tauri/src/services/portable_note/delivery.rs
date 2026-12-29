@@ -97,6 +97,9 @@ pub(crate) fn prepare(root: &WorkspaceRoot, paths: &[String]) -> Result<Delivery
         let bytes = read_bytes(file, MAX_DOCUMENT_BYTES, &mut preview.total_bytes)?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| AppError::invalid_argument("只支持 UTF-8 笔记"))?;
+        if crate::services::obsidian::unconverted(text) {
+            preview.unavailable.insert(format!("{note} · 含未转换的双链或嵌入，相关附件可能未入包，请先导入 Obsidian 库或改用 Markdown 链接"));
+        }
         team_files::visit_links(text, |target| {
             let target = target.split(['#', '?']).next().unwrap_or("");
             if target.is_empty() {

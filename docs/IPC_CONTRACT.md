@@ -711,6 +711,20 @@ interface WorkspaceRecord {
 
 外部文档不进入工作区笔记列表、搜索索引、Wiki、Git 与 ZIP；`external_import` 复制内容并把相对附件复制到 `assets/imported/` 后重写链接。
 
+### 命令行授权
+
+`agent_status` 返回当前会话或空值。主窗口的 `agent_enable({ workspaceId, expectedWorkspaceRoot, folder, allowCreate })` 核对工作区和真实目录后启用，`agent_revoke` 停用。空目录名代表已明确选择工作区根目录。CLI 的状态、列表、查找、读取和新建命令通过 Windows 本地命名管道进入 Rust。会话标识只用于区分授权，读取范围和写入权由服务端校验。授权不写入配置或笔记库。详见[命令行说明](CLI.md)。
+
+### Obsidian 副本导入
+
+仅主窗口使用。原生目录选择器取消时返回空值。来源只读，初始导入不会注册工作区，打开副本复用 `workspace_add_root`。
+
+| 命令 | 输入 | 返回 |
+|---|---|---|
+| `obsidian_preview` | 无 | `VaultPreview`，来源、内容版本、建议名称、笔记、附件、排除清单、转换例子与警告 |
+| `obsidian_destination` | 无 | `VaultParent`，父目录及其物理标识 |
+| `obsidian_import` | `request: {sourceRoot,expectedRevision,parent,name}` | `VaultReceipt`，新目录及各项计数。先复核再发布全新目录，版本不一致时报冲突。 |
+
 ### 12.5 ZIP 备份与恢复
 
 | 命令 | 参数 | 返回 | 说明 |

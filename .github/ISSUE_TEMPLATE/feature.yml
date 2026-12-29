@@ -1,0 +1,23 @@
+name: 提出改进建议
+description: 描述想完成的任务、目前卡住的位置和理想结果
+title: "[建议] "
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: 你正在做什么
+      description: 描述一次具体操作、使用频率和目前需要绕开的步骤。请勿提供真实笔记或账号。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 希望怎样完成
+      description: 哪一步可以更快或更清楚？完成后你会如何确认结果？
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: 需要保留哪些现有行为
+      description: 例如离线可用、原始 Markdown 兼容或键盘操作。

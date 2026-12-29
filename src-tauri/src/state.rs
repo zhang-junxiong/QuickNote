@@ -362,6 +362,7 @@ pub struct AppState {
     pub cloud: Arc<CloudService>,
     pub ai: crate::services::ai_runtime::AiRuntime,
     pub(crate) vault: crate::services::vault::Vault,
+    pub(crate) agent: crate::commands::agent::AgentAccess,
     pub pending_open_files: Mutex<Vec<String>>,
     pending_note_links: Mutex<PendingReading<WorkspaceOpenRequest>>,
     external_docs: Mutex<HashMap<String, ExternalDocEntry>>,
@@ -425,6 +426,7 @@ impl AppState {
             cloud,
             ai,
             vault: Default::default(),
+            agent: Default::default(),
             pending_open_files: Mutex::new(Vec::new()),
             pending_note_links: Mutex::new(PendingReading::default()),
             external_docs: Mutex::new(HashMap::new()),
@@ -994,6 +996,7 @@ impl AppState {
     }
 
     fn apply_current_workspace(&self, record: &WorkspaceRecordDto) {
+        self.agent.revoke();
         self.vault.lock_all();
         if let Err(error) =
             self.update_config(|config| config.workspace_root = Some(record.root.clone()))
@@ -1003,6 +1006,7 @@ impl AppState {
     }
 
     fn sync_config_to_current(&self) {
+        self.agent.revoke();
         self.vault.lock_all();
         let current = self.current_workspace();
         if let Err(error) =
@@ -1145,6 +1149,13 @@ pub fn app_data_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
         if !trimmed.is_empty() {
             return Ok(PathBuf::from(trimmed));
         }
+    }
+    if cfg!(feature = "portable") {
+        let base = app.path().local_data_dir().map_err(|error| {
+            AppError::new(ErrorCode::IoError, "无法获取本机独立配置目录")
+                .with_details(error.to_string())
+        })?;
+        return Ok(base.join("QuickNote-Portable"));
     }
     let base = app.path().config_dir().map_err(|error| {
         AppError::new(ErrorCode::IoError, "无法获取应用配置目录").with_details(error.to_string())

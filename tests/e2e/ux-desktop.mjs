@@ -12,7 +12,7 @@ import { chromium } from "playwright-core";
 import { createServer } from "vite";
 
 const qa = path.resolve("src-tauri/target/ux-qa");
-const exe = path.join(qa, "quicknote-ux-check.exe");
+const exe = path.join(qa, "quicknote.exe");
 const host = "127.0.0.1";
 const url = "http://127.0.0.1:35961/";
 const binary = fs.readFileSync(exe);
@@ -88,6 +88,9 @@ export async function desktop(name, seed, check) {
       env: {
         ...process.env,
         QUICKNOTE_CONFIG_DIR: data,
+        ...(config.workspaceRoot ? {} : { QUICKNOTE_QA_PICK_ROOT: root }),
+        QUICKNOTE_QA_IMPORT_SOURCE: path.join(temp, "vault-source"),
+        QUICKNOTE_QA_IMPORT_PARENT: path.join(temp, "vault-copies"),
         QUICKNOTE_TEST_OPENAI_BASE: "http://127.0.0.1:18923/v1/",
         GITHUB_APP_CLIENT_ID: "synthetic-ux-test",
         GITHUB_APP_SLUG: "synthetic-ux-test",
@@ -131,7 +134,8 @@ export async function desktop(name, seed, check) {
       );
     await main.waitForFunction(() => !!window.__TAURI_INTERNALS__);
     const status = await invoke("workspace_get_status");
-    assert.equal(status.root.toLowerCase(), root.toLowerCase());
+    if (!config.workspaceRoot && !status.configured) assert.equal(status.root, null);
+    else assert.equal(status.root.toLowerCase(), root.toLowerCase());
     return { page: main, invoke, context, status };
   }
   try {
@@ -146,6 +150,7 @@ export async function desktop(name, seed, check) {
       quit,
       launch,
       qa,
+      cli: path.join(path.dirname(exe), "quicknote-cli.exe"),
       vaultId,
       cdp: "http://" + host + ":" + port,
       match: url.slice(7, -1),

@@ -1,3 +1,4 @@
+import { documentText } from "./document-text";
 import { isolateHistory } from "@codemirror/commands";
 import { DocInput } from "@codemirror/language";
 import {
@@ -10,6 +11,7 @@ import {
 } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { TreeFragment, type SyntaxNode, type Tree } from "@lezer/common";
+import { parsedDocument, rememberStructure } from "./document-structure";
 import { scanFootnotes } from "./footnote-syntax";
 import { maxFrontMatterLength, scanFrontMatter } from "./front-matter-syntax";
 import { quicknoteMarkdownParser } from "./markdown-extensions";
@@ -21,14 +23,6 @@ import {
 } from "./paragraph-placement";
 
 type Direction = -1 | 1;
-const parsedDocuments = new WeakMap<Text, Tree>();
-
-function parsedDocument(doc: Text) {
-  const tree = parsedDocuments.get(doc) ?? quicknoteMarkdownParser.parse(new DocInput(doc));
-  parsedDocuments.set(doc, tree);
-  return tree;
-}
-
 function enclosingBlock(tree: Tree, position: number, side: -1 | 1): SyntaxNode | null {
   for (let node: SyntaxNode | null = tree.resolveInner(position, side); node; node = node.parent) {
     if (node.name === "ListItem" || node.parent?.name === "Document") return node;
@@ -185,7 +179,7 @@ function selectableBlockAt(doc: Text, tree: Tree, position: number, caret: boole
 }
 
 function displayMath(doc: Text) {
-  const source = doc.toString();
+  const source = documentText(doc);
   return source.includes("$$") ? scanMarkdownMath(source).filter((range) => range.display) : [];
 }
 
@@ -469,7 +463,7 @@ export function deleteMarkdownBlocks(view: EditorView, position?: number): boole
       scrollIntoView: true,
       userEvent: "delete.block",
     });
-    if (view.state.doc.eq(candidate)) parsedDocuments.set(view.state.doc, parsed);
+    if (view.state.doc.eq(candidate)) rememberStructure(view.state.doc, parsed);
     return true;
   }
   return false;
@@ -525,7 +519,7 @@ function protectedDragRanges(doc: Text) {
   const result = {
     metadataEnd: header?.to ?? (unfinished ? doc.length : 0),
     formulas: displayMath(doc),
-    definitions: scanFootnotes(doc.toString()).definitionList,
+    definitions: scanFootnotes(documentText(doc)).definitionList,
   };
   dragProtection.set(doc, result);
   return result;
@@ -792,7 +786,7 @@ function moveSiblingRange(
       view.dispatch(transaction);
       if (!view.state.doc.eq(candidate)) return false;
     } else view.dispatch(operation);
-    if (view.state.doc.eq(candidate)) parsedDocuments.set(view.state.doc, parsed);
+    if (view.state.doc.eq(candidate)) rememberStructure(view.state.doc, parsed);
     return true;
   }
   return false;

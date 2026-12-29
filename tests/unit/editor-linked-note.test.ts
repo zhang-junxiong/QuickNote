@@ -32,12 +32,14 @@ vi.mock("@/features/editor/MarkdownEditor.vue", async () => {
   return {
     default: defineComponent({
       inheritAttrs: false,
+      props: { readOnly: Boolean },
       emits: ["openLink"],
       setup(_props, { emit, expose }) {
         expose(editor);
         return () =>
           h("button", {
             class: "follow-test-link",
+            "data-readonly": String(_props.readOnly),
             onClick: () => emit("openLink", editor.href, editor.linkOrigin),
           });
       },
@@ -462,6 +464,22 @@ it("does not open a confirmed file in a newly selected workspace after a delayed
     }),
   );
   expect(session.navigationHistory.back).toHaveLength(0);
+});
+
+it("releases the provisional editing lock before placing the destination viewport", async () => {
+  resolveFile.mockResolvedValue({
+    kind: "workspace",
+    workspaceId: input.workspaceId,
+    relativePath: targetPath,
+  });
+  let atJump: string | null | undefined;
+  editor.jumpToAnchor.mockImplementationOnce(() => {
+    atJump = document.querySelector(".follow-test-link")?.getAttribute("data-readonly");
+    return true;
+  });
+  clickLink();
+  await vi.waitFor(() => expect(atJump).toBe("false"));
+  expect(workspace.selectedPath).toBe(targetPath);
 });
 
 it("opens an existing link and passes its fragment without entering creation", async () => {

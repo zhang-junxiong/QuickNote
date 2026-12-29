@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+
+PackageIdentifier: zhang-junxiong.QuickNote
+PackageVersion: 0.1.36
+PackageLocale: zh-CN
+Publisher: quicknote
+PublisherUrl: https://github.com/zhang-junxiong
+PublisherSupportUrl: https://github.com/zhang-junxiong/QuickNote/issues
+PackageName: QuickNote
+PackageUrl: https://github.com/zhang-junxiong/QuickNote
+License: MIT
+LicenseUrl: https://github.com/zhang-junxiong/QuickNote/blob/main/LICENSE
+ShortDescription: 本地优先的 Windows Markdown 笔记应用，支持独立快速记录和离线搜索。
+Description: 在本地文件夹保存普通 Markdown 笔记，支持行内编辑、源码、离线截图搜索和手动 Git 同步。
+Moniker: quicknote
+Tags:
+  - markdown
+  - note-taking
+  - offline
+  - productivity
+ReleaseNotesUrl: https://github.com/zhang-junxiong/QuickNote-Releases/releases/tag/v0.1.36
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

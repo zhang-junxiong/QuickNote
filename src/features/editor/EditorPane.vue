@@ -83,6 +83,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   "toggle-outline": [];
+  "first-note": [];
   "tab-action": [path: string, id: string, action: "locate" | "reveal" | "reader"];
   "reading-change": [reading: boolean];
   "immersion-change": [immersive: boolean];
@@ -982,7 +983,18 @@ async function openLink(href: string, linkOrigin?: EditorNavigationPosition) {
     }
     const changedNote = destination.toLowerCase() !== origin.path.toLowerCase();
     if (!(await openReadingDocument(destination, origin))) return;
-    if (!readingDocumentMatches(origin, destination)) return;
+    // Releasing the temporary read-only compartment restores its scroll snapshot.
+    // Wait for it before issuing the anchor scroll, then recheck the document.
+    const openedKey = editorDocumentKey.value;
+    tabEditingLocked.value = false;
+    await nextTick();
+    if (
+      !readingDocumentMatches(origin, destination) ||
+      session.moveLocked ||
+      editorDocumentKey.value !== openedKey ||
+      workspace.selectedPath?.toLowerCase() !== destination.toLowerCase()
+    )
+      return;
     const jumped = target.fragment !== null && editor.value?.jumpToAnchor(target.fragment);
     if (target.fragment === null) editor.value?.focus();
     if (changedNote || jumped) {
@@ -1970,8 +1982,22 @@ onBeforeUnmount(() => {
         <p class="muted">请先选择本地文件夹。</p>
       </div>
       <div v-else-if="!workspace.selectedPath" class="editor-empty">
-        <h3>开始记录</h3>
-        <p class="muted">从左侧打开笔记，按 Ctrl+P 快速查找，或新建一篇 Markdown 笔记。</p>
+        <template v-if="!workspace.notesLoading && !workspace.notes.length && !workspace.error">
+          <h3>文件夹已就绪</h3>
+          <p class="muted">先写一篇笔记，内容会自动保存为 Markdown 文件。</p>
+          <button
+            type="button"
+            class="btn btn-primary"
+            :disabled="session.exitLocked"
+            @click="emit('first-note')"
+          >
+            新建第一篇笔记
+          </button>
+        </template>
+        <h3 v-else>开始记录</h3>
+        <p v-if="workspace.notes.length || workspace.error" class="muted">
+          从左侧打开笔记，按 Ctrl+P 快速查找，或新建一篇 Markdown 笔记。
+        </p>
       </div>
       <div v-else-if="session.loading" class="editor-empty">正在读取笔记…</div>
       <div v-else-if="!session.path" class="editor-empty">

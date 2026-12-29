@@ -1,0 +1,4 @@
+interface:
+  display_name: "QuickNote"
+  short_description: "在已授权目录内检索和读取本地笔记，按要求创建独立的新笔记"
+  default_prompt: "请使用 $quicknote 在我授权的笔记目录里查找项目会议记录，并列出来源。"

@@ -41,7 +41,9 @@ struct IndexEntry {
     size: u64,
     /// 查询时复用的小写副本，避免每次输入都对全部正文重新分配。
     #[serde(skip)]
-    lowered: OnceLock<String>,
+    lowered: OnceLock<Option<String>>,
+    #[serde(skip)]
+    lowered_title: OnceLock<Option<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +61,23 @@ impl Default for SearchIndex {
             root: String::new(),
             entries: Vec::new(),
         }
+    }
+}
+
+// Many Chinese notes have no case changes. Keep only a marker in that
+// case, not a complete second copy of the note for the life of the index.
+fn folded<'a>(source: &'a str, cached: &'a OnceLock<Option<String>>) -> &'a str {
+    cached
+        .get_or_init(|| {
+            let value = source.to_lowercase();
+            (value != source).then_some(value)
+        })
+        .as_deref()
+        .unwrap_or(source)
+}
+impl IndexEntry {
+    fn folded_title(&self) -> &str {
+        folded(&self.title, &self.lowered_title)
     }
 }
 
@@ -192,6 +211,7 @@ fn refresh(index: &mut SearchIndex, root: &WorkspaceRoot) -> bool {
             modified_ns,
             size: metadata.len(),
             lowered: OnceLock::new(),
+            lowered_title: OnceLock::new(),
         });
         changed = true;
     }
@@ -200,6 +220,15 @@ fn refresh(index: &mut SearchIndex, root: &WorkspaceRoot) -> bool {
     if !existing.is_empty() {
         changed = true;
     }
+    // These fields do not depend on the query. Preserve the exact order of
+    // each hit group (mtime descending, title, then unique relative path).
+    index.entries.sort_unstable_by(|left, right| {
+        right
+            .modified_ns
+            .cmp(&left.modified_ns)
+            .then_with(|| left.folded_title().cmp(right.folded_title()))
+            .then_with(|| left.relative_path.cmp(&right.relative_path))
+    });
     index.version = INDEX_VERSION;
     index.root = display_path(root.path());
     changed
@@ -374,48 +403,36 @@ pub fn query(
     let prefix = folder.as_ref().map(|folder| format!("{folder}/"));
 
     with_index(data_dir, root, partition, |index| {
-        let mut candidates = Vec::new();
+        let mut titles = Vec::new();
+        let mut bodies = Vec::new();
         for entry in &index.entries {
             if let Some(prefix) = &prefix {
                 if !entry.relative_path.starts_with(prefix.as_str()) {
                     continue;
                 }
             }
-            let (title, body) = if advanced {
-                (
-                    matcher.first(&entry.title)?,
-                    matcher.first(&editor_source(&entry.text))?,
-                )
+            let title = if options.body_only {
+                None
+            } else if advanced {
+                matcher.first(&entry.title)?
             } else {
-                (
-                    matcher.first(&entry.title.to_lowercase())?,
-                    matcher.first(entry.lowered.get_or_init(|| entry.text.to_lowercase()))?,
-                )
+                matcher.first(entry.folded_title())?
             };
-            // Apply the scope before sorting and limiting. Title-only hits must not
-            // exhaust the budget of the quick-open body tab.
-            let title = if options.body_only { None } else { title };
-            if title.is_some() || body.is_some() {
-                candidates.push(Candidate { entry, title, body });
+            let body = if advanced {
+                matcher.first(&editor_source(&entry.text))?
+            } else {
+                matcher.first(folded(&entry.text, &entry.lowered))?
+            };
+            // Both buckets already follow index order. Offset is global, so
+            // paging may cross the title/body boundary without losing a hit.
+            if title.is_some() {
+                titles.push(Candidate { entry, title, body });
+            } else if body.is_some() {
+                bodies.push(Candidate { entry, title, body });
             }
         }
-
-        candidates.sort_by(|left, right| {
-            right
-                .title
-                .is_some()
-                .cmp(&left.title.is_some())
-                .then_with(|| right.entry.modified_ns.cmp(&left.entry.modified_ns))
-                .then_with(|| {
-                    left.entry
-                        .title
-                        .to_lowercase()
-                        .cmp(&right.entry.title.to_lowercase())
-                })
-                .then_with(|| left.entry.relative_path.cmp(&right.entry.relative_path))
-        });
         let mut hits = Vec::new();
-        for candidate in candidates.into_iter().skip(options.offset) {
+        for candidate in titles.into_iter().chain(bodies).skip(options.offset) {
             if let Some(hit) = build_hit(candidate, advanced)? {
                 hits.push(hit);
                 if hits.len() == limit {
@@ -718,6 +735,70 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn index_order_is_stable_across_title_and_body_pages_and_rebuilds() {
+        let (workspace, data, root) = setup();
+        let key = partition();
+        let stamp = std::time::SystemTime::now() - Duration::from_secs(5);
+        let rows = [
+            ("B/alpha.md", "查询"),
+            ("A/ALPHA.md", "查询"),
+            ("Z/z.md", "查询"),
+            ("甲/查询.md", "Title"),
+            ("甲/b-查询.md", "查询"),
+        ];
+        for (name, text) in rows {
+            let target = workspace.path().join(name);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(&target, text).unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(target)
+                .unwrap()
+                .set_modified(stamp)
+                .unwrap();
+        }
+        let page = |offset, body_only, regexp| {
+            super::query(
+                data.path(),
+                &root,
+                &key,
+                "查询",
+                None,
+                Some(3),
+                SearchOptions {
+                    offset,
+                    body_only,
+                    regexp,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.relative_path)
+            .collect::<Vec<_>>()
+        };
+        for regex in [false, true] {
+            assert_eq!(
+                page(0, false, regex),
+                ["甲/b-查询.md", "甲/查询.md", "A/ALPHA.md"]
+            );
+            assert_eq!(page(3, false, regex), ["B/alpha.md", "Z/z.md"]);
+            assert_eq!(
+                page(0, true, regex),
+                ["A/ALPHA.md", "B/alpha.md", "甲/b-查询.md"]
+            );
+            assert_eq!(page(3, true, regex), ["Z/z.md"]);
+            rebuild(data.path(), &root, &key).unwrap();
+        }
+        let cached = OnceLock::new();
+        assert_eq!(folded("无大小写变化", &cached), "无大小写变化");
+        assert_eq!(cached.get(), Some(&None));
+        let latin = OnceLock::new();
+        assert_eq!(folded("Straße", &latin), "straße");
+        assert_eq!(latin.get().unwrap().as_deref(), Some("straße"));
     }
 
     #[test]

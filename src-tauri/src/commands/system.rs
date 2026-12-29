@@ -518,7 +518,8 @@ pub async fn system_open_default_apps() -> Result<(), AppError> {
 /// 是否仍需要提示用户选择默认应用（用户可跳过）。
 #[tauri::command]
 pub fn system_default_apps_prompt(state: State<'_, AppState>) -> bool {
-    !crate::services::ui_state::load(&state.data_dir).default_apps_prompt_dismissed
+    !cfg!(feature = "portable")
+        && !crate::services::ui_state::load(&state.data_dir).default_apps_prompt_dismissed
 }
 
 /// 用户选择“不再提示”，只写入本机 UI 状态。

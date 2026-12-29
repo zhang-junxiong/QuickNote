@@ -65,6 +65,12 @@ fn local_links(
         }
         Ok(())
     })?;
+    if super::obsidian::unconverted(markdown) {
+        unresolved.insert(
+            "含未转换的双链或嵌入，相关附件可能未入包，请先导入 Obsidian 库或改用 Markdown 链接"
+                .to_owned(),
+        );
+    }
     Ok((paths, unresolved))
 }
 

@@ -1,3 +1,4 @@
+pub(crate) mod agent_notes;
 pub mod ai_organize;
 mod ai_private;
 pub mod ai_runtime;
@@ -16,6 +17,7 @@ pub mod note_history;
 pub(crate) mod note_images;
 pub(crate) mod note_templates;
 pub mod notes;
+pub(crate) mod obsidian;
 mod ocr_engine;
 pub mod open_files;
 pub(crate) mod portable_note;

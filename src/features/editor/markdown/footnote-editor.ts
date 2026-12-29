@@ -1,3 +1,4 @@
+import { documentText } from "./document-text";
 import { isolateHistory } from "@codemirror/commands";
 import { syntaxTree } from "@codemirror/language";
 import { Prec, StateEffect, StateField, type EditorState, type Range } from "@codemirror/state";
@@ -20,7 +21,7 @@ interface Origin {
 
 const rememberOrigin = StateEffect.define<Origin>();
 const footnotes = StateField.define<{ index: ReturnType<typeof scanFootnotes>; origin?: Origin }>({
-  create: (state) => ({ index: scanFootnotes(state.doc.toString()) }),
+  create: (state) => ({ index: scanFootnotes(documentText(state.doc)) }),
   update(value, transaction) {
     if (
       !transaction.docChanged &&
@@ -36,14 +37,14 @@ const footnotes = StateField.define<{ index: ReturnType<typeof scanFootnotes>; o
       if (effect.is(rememberOrigin)) origin = effect.value;
     }
     return {
-      index: transaction.docChanged ? scanFootnotes(transaction.newDoc.toString()) : value.index,
+      index: transaction.docChanged ? scanFootnotes(documentText(transaction.newDoc)) : value.index,
       origin,
     };
   },
 });
 
 function footnoteState(state: EditorState) {
-  return state.field(footnotes, false) ?? { index: scanFootnotes(state.doc.toString()) };
+  return state.field(footnotes, false) ?? { index: scanFootnotes(documentText(state.doc)) };
 }
 
 export function documentFootnotes(state: EditorState) {
@@ -225,7 +226,7 @@ export const insertFootnote: Command = (view) => {
   const { state } = view;
   const end = state.doc.length;
   const position = state.selection.main.to;
-  const source = state.doc.toString();
+  const source = documentText(state.doc);
   const frontMatter = scanFrontMatter(source);
   if (frontMatter && position < frontMatter.nextLineFrom) return false;
   const marker = footnoteMarkerAt(state, position);

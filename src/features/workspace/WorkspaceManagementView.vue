@@ -3,6 +3,8 @@ import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { normalizeApiError } from "@/services/ipc";
 import FileReview from "@/components/ui/FileReview.vue";
+import ObsidianImport from "./ObsidianImport.vue";
+import AgentAccessPanel from "./AgentAccessPanel.vue";
 import { backupService } from "@/services/backup.service";
 import { workspaceService } from "@/services/workspace.service";
 import { useToastStore } from "@/stores/toast";
@@ -19,8 +21,16 @@ const workspace = useWorkspaceStore();
 const toast = useToastStore();
 const route = useRoute();
 const router = useRouter();
-const activeTab = computed(() => (route.query.tab === "backup" ? "backup" : "manage"));
-function selectTab(tab: "manage" | "backup") {
+const activeTab = computed(() =>
+  route.query.tab === "agent"
+    ? "agent"
+    : route.query.tab === "import"
+      ? "import"
+      : route.query.tab === "backup"
+        ? "backup"
+        : "manage",
+);
+function selectTab(tab: "manage" | "backup" | "import" | "agent") {
   void router.replace({ query: { ...route.query, tab } });
 }
 const includeGit = ref(false);
@@ -266,8 +276,24 @@ onMounted(() => {
       >
         备份与恢复
       </button>
+      <button
+        type="button"
+        :aria-current="activeTab === 'import' ? 'page' : undefined"
+        @click="selectTab('import')"
+      >
+        导入 Obsidian
+      </button>
+      <button
+        type="button"
+        :aria-current="activeTab === 'agent' ? 'page' : undefined"
+        @click="selectTab('agent')"
+      >
+        命令行授权
+      </button>
     </nav>
     <div class="workspace-content">
+      <AgentAccessPanel v-if="activeTab === 'agent'" />
+      <ObsidianImport v-if="activeTab === 'import'" />
       <section v-show="activeTab === 'manage'" id="workspace" class="panel">
         <h2>当前工作区</h2>
         <dl class="kv">

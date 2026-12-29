@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import { noteService } from "@/services/note.service";
 import { recoveryService } from "@/services/recovery.service";
 import { searchKeyword, searchService } from "@/services/search.service";
@@ -30,8 +30,10 @@ export interface FolderNode {
 export const useWorkspaceStore = defineStore("workspace", () => {
   const status = ref<WorkspaceStatus | null>(null);
   const workspaces = ref<WorkspaceRecord[]>([]);
-  const notes = ref<NoteSummary[]>([]);
-  const scan = ref<WorkspaceScan | null>(null);
+  // Large IPC batches are snapshots. Replace them explicitly so rendering a
+  // directory does not create reactive proxies for every file and entry.
+  const notes = shallowRef<NoteSummary[]>([]);
+  const scan = shallowRef<WorkspaceScan | null>(null);
   let scanToken = 0;
   let listToken = 0;
   const trashItems = ref<TrashItem[]>([]);
@@ -105,8 +107,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   const inboxNotes = computed(() => notes.value.filter((n) => /^Inbox\//i.test(n.relativePath)));
   function recordOpened(relativePath: string, id: string | null, base: string | null) {
     if (!isCurrentWorkspace(id, base)) return;
-    const note = notes.value.find((n) => n.relativePath === relativePath);
-    if (note) note.lastOpenedAt = new Date().toISOString();
+    const index = notes.value.findIndex((n) => n.relativePath === relativePath);
+    if (index < 0) return;
+    const next = notes.value.slice();
+    next[index] = { ...next[index]!, lastOpenedAt: new Date().toISOString() };
+    notes.value = next;
   }
 
   const recentNotes = computed(() => {

@@ -1,0 +1,40 @@
+name: 报告使用问题
+description: 提供最短复现步骤，帮助定位保存、编辑、迁移或同步异常
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容公开可见。请使用合成笔记，遮盖本机路径和账号，不要上传真实资料、备份、完整日志或密钥。
+        可能涉及信息泄漏、数据丢失或安全漏洞时，请先阅读[安全报告说明](https://github.com/zhang-junxiong/QuickNote/blob/main/SECURITY.md)，不要在公开页面填写细节。
+  - type: input
+    id: version
+    attributes:
+      label: QuickNote 版本与安装方式
+      placeholder: 例如 0.1.36 安装版
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本与显示缩放
+      placeholder: 例如 Windows 11 24H2，125%
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 如何用空白测试文件夹复现
+      description: 从打开或新建笔记开始。输入问题可附输入法、编辑模式和不含个人信息的最小 Markdown。
+      placeholder: |
+        1. 新建一个空的测试文件夹
+        2. …
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 预期结果与实际结果
+      description: 请写清是否能稳定复现，出现提示时提供脱敏后的错误码。
+    validations:
+      required: true

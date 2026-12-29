@@ -1,20 +1,26 @@
-import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
+import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { EditorState, type ChangeSpec, type Text } from "@codemirror/state";
-import type { Tree } from "@lezer/common";
+import { parsedDocument } from "./document-structure";
+import { LARGE_DOCUMENT } from "./document-text";
 import { quicknoteMarkdownParser } from "./markdown-extensions";
 import { tableBreakTagEnd } from "./markdown-it-table-break";
 import { inlineMathAt, scanMarkdownMath } from "./math-syntax";
 import { planBlockParagraph } from "./paragraph-placement";
 
-const completeTrees = new WeakMap<Text, Tree>();
-
-function completeTree(state: EditorState) {
+function tableTree(state: EditorState, at: number) {
   if (syntaxTreeAvailable(state, state.doc.length)) return syntaxTree(state);
-  const cached = completeTrees.get(state.doc);
-  if (cached) return cached;
-  const tree = quicknoteMarkdownParser.parse(state.doc.toString());
-  completeTrees.set(state.doc, tree);
-  return tree;
+  if (state.doc.length >= LARGE_DOCUMENT) {
+    // Use only complete GFM table nodes. Never treat a partial table near the
+    // parse frontier as a complete replacement widget.
+    const tree = ensureSyntaxTree(state, Math.min(state.doc.length, at + 4096), 5);
+    if (tree) {
+      let node = tree.resolveInner(at, 1);
+      while (node.parent && node.name !== "Table") node = node.parent;
+      if (node.name === "Table" && node.to < tree.length && syntaxTreeAvailable(state, node.to + 1))
+        return tree;
+    }
+  }
+  return parsedDocument(state.doc);
 }
 
 export interface CellRange {
@@ -412,7 +418,7 @@ export function parseTableAt(state: EditorState, start: number): TableData | nul
   if (!isDelimiterLine(delimiterLine.text)) return null;
 
   const first = headerLine.from + headerLine.text.length - headerLine.text.trimStart().length;
-  let node = completeTree(state).resolveInner(first, 1);
+  let node = tableTree(state, first).resolveInner(first, 1);
   while (node.parent && node.name !== "Table") node = node.parent;
   if (node.name !== "Table" || node.parent?.name !== "Document" || node.from !== first) {
     return null;
@@ -484,7 +490,7 @@ export function tableCellAtSource(
   if (!Number.isInteger(position) || position < 0 || position > state.doc.length) return null;
   const line = state.doc.lineAt(position);
   const startOfContent = line.from + line.text.length - line.text.trimStart().length;
-  let node = completeTree(state).resolveInner(startOfContent, 1);
+  let node = tableTree(state, startOfContent).resolveInner(startOfContent, 1);
   while (node.parent && node.name !== "Table") node = node.parent;
   if (node.name !== "Table" || node.parent?.name !== "Document") return null;
 

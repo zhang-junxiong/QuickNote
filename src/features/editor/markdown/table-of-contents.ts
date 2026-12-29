@@ -1,3 +1,4 @@
+import { documentText } from "./document-text";
 import { StateEffect, StateField, type EditorState } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType, type Command } from "@codemirror/view";
 import {
@@ -28,7 +29,7 @@ function firstHeadingLevel(headings: DocumentHeading[]) {
 }
 
 function scanContents(state: EditorState) {
-  const source = state.doc.toString();
+  const source = documentText(state.doc);
   const markers: Marker[] = [];
   if (!markerLine.test(source)) return { markers, headings: [] };
 
@@ -225,7 +226,7 @@ export function contentsForClipboard(state: EditorState, from: number, to: numbe
   const targets = new Map<number, string>();
   const headingIds = new Map<number, string>();
   if (headings.length) {
-    const anchors = documentHeadingAnchors(state.doc.toString());
+    const anchors = documentHeadingAnchors(documentText(state.doc));
     for (const heading of headings) {
       const line = state.doc.lineAt(heading.position);
       if (line.from < from || line.to > to) continue;
@@ -280,7 +281,7 @@ export const insertTableOfContents: Command = (view) => {
   const { state } = view;
   if (state.selection.ranges.length !== 1) return false;
   const position = state.selection.main.to;
-  let block = quicknoteMarkdownParser.parse(state.doc.toString()).resolveInner(position, -1);
+  let block = quicknoteMarkdownParser.parse(documentText(state.doc)).resolveInner(position, -1);
   while (block.parent && block.parent.name !== "Document") block = block.parent;
   if (blockedInsertionBlocks.has(block.name)) return false;
   const line = state.doc.lineAt(block.name === "Document" ? position : block.to);

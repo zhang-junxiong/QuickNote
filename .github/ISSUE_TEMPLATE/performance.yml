@@ -1,0 +1,40 @@
+name: 报告卡顿或资源占用
+description: 反馈启动、长文输入、大库检索和内存表现
+title: "[性能] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        可参考[性能复测说明](https://github.com/zhang-junxiong/QuickNote/blob/main/docs/PERFORMANCE.md)。不要求运行开发工具，也不要上传私人笔记、真实路径、进程清单或整个配置目录。
+  - type: dropdown
+    id: action
+    attributes:
+      label: 卡顿发生在哪一步
+      options:
+        - 启动或打开笔记
+        - 输入、退格或滚动
+        - 检索或索引
+        - 内存或后台占用
+        - 其他操作
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: QuickNote 和 Windows 版本
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: 样本规模和操作
+      description: 例如一万篇短笔记，或一篇带多张表格的 20 万字文档。说明首次操作和重复操作的差异。
+    validations:
+      required: true
+  - type: textarea
+    id: timing
+    attributes:
+      label: 观察到的耗时或占用
+      description: 请注明计时起止和设备大致配置。如果没有测量数据，可以只描述感受到的延迟。
+    validations:
+      required: true

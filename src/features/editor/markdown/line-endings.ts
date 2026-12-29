@@ -1,3 +1,4 @@
+import { documentText } from "./document-text";
 import { invertedEffects } from "@codemirror/commands";
 import {
   ChangeSet,
@@ -40,6 +41,7 @@ export interface LineEndingSnapshot {
 const lf: LineEndingSnapshot = { preferred: "\n", exceptions: RangeSet.empty };
 
 function readEndings(source: string): LineEndingSnapshot {
+  if (!source.includes("\r")) return lf;
   const exceptions: Range<OriginalEnding>[] = [];
   let preferred: LineEnding | undefined;
   let collapsed = 0;
@@ -151,10 +153,10 @@ export function replaceLineEndings(source: string): StateEffect<LineEndingSnapsh
 export function sourceMarkdown(state: EditorState): string {
   const { doc } = state;
   const metadata = state.field(lineEndings, false);
-  if (!metadata) return doc.toString();
+  if (!metadata) return documentText(doc);
   const { preferred, exceptions } = metadata;
   if (exceptions === RangeSet.empty)
-    return preferred === "\n" ? doc.toString() : doc.sliceString(0, doc.length, preferred);
+    return preferred === "\n" ? documentText(doc) : doc.sliceString(0, doc.length, preferred);
 
   const text = doc.iter();
   const markers = exceptions.iter();

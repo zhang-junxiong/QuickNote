@@ -217,6 +217,14 @@ pub fn preview_backup(
             preview.other.push(entry.path);
         }
     }
+    if preview.other.iter().any(|p| {
+        p.split('/')
+            .any(|part| part.eq_ignore_ascii_case(".obsidian"))
+    }) {
+        preview
+            .warnings
+            .push("包含 Obsidian 设置和可能的插件数据，请勿将整库备份用作分享包。".into());
+    }
     Ok(preview)
 }
 

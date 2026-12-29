@@ -27,6 +27,7 @@ import SoftwareUpdate from "./SoftwareUpdate.vue";
 import { WINDOW_ZOOM_DEFAULT, windowZoomLevels } from "./window-zoom";
 
 const app = useAppStore();
+const portable = import.meta.env.VITE_QUICKNOTE_PORTABLE === "1";
 const toast = useToastStore();
 const workspace = useWorkspaceStore();
 const session = useNoteSessionStore();
@@ -410,7 +411,10 @@ async function runDiagnostics() {
 
         <section v-show="activeSection === 'file-association'" id="file-association" class="panel">
           <h2>Windows 文件关联</h2>
-          <div class="row wrap">
+          <p v-if="portable" class="muted">
+            免安装版不注册系统文件关联。可用窗口内的 Ctrl+O 打开 Markdown 文件。
+          </p>
+          <div v-else class="row wrap">
             <button class="btn" @click="openDefaultApps">打开系统默认应用设置</button>
           </div>
         </section>
@@ -448,7 +452,13 @@ async function runDiagnostics() {
         <div v-show="activeSection === 'updates'" id="updates" class="updates-group">
           <section id="software-update" class="panel">
             <h2>软件更新</h2>
-            <SoftwareUpdate :current-version="app.version" />
+            <template v-if="portable">
+              <strong>免安装版 v{{ app.version }}</strong>
+              <p class="muted">
+                请手动下载新版 ZIP，退出应用后解压到新目录。配置保存在本机，笔记仍在所选文件夹。
+              </p>
+            </template>
+            <SoftwareUpdate v-else :current-version="app.version" />
           </section>
 
           <details class="panel dev-panel">
